@@ -13,6 +13,7 @@ import logging
 import re
 import json
 import base64
+import zlib
 import tarfile
 import shutil
 import glob
@@ -1153,6 +1154,42 @@ def get_base64_image(image_path):
         return ""
 
 
+def _png_chunk(tag, data):
+    return len(data).to_bytes(4, "big") + tag + data + zlib.crc32(tag + data).to_bytes(4, "big")
+
+
+def encode_png_rgb(frame, width, height):
+    # raw RGB, no alpha: PNG color type 2, filter 0 on every row
+    signature = b"\x89PNG\r\n\x1a\n"
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    row = width * 3
+    filtered = b"".join(b"\x00" + frame[i * row:(i + 1) * row] for i in range(height))
+    idat = zlib.compress(filtered, 9)
+    return signature + _png_chunk(b"IHDR", ihdr) + _png_chunk(b"IDAT", idat) + _png_chunk(b"IEND", b"")
+
+
+def max_channel_stddev(frame, width, height):
+    total = width * height
+    step = max(1, total // 16000)
+    sums = [0, 0, 0]
+    squares = [0, 0, 0]
+    n = 0
+    for p in range(0, total, step):
+        base = p * 3
+        for c in range(3):
+            v = frame[base + c]
+            sums[c] += v
+            squares[c] += v * v
+        n += 1
+    worst = 0.0
+    for c in range(3):
+        mean = sums[c] / n
+        var = squares[c] / n - mean * mean
+        if var > worst:
+            worst = var
+    return worst ** 0.5
+
+
 class Plugin:
     _filepath: str = None
     _screenshotPath: str = "/tmp/decky-translator"  # Temporary directory for screenshots (deleted after OCR)
@@ -1799,6 +1836,10 @@ class Plugin:
                 logger.debug(f"Screenshot saved ({size} bytes) on attempt {attempt}")
                 return {"path": screenshot_path, "base64": base64_data}
             else:
+                if self._fallback_dims is None:
+                    logger.warning(f"Attempt {attempt}: fallback dims unavailable, re-probe needed next call")
+                    break
+
                 fw, fh = self._fallback_dims
                 expected_bytes = fw * fh * 3
                 if len(out) != expected_bytes:
@@ -1809,27 +1850,21 @@ class Plugin:
 
                 frame = out
 
-                try:
-                    from PIL import Image, ImageStat
-                    from io import BytesIO
-                    img = Image.frombytes("RGB", (fw, fh), frame)
-                except Exception as e:
-                    logger.warning(f"Attempt {attempt}: Pillow decode failed: {e}")
-                    continue
-
-                if max(ImageStat.Stat(img).stddev) < FALLBACK_STDDEV_THRESHOLD:
+                if max_channel_stddev(frame, fw, fh) < FALLBACK_STDDEV_THRESHOLD:
                     logger.warning(f"Attempt {attempt}: frame too uniform (stddev < {FALLBACK_STDDEV_THRESHOLD}) - likely warmup garbage")
                     continue
 
-                buf = BytesIO()
-                img.save(buf, "PNG", optimize=False)
-                png_bytes = buf.getvalue()
+                try:
+                    png_bytes = encode_png_rgb(frame, fw, fh)
+                except Exception as e:
+                    logger.warning(f"Attempt {attempt}: PNG encode failed: {e}")
+                    continue
 
                 with open(screenshot_path, "wb") as f:
                     f.write(png_bytes)
                 base64_data = base64.b64encode(png_bytes).decode("utf-8")
 
-                logger.debug(f"Screenshot saved via Pillow ({len(png_bytes)} bytes) on attempt {attempt}")
+                logger.debug(f"Screenshot saved ({len(png_bytes)} bytes) on attempt {attempt}")
                 return {"path": screenshot_path, "base64": base64_data}
 
         logger.error(f"Screenshot capture failed after {attempt} attempt(s)")
