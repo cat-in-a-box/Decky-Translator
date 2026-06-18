@@ -132,6 +132,7 @@ const ApiKeyModal: VFC<{
 
 const cacheProviderLabel = (p: string) => ({
     ct2: "On-Device",
+    ct2_sugoi: "On-Device (Sugoi)",
     freegoogle: "Google Translate",
     googlecloud: "Google Cloud",
     gemini_vision: "Gemini Vision",
@@ -520,6 +521,17 @@ function useNllbModelStatus() {
     });
 }
 
+function useSugoiModelStatus() {
+    return useModelDownload({
+        getStatusCall: 'get_sugoi_model_status',
+        downloadCall: 'download_sugoi_model',
+        cancelCall: 'cancel_sugoi_download',
+        deleteCall: 'delete_sugoi_model',
+        clearErrorCall: 'clear_sugoi_model_error',
+        defaultApproxMb: 285,
+    });
+}
+
 function useRapidOCRStatus() {
     return useModelDownload({
         getStatusCall: 'get_rapidocr_models_status',
@@ -643,6 +655,7 @@ export const TabTranslation: VFC<TabTranslationProps> = ({ scrollTarget, onScrol
     const ct2ActionRef = useRef<HTMLDivElement>(null);
     const csai = useChromeScreenAIStatus();
     const nllb = useNllbModelStatus();
+    const sugoi = useSugoiModelStatus();
     const rapidocr = useRapidOCRStatus();
     const [cacheEntries, setCacheEntries] = useState<number | null>(null);
 
@@ -680,6 +693,8 @@ export const TabTranslation: VFC<TabTranslationProps> = ({ scrollTarget, onScrol
     }, [scrollTarget]);
 
     const isCT2 = settings.translationProvider === 'ct2';
+    const isSugoi = isCT2 && settings.ct2Model === 'sugoi' && settings.ocrProvider !== 'gemini_vision';
+    const ct2State = settings.ct2Model === 'sugoi' ? sugoi : nllb;
     const filteredLanguageOptions = isCT2
         ? languageOptions.filter(lang => lang.data !== "auto")
         : languageOptions;
@@ -699,38 +714,68 @@ export const TabTranslation: VFC<TabTranslationProps> = ({ scrollTarget, onScrol
 
     // When switching to CT2, if source is auto-detect, clear it so user picks a specific language
     useEffect(() => {
-        if (settings.initialized && isCT2 && settings.inputLanguage === 'auto') {
+        if (settings.initialized && isCT2 && settings.ct2Model !== 'sugoi' && settings.inputLanguage === 'auto') {
             updateSetting('inputLanguage', '', 'Input language');
         }
-    }, [settings.initialized, settings.translationProvider]);
+    }, [settings.initialized, settings.translationProvider, settings.ct2Model]);
+
+    useEffect(() => {
+        if (!settings.initialized || !isSugoi) return;
+        if (settings.inputLanguage !== 'ja') updateSetting('inputLanguage', 'ja', 'Input language');
+        if (settings.targetLanguage !== 'en') updateSetting('targetLanguage', 'en', 'Output language');
+    }, [settings.initialized, isSugoi, settings.inputLanguage, settings.targetLanguage]);
 
     return (
         <div style={{ paddingBottom: "40px" }}>
             <PanelSection title="Languages">
                 <PanelSectionRow>
-                    <DropdownItem
-                        layout="below"
-                        label="Input Language"
-                        description={isCT2
-                            ? "Source language (auto-detect not available for offline translation)"
-                            : settings.ocrProvider === 'rapidocr'
-                                ? "Source language for text recognition"
-                                : "Source language (Select auto-detect if unsure)"}
-                        rgOptions={inputLanguageOptions}
-                        selectedOption={settings.inputLanguage}
-                        onChange={(option: any) => updateSetting('inputLanguage', option.data, 'Input language')}
-                    />
+                    {isSugoi ? (
+                        <DropdownItem
+                            layout="below"
+                            label="Input Language"
+                            description="Locked to Japanese while the Sugoi model is selected"
+                            rgOptions={[{ label: <span style={{ display: "flex", alignItems: "center", gap: "6px", height: "20px", lineHeight: "20px" }}><HiLockClosed style={{ fontSize: "12px", color: "#888" }} /> {"\ud83c\uddef\ud83c\uddf5"} Japanese</span>, data: "ja" }]}
+                            selectedOption="ja"
+                            disabled={true}
+                            onChange={() => {}}
+                        />
+                    ) : (
+                        <DropdownItem
+                            layout="below"
+                            label="Input Language"
+                            description={isCT2
+                                ? "Source language (auto-detect not available for offline translation)"
+                                : settings.ocrProvider === 'rapidocr'
+                                    ? "Source language for text recognition"
+                                    : "Source language (Select auto-detect if unsure)"}
+                            rgOptions={inputLanguageOptions}
+                            selectedOption={settings.inputLanguage}
+                            onChange={(option: any) => updateSetting('inputLanguage', option.data, 'Input language')}
+                        />
+                    )}
                 </PanelSectionRow>
 
                 <PanelSectionRow>
-                    <DropdownItem
-                        layout="below"
-                        label="Output Language"
-                        description="Target language for translation"
-                        rgOptions={[...(settings.targetLanguage === '' ? [selectLanguageOption] : []), ...outputLanguageOptions]}
-                        selectedOption={settings.targetLanguage}
-                        onChange={(option: any) => updateSetting('targetLanguage', option.data, 'Output language')}
-                    />
+                    {isSugoi ? (
+                        <DropdownItem
+                            layout="below"
+                            label="Output Language"
+                            description="Locked to English while the Sugoi model is selected"
+                            rgOptions={[{ label: <span style={{ display: "flex", alignItems: "center", gap: "6px", height: "20px", lineHeight: "20px" }}><HiLockClosed style={{ fontSize: "12px", color: "#888" }} /> {"\ud83c\uddec\ud83c\udde7"} English</span>, data: "en" }]}
+                            selectedOption="en"
+                            disabled={true}
+                            onChange={() => {}}
+                        />
+                    ) : (
+                        <DropdownItem
+                            layout="below"
+                            label="Output Language"
+                            description="Target language for translation"
+                            rgOptions={[...(settings.targetLanguage === '' ? [selectLanguageOption] : []), ...outputLanguageOptions]}
+                            selectedOption={settings.targetLanguage}
+                            onChange={(option: any) => updateSetting('targetLanguage', option.data, 'Output language')}
+                        />
+                    )}
                 </PanelSectionRow>
             </PanelSection>
 
@@ -1097,13 +1142,35 @@ export const TabTranslation: VFC<TabTranslationProps> = ({ scrollTarget, onScrol
                                     </div>
                                 </DialogButton>
                             )}
-                            {settings.translationProvider === 'ct2' && (
-                                <ModelActionButton state={nllb} actionRef={ct2ActionRef} />
-                            )}
                         </Focusable>
                         )}
                     </Field>
                 </PanelSectionRow>
+
+                {settings.ocrProvider !== 'gemini_vision' && settings.translationProvider === 'ct2' && (
+                    <PanelSectionRow>
+                        <Field
+                            label="On-Device Model"
+                            childrenContainerWidth="max"
+                            childrenLayout="below"
+                            focusable={false}
+                        >
+                            <Focusable style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+                                <div style={{ flex: 1 }}>
+                                    <Dropdown
+                                        rgOptions={[
+                                            { label: <span style={{ display: "flex", alignItems: "center", height: "20px", lineHeight: "20px" }}><span>NLLB-200</span><span style={{ fontSize: "10px", opacity: 0.7, marginLeft: "4px", transform: "translateY(2px)" }}>(all languages)</span></span>, data: "nllb" },
+                                            { label: <span style={{ display: "flex", alignItems: "center", height: "20px", lineHeight: "20px" }}><span>Sugoi V4</span><span style={{ fontSize: "10px", opacity: 0.7, marginLeft: "4px", transform: "translateY(2px)" }}>(Japanese -> English)</span></span>, data: "sugoi" },
+                                        ]}
+                                        selectedOption={settings.ct2Model}
+                                        onChange={(option) => updateSetting('ct2Model', option.data, 'On-device model')}
+                                    />
+                                </div>
+                                <ModelActionButton state={ct2State} actionRef={ct2ActionRef} />
+                            </Focusable>
+                        </Field>
+                    </PanelSectionRow>
+                )}
 
                 <PanelSectionRow>
                     <Field
@@ -1148,7 +1215,7 @@ export const TabTranslation: VFC<TabTranslationProps> = ({ scrollTarget, onScrol
                                     )}
                                 </>
                             )}
-                            {settings.ocrProvider !== 'gemini_vision' && settings.translationProvider === 'ct2' && (
+                            {settings.ocrProvider !== 'gemini_vision' && settings.translationProvider === 'ct2' && settings.ct2Model !== 'sugoi' && (
                                 <>
                                     <div style={{ display: "inline-flex", flexDirection: "column" }}>
                                         <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
@@ -1170,6 +1237,25 @@ export const TabTranslation: VFC<TabTranslationProps> = ({ scrollTarget, onScrol
                                             Offline translation needs a specific source language. Select one in the Languages section above.
                                         </div>
                                     )}
+                                </>
+                            )}
+                            {settings.ocrProvider !== 'gemini_vision' && settings.translationProvider === 'ct2' && settings.ct2Model === 'sugoi' && (
+                                <>
+                                    <div style={{ display: "inline-flex", flexDirection: "column" }}>
+                                        <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                                            <img src={steamdeckLogo} alt="" style={{ height: "18px" }} />
+                                            <span style={{ fontWeight: "bold", color: "#dcdedf" }}>On-Device (Sugoi V4)</span>
+                                        </div>
+                                        <ModelHeadingProgressBar state={sugoi} />
+                                    </div>
+                                    <ModelStatusIndicator state={sugoi} />
+                                    <ModelDownloadError state={sugoi} />
+                                    <ProviderRating quality={2} speed={2} />
+                                    <div>- Offline and privacy-friendly translation</div>
+                                    <div>- Specialized for Japanese to English only</div>
+                                    <div>- Trained on game and visual novel text</div>
+                                    <div>- Requires 285MB one-time model download</div>
+                                    <div>- Experimental support</div>
                                 </>
                             )}
                         </div>

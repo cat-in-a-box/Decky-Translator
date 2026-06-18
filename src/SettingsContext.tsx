@@ -21,6 +21,7 @@ export interface Settings {
     rapidocrPersistentMode: boolean; // Keep RapidOCR worker alive between requests
     chromeScreenAiPersistentMode: boolean; // Keep Chrome Screen AI worker alive between requests
     ct2PersistentMode: boolean; // Keep CT2/NLLB worker alive between requests
+    ct2Model: 'nllb' | 'sugoi';
     pauseGameOnOverlay: boolean; // Setting to control pausing game when overlay is shown
     quickToggleEnabled: boolean; // Quick toggle overlay with right button in combo modes
     useFreeProviders: boolean; // Use free providers (OCR.space + free Google Translate) - deprecated, use ocrProvider
@@ -63,6 +64,7 @@ const initialSettings: Settings = {
     rapidocrPersistentMode: false,
     chromeScreenAiPersistentMode: false,
     ct2PersistentMode: false,
+    ct2Model: "nllb",
     pauseGameOnOverlay: false, // Default to not pausing game
     quickToggleEnabled: false, // Default to disabled
     useFreeProviders: true, // Default to free providers (no API key needed) - deprecated
@@ -140,6 +142,7 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                     rapidocrPersistentMode: serverSettings.rapidocr_persistent_mode ?? false,
                     chromeScreenAiPersistentMode: serverSettings.chromescreenai_persistent_mode ?? false,
                     ct2PersistentMode: serverSettings.ct2_persistent_mode ?? false,
+                    ct2Model: serverSettings.ct2_model ?? "nllb",
                     pauseGameOnOverlay: serverSettings.pause_game_on_overlay || false, // Add default if not present
                     quickToggleEnabled: serverSettings.quick_toggle_enabled || false, // Add default if not present
                     useFreeProviders: serverSettings.use_free_providers !== false, // Default to true (deprecated)
@@ -178,6 +181,7 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                 // Set provider settings for upfront API key validation
                 logic.setOcrProvider(serverSettings.ocr_provider || "chromescreenai");
                 logic.setTranslationProvider(serverSettings.translation_provider || "freegoogle");
+                logic.setCt2Model(serverSettings.ct2_model ?? "nllb");
                 logic.setHasGoogleApiKey(!!serverSettings.google_api_key);
                 logic.setHasGeminiApiKey(!!serverSettings.gemini_api_key);
 
@@ -223,6 +227,7 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                 rapidocrPersistentMode: 'rapidocr_persistent_mode',
                 chromeScreenAiPersistentMode: 'chromescreenai_persistent_mode',
                 ct2PersistentMode: 'ct2_persistent_mode',
+                ct2Model: 'ct2_model',
                 pauseGameOnOverlay: 'pause_game_on_overlay',
                 quickToggleEnabled: 'quick_toggle_enabled',
                 useFreeProviders: 'use_free_providers',
@@ -306,6 +311,9 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                     break;
                 case 'translationProvider':
                     logic.setTranslationProvider(value);
+                    break;
+                case 'ct2Model':
+                    logic.setCt2Model(value);
                     break;
                 case 'googleApiKey':
                     logic.setHasGoogleApiKey(!!value);

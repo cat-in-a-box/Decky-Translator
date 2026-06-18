@@ -1169,6 +1169,7 @@ class Plugin:
     _rapidocr_persistent_mode: bool = False  # Keep RapidOCR worker alive between requests
     _chromescreenai_persistent_mode: bool = False  # Keep Chrome Screen AI worker alive between requests
     _ct2_persistent_mode: bool = False  # Keep CT2/NLLB worker alive between requests
+    _ct2_model: str = "nllb"
     _pause_game_on_overlay: bool = False  # Default to not pausing game on overlay
     _quick_toggle_enabled: bool = False  # Default to disabled for quick toggle
 
@@ -1413,6 +1414,10 @@ class Plugin:
                     )
                     if not plugin_enabled and not self._ct2_persistent_mode:
                         self._provider_manager.stop_ct2_worker()
+            elif key == "ct2_model":
+                self._ct2_model = value
+                if self._provider_manager:
+                    self._provider_manager.set_ct2_model(value)
             elif key == "pause_game_on_overlay":
                 self._pause_game_on_overlay = value
             elif key == "quick_toggle_enabled":
@@ -1521,6 +1526,7 @@ class Plugin:
                 "rapidocr_persistent_mode": self._settings.get_setting("rapidocr_persistent_mode", False),
                 "chromescreenai_persistent_mode": self._settings.get_setting("chromescreenai_persistent_mode", False),
                 "ct2_persistent_mode": self._settings.get_setting("ct2_persistent_mode", False),
+                "ct2_model": self._ct2_model,
                 "pause_game_on_overlay": self._settings.get_setting("pause_game_on_overlay", False),
                 "quick_toggle_enabled": self._settings.get_setting("quick_toggle_enabled", False),
                 "debug_mode": self._settings.get_setting("debug_mode", False),
@@ -2266,6 +2272,8 @@ class Plugin:
                 if provider and not provider.is_available(input_lang, target_lang):
                     if input_lang == "auto":
                         return {"error": "model_not_available", "message": "Offline translation requires a specific source language. Select one in plugin settings"}
+                    if self._ct2_model == "sugoi" and (input_lang != "ja" or target_lang != "en"):
+                        return {"error": "model_not_available", "message": "Sugoi model only translates Japanese to English. Check languages in plugin settings"}
                     return {"error": "model_not_available", "message": "Offline model not found. Download it in plugin settings"}
 
             # Only translate regions that don't already have translatedText
@@ -2275,7 +2283,12 @@ class Plugin:
             ]
 
             cache_on = self._translation_cache_enabled and self._translation_cache is not None
-            provider_tier = PROVIDER_TIERS.get(self._translation_provider, 0)
+            cache_provider = (
+                "ct2_sugoi"
+                if self._translation_provider == "ct2" and self._ct2_model == "sugoi"
+                else self._translation_provider
+            )
+            provider_tier = PROVIDER_TIERS.get(cache_provider, 0)
 
             cached = {}
             if cache_on and texts_to_translate:
@@ -2307,7 +2320,7 @@ class Plugin:
             if cache_on and any(normalize(s) != normalize(t) for s, t in translated):
                 await asyncio.to_thread(
                     self._translation_cache.put_many,
-                    translated, input_lang, target_lang, provider_tier, self._translation_provider,
+                    translated, input_lang, target_lang, provider_tier, cache_provider,
                 )
 
             # A failed item shows its original text.
@@ -2572,6 +2585,53 @@ class Plugin:
             logger.error(f"Error clearing NLLB download error: {e}")
             return False
 
+    # -- Sugoi model management API --
+
+    async def get_sugoi_model_status(self):
+        try:
+            if not self._provider_manager:
+                return {"downloaded": False, "size": 0, "downloading": False, "progress": 0, "error": None}
+            return self._provider_manager.get_sugoi_model_status()
+        except Exception as e:
+            logger.error(f"Error getting Sugoi model status: {e}")
+            return {"downloaded": False, "size": 0, "downloading": False, "progress": 0, "error": str(e)}
+
+    async def download_sugoi_model(self):
+        try:
+            if not self._provider_manager:
+                return False
+            return self._provider_manager.download_sugoi_model()
+        except Exception as e:
+            logger.error(f"Error starting Sugoi model download: {e}")
+            return False
+
+    async def delete_sugoi_model(self):
+        try:
+            if not self._provider_manager:
+                return False
+            return self._provider_manager.delete_sugoi_model()
+        except Exception as e:
+            logger.error(f"Error deleting Sugoi model: {e}")
+            return False
+
+    async def cancel_sugoi_download(self):
+        try:
+            if self._provider_manager:
+                self._provider_manager.cancel_sugoi_download()
+            return True
+        except Exception as e:
+            logger.error(f"Error cancelling Sugoi download: {e}")
+            return False
+
+    async def clear_sugoi_model_error(self):
+        try:
+            if self._provider_manager:
+                self._provider_manager.clear_sugoi_download_error()
+            return True
+        except Exception as e:
+            logger.error(f"Error clearing Sugoi download error: {e}")
+            return False
+
     # -- Chrome Screen AI download API --
 
     async def get_chromescreenai_status(self):
@@ -2752,9 +2812,11 @@ class Plugin:
                     self._translation_provider = "freegoogle"
                 self._settings.set_setting("translation_provider", self._translation_provider)
 
-            # Set up CT2 translation models directory
+            # Set up CT2 translation models directories
             ct2_models_dir = os.path.join(settingsDir, "decky-translator", "models", "nllb")
             os.makedirs(ct2_models_dir, exist_ok=True)
+            sugoi_models_dir = os.path.join(settingsDir, "decky-translator", "models", "sugoi")
+            os.makedirs(sugoi_models_dir, exist_ok=True)
 
             # Same parent as NLLB so both share the plugin uninstall lifecycle.
             screenai_models_dir = os.path.join(settingsDir, "decky-translator", "models")
@@ -2782,6 +2844,7 @@ class Plugin:
                 ocr_provider=self._ocr_provider,
                 translation_provider=self._translation_provider,
                 ct2_models_dir=ct2_models_dir,
+                sugoi_models_dir=sugoi_models_dir,
                 screenai_models_dir=screenai_models_dir,
                 rapidocr_models_dir=rapidocr_models_dir,
             )
@@ -2800,6 +2863,8 @@ class Plugin:
             self._ct2_persistent_mode = bool(
                 load_setting("ct2_persistent_mode", self._ct2_persistent_mode)
             )
+            self._ct2_model = load_setting("ct2_model", self._ct2_model)
+            self._provider_manager.set_ct2_model(self._ct2_model)
             self._provider_manager.set_rapidocr_confidence(self._rapidocr_confidence)
             self._provider_manager.set_rapidocr_box_thresh(self._rapidocr_box_thresh)
             self._provider_manager.set_rapidocr_unclip_ratio(self._rapidocr_unclip_ratio)

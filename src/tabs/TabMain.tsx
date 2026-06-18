@@ -98,7 +98,7 @@ export const TabMain: VFC<TabMainProps> = ({ logic, overlayVisible, providerStat
         settings.ocrProvider !== 'gemini_vision'
         && settings.translationProvider === 'ct2'
         && !!providerStatus
-        && !providerStatus.nllb_downloaded;
+        && !(settings.ct2Model === 'sugoi' ? providerStatus.sugoi_downloaded : providerStatus.nllb_downloaded);
 
     const handleButtonClick = () => {
         if (overlayVisible) {
@@ -344,26 +344,31 @@ export const TabMain: VFC<TabMainProps> = ({ logic, overlayVisible, providerStat
                                             <ReachabilityRow result={webReachability?.translation} expectedProvider="googlecloud" />
                                         </>
                                     )}
-                                    {settings.ocrProvider !== 'gemini_vision' && settings.translationProvider === 'ct2' && (
-                                        <>
-                                            {providerStatus?.nllb_downloaded && (
-                                                <div style={{ color: '#666', fontSize: '10px' }}>Model: NLLB-200 1.3B</div>
-                                            )}
-                                            <div style={{ color: '#666', fontSize: '10px', display: 'flex', alignItems: 'center' }}>
-                                                {providerStatus?.nllb_downloading ? (
-                                                    <>
-                                                        <InstallingDot />
-                                                        <span>Installing...</span>
-                                                    </>
-                                                ) : (
-                                                    <>
-                                                        <StatusDot ok={!!providerStatus?.nllb_downloaded} />
-                                                        <span>{providerStatus?.nllb_downloaded ? 'Ready' : 'Not ready (Model not installed)'}</span>
-                                                    </>
+                                    {settings.ocrProvider !== 'gemini_vision' && settings.translationProvider === 'ct2' && (() => {
+                                        const isSugoi = settings.ct2Model === 'sugoi';
+                                        const ct2Downloaded = isSugoi ? providerStatus?.sugoi_downloaded : providerStatus?.nllb_downloaded;
+                                        const ct2Downloading = isSugoi ? providerStatus?.sugoi_downloading : providerStatus?.nllb_downloading;
+                                        return (
+                                            <>
+                                                {ct2Downloaded && (
+                                                    <div style={{ color: '#666', fontSize: '10px' }}>Model: {isSugoi ? 'Sugoi V4' : 'NLLB-200 1.3B'}</div>
                                                 )}
-                                            </div>
-                                        </>
-                                    )}
+                                                <div style={{ color: '#666', fontSize: '10px', display: 'flex', alignItems: 'center' }}>
+                                                    {ct2Downloading ? (
+                                                        <>
+                                                            <InstallingDot />
+                                                            <span>Installing...</span>
+                                                        </>
+                                                    ) : (
+                                                        <>
+                                                            <StatusDot ok={!!ct2Downloaded} />
+                                                            <span>{ct2Downloaded ? 'Ready' : 'Not ready (Model not installed)'}</span>
+                                                        </>
+                                                    )}
+                                                </div>
+                                            </>
+                                        );
+                                    })()}
                                 </div>
                             </div>
                         </PanelSectionRow>

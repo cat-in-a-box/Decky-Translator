@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """
-Persistent subprocess worker for CTranslate2 + NLLB-200 translation.
+Persistent subprocess worker for CTranslate2 translation (NLLB-200 or Sugoi V4).
 
 Communicates via stdin/stdout JSON-lines protocol.
 Commands:
-    {"cmd": "load", "model_dir": "/path/to/model"}
+    {"cmd": "load", "model_dir": "/path/to/model", "model_type": "nllb"|"sugoi"}
     {"cmd": "translate", "texts": ["Hello", "World"], "src_langs": ["eng_Latn", "eng_Latn"], "tgt_lang": "fra_Latn"}
         (src_lang is also accepted as a single default for all items)
     {"cmd": "lid", "texts": ["..."], "candidates": [["de", "en"]]}
@@ -20,6 +20,7 @@ Self-terminates after 10 minutes of inactivity.
 
 import json
 import os
+import re
 import sys
 import time
 
@@ -32,6 +33,19 @@ IDLE_TIMEOUT = 600  # 10 minutes
 PERSISTENT = os.environ.get("CT2_PERSISTENT") == "1"
 
 _DASH_PREFIXES = ("-", "–", "—", "‐", "−", "‑")
+
+_SUGOI_JUNK_RE = re.compile(r"[�⁇❛{]")
+_SUGOI_LEADING_PUNCT_RE = re.compile(r"^[:,]\s*")
+
+
+def _scrub_sugoi_artifacts(src, out):
+    out = _SUGOI_JUNK_RE.sub("", out)
+    if out.endswith("カ"):
+        out = out[:-1]
+    if out.endswith("987") and "987" not in src:
+        out = out[:-3]
+    out = _SUGOI_LEADING_PUNCT_RE.sub("", out)
+    return out.strip()
 
 _LID_MIN_PROB = 0.9
 
@@ -126,6 +140,9 @@ except Exception:
 def main():
     translator = None
     tokenizer = None
+    src_tokenizer = None
+    tgt_tokenizer = None
+    model_type = "nllb"
     last_activity = time.monotonic()
     loaded_model_dir = None
 
@@ -143,18 +160,25 @@ def main():
         sys.stdout.write(json.dumps(obj) + "\n")
         sys.stdout.flush()
 
-    def load_model(model_dir):
-        nonlocal translator, tokenizer, loaded_model_dir
+    def load_model(model_dir, mtype):
+        nonlocal translator, tokenizer, src_tokenizer, tgt_tokenizer, model_type, loaded_model_dir
 
         unload_model()
 
         model_bin = os.path.join(model_dir, "model.bin")
-        sp_model = os.path.join(model_dir, "sentencepiece.bpe.model")
-
         if not os.path.exists(model_bin):
             return {"ok": False, "error": f"model.bin not found in {model_dir}"}
-        if not os.path.exists(sp_model):
-            return {"ok": False, "error": f"sentencepiece.bpe.model not found in {model_dir}"}
+
+        if mtype == "sugoi":
+            sp_src = os.path.join(model_dir, "spm.ja.nopretok.model")
+            sp_tgt = os.path.join(model_dir, "spm.en.nopretok.model")
+            for p in (sp_src, sp_tgt):
+                if not os.path.exists(p):
+                    return {"ok": False, "error": f"{os.path.basename(p)} not found in {model_dir}"}
+        else:
+            sp_model = os.path.join(model_dir, "sentencepiece.bpe.model")
+            if not os.path.exists(sp_model):
+                return {"ok": False, "error": f"sentencepiece.bpe.model not found in {model_dir}"}
 
         try:
             translator = ctranslate2.Translator(
@@ -164,20 +188,32 @@ def main():
                 intra_threads=4,
                 compute_type="int8",
             )
-            tokenizer = spm.SentencePieceProcessor(sp_model)
+            if mtype == "sugoi":
+                src_tokenizer = spm.SentencePieceProcessor(sp_src)
+                tgt_tokenizer = spm.SentencePieceProcessor(sp_tgt)
+            else:
+                tokenizer = spm.SentencePieceProcessor(sp_model)
+            model_type = mtype
             loaded_model_dir = model_dir
 
             # Warmup
             try:
-                translator.translate_batch(
-                    [
-                        ["eng_Latn", "▁hello", "</s>"],
-                        ["eng_Latn", "▁this", "▁is", "▁a", "▁warmup", "▁batch", "</s>"],
-                    ],
-                    target_prefix=[["eng_Latn"]] * 2,
-                    beam_size=1,
-                    max_decoding_length=12,
-                )
+                if mtype == "sugoi":
+                    translator.translate_batch(
+                        [src_tokenizer.encode("こんにちは", out_type=str)],
+                        beam_size=1,
+                        max_decoding_length=8,
+                    )
+                else:
+                    translator.translate_batch(
+                        [
+                            ["eng_Latn", "▁hello", "</s>"],
+                            ["eng_Latn", "▁this", "▁is", "▁a", "▁warmup", "▁batch", "</s>"],
+                        ],
+                        target_prefix=[["eng_Latn"]] * 2,
+                        beam_size=1,
+                        max_decoding_length=12,
+                    )
             except Exception:
                 pass
 
@@ -187,29 +223,47 @@ def main():
             return {"ok": False, "error": f"Failed to load model: {e}"}
 
     def unload_model():
-        nonlocal translator, tokenizer, loaded_model_dir
+        nonlocal translator, tokenizer, src_tokenizer, tgt_tokenizer, model_type, loaded_model_dir
         translator = None
         tokenizer = None
+        src_tokenizer = None
+        tgt_tokenizer = None
+        model_type = "nllb"
         loaded_model_dir = None
 
     def translate_texts(texts, src_langs, tgt_lang):
-        if translator is None or tokenizer is None:
+        ready = translator is not None and (
+            (src_tokenizer is not None and tgt_tokenizer is not None)
+            if model_type == "sugoi" else tokenizer is not None
+        )
+        if not ready:
             return {"ok": False, "error": "No model loaded"}
 
         try:
-            # NLLB tokenization: [src_lang] + sp_tokens + [</s>], source tag per item
-            tokenized = []
-            for t, src in zip(texts, src_langs):
-                sp_tokens = tokenizer.encode(t, out_type=str)
-                tokenized.append([src] + sp_tokens + ["</s>"])
+            if model_type == "sugoi":
+                tokenized = [src_tokenizer.encode(t, out_type=str) for t in texts]
+                overhead = 0
+            else:
+                # NLLB tokenization: [src_lang] + sp_tokens + [</s>], source tag per item
+                tokenized = []
+                for t, src in zip(texts, src_langs):
+                    sp_tokens = tokenizer.encode(t, out_type=str)
+                    tokenized.append([src] + sp_tokens + ["</s>"])
+                overhead = 2
 
             # Adapt decoding strategy based on input length.
             # Short texts (labels, single words) are out-of-distribution for
             # NLLB and hallucinate with beam search, so use greedy decoding
             # with aggressive length penalty to stay close to the source.
-            max_input_tokens = max(len(t) - 2 for t in tokenized)  # minus lang + </s>
+            max_input_tokens = max(len(t) - overhead for t in tokenized)
 
-            if max_input_tokens <= 4:
+            if model_type == "sugoi":
+                beam = 5
+                no_repeat = 3
+                rep_pen = 1.0
+                length_pen = 1.0
+                max_output = 32 + 3 * max_input_tokens
+            elif max_input_tokens <= 4:
                 beam = 1
                 length_pen = 0.2
                 no_repeat = 3
@@ -230,7 +284,7 @@ def main():
 
             results = translator.translate_batch(
                 tokenized,
-                target_prefix=[[tgt_lang]] * len(texts),
+                target_prefix=[[tgt_lang]] * len(texts) if model_type != "sugoi" else None,
                 beam_size=beam,
                 max_decoding_length=max_output,
                 max_input_length=512,
@@ -249,7 +303,7 @@ def main():
             fallbacks = []
             for i, result in enumerate(results):
                 src_text = texts[i]
-                input_token_count = len(tokenized[i]) - 2  # minus lang token and </s>
+                input_token_count = len(tokenized[i]) - overhead
                 # NLLB occasionally returns no hypothesis on weird input.
                 # Fall back to the source instead of crashing or emitting ""
                 if not result.hypotheses or not result.hypotheses[0]:
@@ -260,7 +314,7 @@ def main():
                     continue
                 tokens = result.hypotheses[0]
                 score = result.scores[0] if result.scores else 0.0
-                if tokens and tokens[0] == tgt_lang:
+                if model_type != "sugoi" and tokens and tokens[0] == tgt_lang:
                     tokens = tokens[1:]
                 # Only the target-lang prefix came out - nothing to translate.
                 # Return source instead of an empty string.
@@ -274,12 +328,14 @@ def main():
                 # Per-token log-prob normalizes across output lengths
                 per_token = score / max(len(tokens), 1)
                 confidences.append(round(per_token, 3))
-                text = tokenizer.decode(tokens)
+                text = (tgt_tokenizer if model_type == "sugoi" else tokenizer).decode(tokens)
+                if model_type == "sugoi":
+                    text = _scrub_sugoi_artifacts(src_text, text)
 
                 # Hallucination guard
                 fallback = False
                 if _is_dash_hallucination(src_text, text):
-                    if input_token_count > 8:
+                    if model_type == "sugoi" or input_token_count > 8:
                         text = text.lstrip().lstrip("".join(_DASH_PREFIXES)).lstrip()
                         if not text:
                             fallback = True
@@ -288,7 +344,9 @@ def main():
                 if not fallback and _is_source_copy_with_tail(src_text, text):
                     fallback = True
                 elif input_token_count <= 4:
-                    if per_token < -0.8 or len(tokens) > input_token_count * 2 + 2:
+                    expand_cap = input_token_count * 3 + 4 if model_type == "sugoi" else input_token_count * 2 + 2
+                    conf_floor = -1.2 if model_type == "sugoi" else -0.8
+                    if per_token < conf_floor or len(tokens) > expand_cap:
                         fallback = True
                 else:
                     if per_token < -1.0 and len(tokens) > input_token_count * 2:
@@ -351,7 +409,7 @@ def main():
 
         if command == "load":
             model_dir = cmd.get("model_dir", "")
-            result = load_model(model_dir)
+            result = load_model(model_dir, cmd.get("model_type", "nllb"))
             send(result)
 
         elif command == "translate":

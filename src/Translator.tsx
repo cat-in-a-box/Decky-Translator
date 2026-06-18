@@ -31,6 +31,7 @@ export class GameTranslatorLogic {
     // Provider settings for upfront validation
     private ocrProvider: string = "rapidocr";
     private translationProvider: string = "freegoogle";
+    private ct2Model: string = "nllb";
     private hasGoogleApiKey: boolean = false;
     private hasGeminiApiKey: boolean = false;
 
@@ -530,7 +531,15 @@ export class GameTranslatorLogic {
         logger.debug('Translator', `Translation provider set to: ${provider}`);
     }
 
+    setCt2Model = (model: string): void => {
+        this.ct2Model = model;
+        logger.debug('Translator', `CT2 model set to: ${model}`);
+    }
+
     private translationMethodHint(): string {
+        if (this.translationProvider === 'ct2' && this.ct2Model === 'sugoi') {
+            return "On-Device (Sugoi)";
+        }
         const labels: Record<string, string> = {
             ct2: "On-Device",
             freegoogle: "Google Translate",

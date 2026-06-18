@@ -24,6 +24,7 @@ from .chromescreenai_provider import ChromeScreenAIProvider
 from .gemini_vision import GeminiVisionProvider
 from .ct2_translate import CT2TranslateProvider
 from .nllb_downloader import NLLBDownloader
+from .sugoi_downloader import SugoiDownloader
 from .screenai_downloader import ScreenAIDownloader
 from .rapidocr_downloader import RapidOCRDownloader
 
@@ -52,6 +53,7 @@ __all__ = [
     'GeminiVisionProvider',
     'CT2TranslateProvider',
     'NLLBDownloader',
+    'SugoiDownloader',
     'ScreenAIDownloader',
     'RapidOCRDownloader',
     'ProviderManager',
@@ -85,6 +87,8 @@ class ProviderManager:
         # CT2 translation
         self._ct2_models_dir = None
         self._model_manager = None
+        self._sugoi_downloader = None
+        self._ct2_model = "nllb"
 
         # Created on first configure() that supplies screenai_models_dir.
         self._screenai_downloader: Optional[ScreenAIDownloader] = None
@@ -105,6 +109,7 @@ class ProviderManager:
         ocr_provider: str = "",
         translation_provider: str = "",
         ct2_models_dir: str = "",
+        sugoi_models_dir: str = "",
         screenai_models_dir: str = "",
         rapidocr_models_dir: str = "",
     ) -> None:
@@ -124,6 +129,8 @@ class ProviderManager:
             self._ct2_models_dir = ct2_models_dir
             if not self._model_manager:
                 self._model_manager = NLLBDownloader(ct2_models_dir)
+        if sugoi_models_dir and not self._sugoi_downloader:
+            self._sugoi_downloader = SugoiDownloader(sugoi_models_dir)
         if screenai_models_dir and not self._screenai_downloader:
             self._screenai_downloader = ScreenAIDownloader(screenai_models_dir)
         if rapidocr_models_dir and not self._rapidocr_downloader:
@@ -301,6 +308,12 @@ class ProviderManager:
             provider.set_persistent_mode(self._ct2_persistent_mode)
         logger.debug(f"CT2 persistent_mode set to {self._ct2_persistent_mode}")
 
+    def set_ct2_model(self, model: str) -> None:
+        self._ct2_model = "sugoi" if model == "sugoi" else "nllb"
+        provider = self._translation_providers.get(ProviderType.CT2)
+        if provider:
+            provider.set_model_type(self._ct2_model)
+
     def stop_ct2_worker(self) -> None:
         provider = self._translation_providers.get(ProviderType.CT2)
         if provider:
@@ -410,8 +423,10 @@ class ProviderManager:
             elif provider_type == ProviderType.CT2:
                 if self._model_manager:
                     provider = CT2TranslateProvider(
-                        model_manager=self._model_manager
+                        model_manager=self._model_manager,
+                        sugoi_manager=self._sugoi_downloader,
                     )
+                    provider.set_model_type(self._ct2_model)
                     if self._ct2_persistent_mode:
                         provider.set_persistent_mode(True)
                     self._translation_providers[provider_type] = provider
@@ -518,12 +533,18 @@ class ProviderManager:
         status["rapidocr_error"] = rapidocr.get_init_error()
 
         status["nllb_downloaded"] = self.is_nllb_model_downloaded()
+        status["sugoi_downloaded"] = self.is_sugoi_model_downloaded()
+        status["ct2_model"] = self._ct2_model
         status["chromescreenai_downloaded"] = self.is_chromescreenai_downloaded()
         status["rapidocr_downloaded"] = self.is_rapidocr_models_downloaded()
 
         nllb_dl = self._model_manager.get_download_status() if self._model_manager else {}
         status["nllb_downloading"] = bool(nllb_dl.get("downloading"))
         status["nllb_progress"] = float(nllb_dl.get("progress") or 0)
+
+        sugoi_dl = self._sugoi_downloader.get_download_status() if self._sugoi_downloader else {}
+        status["sugoi_downloading"] = bool(sugoi_dl.get("downloading"))
+        status["sugoi_progress"] = float(sugoi_dl.get("progress") or 0)
 
         scai_dl = self._screenai_downloader.get_status() if self._screenai_downloader else {}
         status["chromescreenai_downloading"] = bool(scai_dl.get("downloading"))
@@ -636,6 +657,48 @@ class ProviderManager:
     def clear_nllb_download_error(self):
         if self._model_manager:
             self._model_manager.clear_download_error()
+
+    # -- Sugoi model management --
+
+    def is_sugoi_model_downloaded(self):
+        if self._sugoi_downloader:
+            return self._sugoi_downloader.is_model_downloaded()
+        return False
+
+    def get_sugoi_model_status(self):
+        if not self._sugoi_downloader:
+            return {"downloaded": False, "size": 0, "downloading": False, "progress": 0, "error": None}
+        dl_status = self._sugoi_downloader.get_download_status()
+        return {
+            "downloaded": self._sugoi_downloader.is_model_downloaded(),
+            "size": self._sugoi_downloader.get_model_size(),
+            "approx_size_mb": self._sugoi_downloader.get_approx_size_mb(),
+            "downloading": dl_status["downloading"],
+            "progress": dl_status["progress"],
+            "error": dl_status["error"],
+        }
+
+    def download_sugoi_model(self):
+        if self._sugoi_downloader:
+            return self._sugoi_downloader.start_download()
+        return False
+
+    def delete_sugoi_model(self):
+        if not self._sugoi_downloader:
+            return False
+        ct2 = self._translation_providers.get(ProviderType.CT2)
+        if ct2 and hasattr(ct2, '_loaded_model_dir'):
+            if ct2._loaded_model_dir == self._sugoi_downloader.get_model_dir():
+                ct2.unload_current_model()
+        return self._sugoi_downloader.delete_model()
+
+    def cancel_sugoi_download(self):
+        if self._sugoi_downloader:
+            self._sugoi_downloader.cancel_download()
+
+    def clear_sugoi_download_error(self):
+        if self._sugoi_downloader:
+            self._sugoi_downloader.clear_download_error()
 
     # -- Chrome Screen AI download management --
 
