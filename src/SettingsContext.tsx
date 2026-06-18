@@ -2,7 +2,7 @@
 import React, { createContext, useContext, useEffect, useReducer } from 'react';
 import { call } from '@decky/api';
 import { GameTranslatorLogic } from './Translator';
-import { InputMode } from './Input';
+import { InputMode, CustomBinding } from './Input';
 import { logger } from './Logger';
 
 // Define the settings interface
@@ -40,6 +40,7 @@ export interface Settings {
     allowLabelGrowth: boolean;
     customRecognitionSettings: boolean;
     translationCacheEnabled: boolean;
+    customBinding: CustomBinding | null;
 }
 
 // Define action types
@@ -83,6 +84,7 @@ const initialSettings: Settings = {
     allowLabelGrowth: false,
     customRecognitionSettings: false,
     translationCacheEnabled: true,
+    customBinding: null,
 };
 
 // Create the reducer
@@ -161,6 +163,7 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                     allowLabelGrowth: serverSettings.allow_label_growth ?? false,
                     customRecognitionSettings: serverSettings.custom_recognition_settings ?? false,
                     translationCacheEnabled: serverSettings.translation_cache_enabled ?? true,
+                    customBinding: serverSettings.custom_binding ?? null,
                 };
 
                 // Update settings in context
@@ -245,7 +248,8 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                 hideIdenticalTranslations: 'hide_identical_translations',
                 allowLabelGrowth: 'allow_label_growth',
                 customRecognitionSettings: 'custom_recognition_settings',
-                translationCacheEnabled: 'translation_cache_enabled'
+                translationCacheEnabled: 'translation_cache_enabled',
+                customBinding: 'custom_binding'
             };
 
             // Skip settings that don't need to be saved to backend

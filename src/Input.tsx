@@ -32,6 +32,7 @@ export const enum Button {
     LEFT_JOYSTICK_TOUCH = 14 + 32,
     RIGHT_JOYSTICK_TOUCH = 15 + 32,
     QUICK_ACCESS_MENU = 18 + 32,
+    CUSTOM_SHORTCUT = 64,
 }
 
 export enum InputMode {
@@ -44,7 +45,16 @@ export enum InputMode {
     TOUCHPAD_COMBO = 6, // Left touchpad touch + Right touchpad touch combination
     L3_BUTTON = 7,    // L3 stick click
     R3_BUTTON = 8,    // R3 stick click
-    L3_R3_COMBO = 9   // L3 + R3 combination
+    L3_R3_COMBO = 9,  // L3 + R3 combination
+    CUSTOM = 10       // user-set binding (keyboard or controller button)
+}
+
+// Backend resolves this to the CUSTOM_SHORTCUT token
+export interface CustomBinding {
+    kind: 'evdev' | 'tokens';
+    label: string;
+    codes?: number[];
+    names?: string[];
 }
 
 export enum ActionType {
@@ -87,6 +97,7 @@ const HIDRAW_BUTTON_MAP: Record<string, Button> = {
     'RIGHT_PAD_TOUCH': Button.RIGHT_TOUCHPAD_TOUCH,
     'LEFT_PAD_CLICK': Button.LEFT_TOUCHPAD_CLICK,
     'RIGHT_PAD_CLICK': Button.RIGHT_TOUCHPAD_CLICK,
+    'CUSTOM_SHORTCUT': Button.CUSTOM_SHORTCUT,
 };
 
 export class Input {
@@ -255,6 +266,10 @@ export class Input {
             buttons.push(Button.RIGHT_TOUCHPAD_TOUCH);
         }
 
+        if (this.currentlyPressedButtons.has(Button.CUSTOM_SHORTCUT)) {
+            buttons.push(Button.CUSTOM_SHORTCUT);
+        }
+
         // Only process if the button state actually changed
         if (this.hasButtonStateChanged(buttons)) {
             const buttonNames = buttons.map(b => {
@@ -266,6 +281,7 @@ export class Input {
                 if (b === Button.R3) return 'R3';
                 if (b === Button.LEFT_TOUCHPAD_TOUCH) return 'LPAD';
                 if (b === Button.RIGHT_TOUCHPAD_TOUCH) return 'RPAD';
+                if (b === Button.CUSTOM_SHORTCUT) return 'CUSTOM';
                 return b.toString();
             }).join(',');
             logger.debug('Input', `Button state: buttons=[${buttonNames}]`);
@@ -586,6 +602,11 @@ export class Input {
                 const rightTouchpadPressed = buttons.includes(Button.RIGHT_TOUCHPAD_TOUCH);
                 buttonPressed = leftTouchpadPressed && rightTouchpadPressed;
                 buttonName = 'LPAD+RPAD';
+                break;
+
+            case InputMode.CUSTOM:
+                buttonPressed = buttons.includes(Button.CUSTOM_SHORTCUT);
+                buttonName = 'CUSTOM';
                 break;
         }
 

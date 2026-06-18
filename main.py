@@ -639,11 +639,15 @@ class TritonHidrawMonitor:
         0x00000020: 'R3',
         0x00000080: 'R4',
         0x00000100: 'R5',
+        0x00000200: 'R1',
         0x00008000: 'L3',
         0x00020000: 'L4',
         0x00040000: 'L5',
+        0x00080000: 'L1',
         0x00200000: 'RIGHT_PAD_TOUCH',
+        0x00800000: 'R2',
         0x02000000: 'LEFT_PAD_TOUCH',
+        0x08000000: 'L2',
     }
 
     def __init__(self):
@@ -1053,6 +1057,479 @@ class EvdevGamepadMonitor:
             }
 
 
+class CustomBindingMonitor:
+    TOKEN = "CUSTOM_SHORTCUT"
+    SCAN_INTERVAL = 5.0
+
+    def __init__(self, controller_state_fn=None):
+        self.running = False
+        self.thread = None
+        self.lock = threading.Lock()
+        self.current_buttons = set()
+        self._descriptor = None
+        self._descriptor_dirty = True
+        self._evdev_devices = {}
+        self._last_scan = 0
+        self._controller_state_fn = controller_state_fn
+        logger.debug("CustomBindingMonitor initialized")
+
+    def set_descriptor(self, descriptor):
+        with self.lock:
+            self._descriptor = descriptor
+            self._descriptor_dirty = True
+
+    def start(self):
+        if self.running:
+            return True
+        self.running = True
+        self.thread = threading.Thread(target=self._monitor_loop, daemon=True)
+        self.thread.start()
+        logger.info("CustomBindingMonitor started")
+        return True
+
+    def stop(self):
+        self.running = False
+        if self.thread is not None:
+            self.thread.join(timeout=2.0)
+            self.thread = None
+        self._close_all()
+        logger.info("CustomBindingMonitor stopped")
+
+    def _close_all(self):
+        for dev in list(self._evdev_devices.values()):
+            try:
+                dev.close()
+            except Exception:
+                pass
+        self._evdev_devices = {}
+        self._last_scan = 0
+
+    def _monitor_loop(self):
+        logger.info("CustomBindingMonitor loop started")
+        while self.running:
+            with self.lock:
+                if self._descriptor_dirty:
+                    self._descriptor_dirty = False
+                    self._close_all()
+                    self.current_buttons = set()
+                desc = self._descriptor
+            try:
+                if isinstance(desc, dict) and desc.get("kind") == "evdev":
+                    self._poll_evdev(desc)
+                elif isinstance(desc, dict) and desc.get("kind") == "tokens":
+                    self._poll_tokens(desc)
+                else:
+                    time.sleep(0.2)
+            except Exception as e:
+                logger.debug(f"CustomBindingMonitor loop error: {e}")
+                time.sleep(0.2)
+        self._close_all()
+        logger.info("CustomBindingMonitor loop ended")
+
+    def _poll_evdev(self, desc):
+        codes = set(desc.get("codes", []))
+        if not codes or not EVDEV_AVAILABLE:
+            time.sleep(0.2)
+            return
+        now = time.time()
+        if now - self._last_scan >= self.SCAN_INTERVAL:
+            self._scan_evdev(codes)
+            self._last_scan = now
+        if not self._evdev_devices:
+            with self.lock:
+                self.current_buttons = set()
+            time.sleep(0.2)
+            return
+        fds = [dev.fd for dev in self._evdev_devices.values()]
+        try:
+            r, _, _ = select.select(fds, [], [], 0.05)
+        except (OSError, ValueError):
+            self._close_all()
+            return
+        for fd in r:
+            dev = self._evdev_devices.get(fd)
+            if dev is None:
+                continue
+            try:
+                for _ in dev.read():
+                    pass
+            except OSError:
+                self._drop_evdev(fd)
+            except Exception:
+                pass
+        held = set()
+        for dev in list(self._evdev_devices.values()):
+            try:
+                held.update(dev.active_keys())
+            except OSError:
+                self._drop_evdev(dev.fd)
+            except Exception:
+                pass
+        pressed = codes.issubset(held)
+        with self.lock:
+            self.current_buttons = {self.TOKEN} if pressed else set()
+
+    def _poll_tokens(self, desc):
+        names = set(desc.get("names", []))
+        if not names or self._controller_state_fn is None:
+            time.sleep(0.2)
+            return
+        try:
+            current = set(self._controller_state_fn())
+        except Exception:
+            current = set()
+        pressed = names.issubset(current)
+        with self.lock:
+            self.current_buttons = {self.TOKEN} if pressed else set()
+        time.sleep(0.03)
+
+    def _scan_evdev(self, codes):
+        open_paths = {dev.path for dev in self._evdev_devices.values()}
+        try:
+            paths = evdev.list_devices()
+        except Exception:
+            return
+        for path in paths:
+            if path in open_paths:
+                continue
+            try:
+                dev = evdev.InputDevice(path)
+            except Exception:
+                continue
+            try:
+                caps = set(dev.capabilities().get(evdev.ecodes.EV_KEY, []))
+            except Exception:
+                caps = set()
+            if codes & caps:
+                self._evdev_devices[dev.fd] = dev
+                logger.info(f"CustomBindingMonitor: watching evdev '{dev.name}' for custom binding")
+            else:
+                try:
+                    dev.close()
+                except Exception:
+                    pass
+
+    def _drop_evdev(self, fd):
+        dev = self._evdev_devices.pop(fd, None)
+        if dev:
+            try:
+                dev.close()
+            except Exception:
+                pass
+
+    def get_button_state(self):
+        with self.lock:
+            return list(self.current_buttons)
+
+    def get_status(self):
+        with self.lock:
+            desc = self._descriptor
+            current = list(self.current_buttons)
+        kind = desc.get("kind") if isinstance(desc, dict) else None
+        label = desc.get("label") if isinstance(desc, dict) else None
+        return {
+            "running": self.running,
+            "kind": kind,
+            "label": label,
+            "evdev_available": EVDEV_AVAILABLE,
+            "current_buttons": current,
+        }
+
+
+class ButtonCalibrator:
+    """Button capture for the Add Custom Button modal"""
+
+    HOLD_SEC = 2.0
+    RELEASE_SEC = 0.12
+    DEBOUNCE_SEC = 0.15
+    KEEPALIVE_SEC = 5.0
+
+    MODS = {29: "Ctrl", 97: "Ctrl", 56: "Alt", 100: "Alt",
+            42: "Shift", 54: "Shift", 125: "Meta", 126: "Meta"}
+
+    # Controller token set -> frontend InputMode value
+    TOKEN_SET_TO_MODE = {
+        frozenset(["L4"]): 0,
+        frozenset(["R4"]): 1,
+        frozenset(["L5"]): 2,
+        frozenset(["R5"]): 3,
+        frozenset(["L3"]): 7,
+        frozenset(["R3"]): 8,
+        frozenset(["L4", "R4"]): 4,
+        frozenset(["L5", "R5"]): 5,
+        frozenset(["L3", "R3"]): 9,
+        frozenset(["LEFT_PAD_TOUCH", "RIGHT_PAD_TOUCH"]): 6,
+    }
+
+    def __init__(self, controller_state_fn):
+        self.lock = threading.Lock()
+        self.thread = None
+        self.running = False
+        self.phase = "IDLE"
+        self.detected = None
+        self.label = None
+        self.matched_input_mode = None
+        self.pressed_label = ""
+        self.progress = 0.0
+        self.last_poll = 0
+        self._controller_state_fn = controller_state_fn
+        self._evdev_devices = {}
+        self._baseline_keys = set()
+
+    def start(self):
+        self._teardown()
+        with self.lock:
+            self.phase = "WAITING"
+            self.detected = None
+            self.label = None
+            self.matched_input_mode = None
+            self.pressed_label = ""
+            self.progress = 0.0
+            self.last_poll = time.time()
+        self.running = True
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+        return True
+
+    def cancel(self):
+        self._teardown()
+        with self.lock:
+            if self.phase not in ("DONE", "DETECTED"):
+                self.phase = "CANCELLED"
+
+    def _teardown(self):
+        self.running = False
+        if self.thread is not None:
+            self.thread.join(timeout=2.0)
+            self.thread = None
+        self._close_all()
+
+    def get_state(self):
+        with self.lock:
+            self.last_poll = time.time()
+            return {
+                "phase": self.phase,
+                "descriptor": self.detected,
+                "label": self.label,
+                "matched_input_mode": self.matched_input_mode,
+                "pressed": self.pressed_label,
+                "progress": round(self.progress, 2),
+            }
+
+    def _run(self):
+        try:
+            self._open_keyboards()
+            self._baseline_keys = self._held_keys()  # ignore any key already down at open
+            if not self.running:
+                return
+            self._do_capture()
+        except Exception as e:
+            logger.error(f"ButtonCalibrator error: {e}")
+            with self.lock:
+                if self.phase not in ("DONE", "DETECTED"):
+                    self.phase = "TIMEOUT"
+        finally:
+            self.running = False
+            self._close_all()
+
+    def _open_keyboards(self):
+        if not EVDEV_AVAILABLE:
+            return
+        try:
+            paths = evdev.list_devices()
+        except Exception:
+            return
+        for p in paths:
+            try:
+                d = evdev.InputDevice(p)
+            except Exception:
+                continue
+            try:
+                caps = set(d.capabilities().get(evdev.ecodes.EV_KEY, []))
+            except Exception:
+                caps = set()
+            if evdev.ecodes.KEY_A in caps:
+                self._evdev_devices[d.fd] = d
+            else:
+                try:
+                    d.close()
+                except Exception:
+                    pass
+
+    def _do_capture(self):
+        held_cand = None
+        held_since = 0
+        last_seen = 0
+        release_since = None
+        while self.running:
+            cand, pressed_label = self._sample()
+            now = time.time()
+            with self.lock:
+                phase = self.phase
+                self.pressed_label = pressed_label
+                stale = (now - self.last_poll) > self.KEEPALIVE_SEC
+
+            # Modal stopped polling (closed) - cancel rather than run forever
+            if stale:
+                with self.lock:
+                    if self.phase not in ("DONE", "DETECTED"):
+                        self.phase = "CANCELLED"
+                return
+
+            if phase == "WAITING":
+                if cand is not None and cand == held_cand:
+                    last_seen = now
+                elif held_cand is not None and cand is not None and now - last_seen < self.DEBOUNCE_SEC:
+                    pass
+                else:
+                    held_cand = cand
+                    held_since = now
+                    last_seen = now
+                if held_cand is not None:
+                    prog = min(1.0, (now - held_since) / self.HOLD_SEC)
+                    with self.lock:
+                        self.progress = prog
+                    if prog >= 1.0:
+                        self._capture(held_cand)
+                else:
+                    with self.lock:
+                        self.progress = 0.0
+            elif phase == "DETECTED":
+                if cand is None:
+                    if release_since is None:
+                        release_since = now
+                    elif now - release_since >= self.RELEASE_SEC:
+                        with self.lock:
+                            self.phase = "DONE"
+                        return
+                else:
+                    release_since = None
+            time.sleep(0.03)
+
+    def _capture(self, cand):
+        if cand[0] == "controller":
+            token_set = cand[1]
+            label = self._token_label(token_set)
+            mode = self.TOKEN_SET_TO_MODE.get(token_set)
+            with self.lock:
+                self.label = label
+                if mode is not None:
+                    self.matched_input_mode = mode
+                    self.detected = None
+                else:
+                    self.matched_input_mode = None
+                    self.detected = {"kind": "tokens", "names": sorted(token_set), "label": label}
+                self.phase = "DETECTED"
+        else:
+            codes = sorted(cand[1])
+            label = self._evdev_label(codes)
+            with self.lock:
+                self.detected = {"kind": "evdev", "codes": codes, "label": label}
+                self.matched_input_mode = None
+                self.label = label
+                self.phase = "DETECTED"
+
+    def _sample(self):
+        try:
+            tokens = set(self._controller_state_fn())
+        except Exception:
+            tokens = set()
+        tokens.discard("CUSTOM_SHORTCUT")
+        keys = {k for k in (self._held_keys() - self._baseline_keys) if k < 0x100}
+
+        labels = []
+        if tokens:
+            labels.append(self._token_label(frozenset(tokens)))
+        if keys:
+            labels.append(self._evdev_label(sorted(keys)))
+        pressed_label = " , ".join(labels)
+
+        cand = None
+        if tokens:
+            cand = ("controller", frozenset(tokens))
+        elif keys:
+            cand = ("keyboard", frozenset(keys))
+        return cand, pressed_label
+
+    def _held_keys(self):
+        self._drain_evdev()
+        held = set()
+        for d in list(self._evdev_devices.values()):
+            try:
+                held.update(d.active_keys())
+            except OSError:
+                self._drop_evdev(d.fd)
+            except Exception:
+                pass
+        return held
+
+    def _drain_evdev(self):
+        fds = [d.fd for d in self._evdev_devices.values()]
+        if not fds:
+            return
+        try:
+            r, _, _ = select.select(fds, [], [], 0)
+        except (OSError, ValueError):
+            return
+        for fd in r:
+            d = self._evdev_devices.get(fd)
+            if d is None:
+                continue
+            try:
+                for _ in d.read():
+                    pass
+            except OSError:
+                self._drop_evdev(fd)
+            except Exception:
+                pass
+
+    def _token_label(self, tokens):
+        pretty = {"LEFT_PAD_TOUCH": "Left Pad Touch", "RIGHT_PAD_TOUCH": "Right Pad Touch"}
+        return " + ".join(pretty.get(t, t) for t in sorted(tokens))
+
+    def _code_name(self, code):
+        try:
+            name = evdev.ecodes.bytype[evdev.ecodes.EV_KEY].get(code)
+        except Exception:
+            name = None
+        if isinstance(name, (list, tuple)):
+            name = name[0]
+        return name or f"CODE_{code}"
+
+    def _evdev_label(self, codes):
+        mod_parts = []
+        other_parts = []
+        for c in codes:
+            if c in self.MODS:
+                if self.MODS[c] not in mod_parts:
+                    mod_parts.append(self.MODS[c])
+            else:
+                nm = self._code_name(c)
+                for pfx in ("KEY_", "BTN_"):
+                    if nm.startswith(pfx):
+                        nm = nm[len(pfx):]
+                other_parts.append(nm.replace("_", " ").title())
+        parts = mod_parts + other_parts
+        return " + ".join(parts) if parts else "Key"
+
+    def _drop_evdev(self, fd):
+        d = self._evdev_devices.pop(fd, None)
+        if d:
+            try:
+                d.close()
+            except Exception:
+                pass
+
+    def _close_all(self):
+        for d in list(self._evdev_devices.values()):
+            try:
+                d.close()
+            except Exception:
+                pass
+        self._evdev_devices = {}
+        self._baseline_keys = set()
+
+
 class SettingsManager:
     def __init__(self, name, settings_directory):
         self.settings_path = os.path.join(settings_directory, f"{name}.json")
@@ -1214,6 +1691,9 @@ class Plugin:
     _hidraw_monitor: HidrawButtonMonitor = None
     _evdev_monitor: EvdevGamepadMonitor = None
     _triton_monitor: TritonHidrawMonitor = None
+    _custom_monitor: CustomBindingMonitor = None
+    _custom_binding = None
+    _calibrator = None
 
     # Provider system
     _provider_manager: ProviderManager = None
@@ -1530,6 +2010,10 @@ class Plugin:
                         self._provider_manager.resume_ct2_worker()
             elif key == "translation_cache_enabled":
                 self._translation_cache_enabled = bool(value)
+            elif key == "custom_binding":
+                self._custom_binding = value
+                if self._custom_monitor:
+                    self._custom_monitor.set_descriptor(value)
             else:
                 logger.warning(f"Unknown setting key: {key}")
 
@@ -1576,6 +2060,7 @@ class Plugin:
                 "allow_label_growth": self._settings.get_setting("allow_label_growth", False),
                 "custom_recognition_settings": self._settings.get_setting("custom_recognition_settings", False),
                 "translation_cache_enabled": self._translation_cache_enabled,
+                "custom_binding": self._settings.get_setting("custom_binding", None),
             }
             return settings
         except Exception as e:
@@ -2488,6 +2973,12 @@ class Plugin:
             if not self._triton_monitor.running:
                 self._triton_monitor.start()
 
+            if self._custom_monitor is None:
+                self._custom_monitor = CustomBindingMonitor(self._merged_controller_buttons)
+                self._custom_monitor.set_descriptor(self._custom_binding)
+            if not self._custom_monitor.running:
+                self._custom_monitor.start()
+
             if hidraw_ok:
                 return {"success": True, "message": "Monitor started"}
             else:
@@ -2504,6 +2995,8 @@ class Plugin:
                 self._evdev_monitor.stop()
             if self._triton_monitor:
                 self._triton_monitor.stop()
+            if self._custom_monitor:
+                self._custom_monitor.stop()
             return {"success": True, "message": "Monitor stopped"}
         except Exception as e:
             logger.error(f"Error stopping hidraw monitor: {e}")
@@ -2530,6 +3023,10 @@ class Plugin:
             buttons = set()
             any_running = False
 
+            # While calibrating, ignore presses so binding a button doesn't also translate.
+            if self._calibrator is not None and getattr(self._calibrator, "running", False):
+                return {"success": True, "buttons": []}
+
             if self._hidraw_monitor and self._hidraw_monitor.running:
                 any_running = True
                 buttons.update(self._hidraw_monitor.get_button_state())
@@ -2541,6 +3038,10 @@ class Plugin:
             if self._triton_monitor and self._triton_monitor.running:
                 any_running = True
                 buttons.update(self._triton_monitor.get_button_state())
+
+            if self._custom_monitor and self._custom_monitor.running:
+                any_running = True
+                buttons.update(self._custom_monitor.get_button_state())
 
             if any_running:
                 return {"success": True, "buttons": list(buttons)}
@@ -2568,9 +3069,58 @@ class Plugin:
             else:
                 status["triton"] = {"running": False, "initialized": False}
 
+            if self._custom_monitor:
+                status["custom"] = self._custom_monitor.get_status()
+            else:
+                status["custom"] = {"running": False}
+
             return {"success": True, "status": status}
         except Exception as e:
             logger.error(f"Error getting hidraw status: {e}")
+            return {"success": False, "error": str(e)}
+
+    def _merged_controller_buttons(self):
+        buttons = set()
+        try:
+            if self._hidraw_monitor and self._hidraw_monitor.running:
+                buttons.update(self._hidraw_monitor.get_button_state())
+            if self._evdev_monitor and self._evdev_monitor.running:
+                buttons.update(self._evdev_monitor.get_button_state())
+            if self._triton_monitor and self._triton_monitor.running:
+                buttons.update(self._triton_monitor.get_button_state())
+        except Exception:
+            pass
+        return buttons
+
+    async def start_calibration(self):
+        try:
+            if self._calibrator is None:
+                self._calibrator = ButtonCalibrator(self._merged_controller_buttons)
+            self._calibrator.start()
+            return {"success": True, "phase": "WAITING"}
+        except Exception as e:
+            logger.error(f"Error starting calibration: {e}")
+            return {"success": False, "error": str(e)}
+
+    async def poll_calibration(self):
+        try:
+            if self._calibrator is None:
+                return {"success": False, "phase": "IDLE",
+                        "descriptor": None, "label": None, "matched_input_mode": None,
+                        "pressed": "", "progress": 0.0}
+            return {"success": True, **self._calibrator.get_state()}
+        except Exception as e:
+            logger.error(f"Error polling calibration: {e}")
+            return {"success": False, "phase": "IDLE",
+                    "descriptor": None, "label": None, "error": str(e)}
+
+    async def cancel_calibration(self):
+        try:
+            if self._calibrator:
+                self._calibrator.cancel()
+            return {"success": True}
+        except Exception as e:
+            logger.error(f"Error cancelling calibration: {e}")
             return {"success": False, "error": str(e)}
 
     # -- NLLB model management API --
@@ -2794,6 +3344,7 @@ class Plugin:
             self._translation_cache_enabled = bool(
                 load_setting("translation_cache_enabled", self._translation_cache_enabled)
             )
+            self._custom_binding = self._settings.get_setting("custom_binding", None)
 
             os.makedirs(self._screenshotPath, exist_ok=True)
 
@@ -2954,6 +3505,11 @@ class Plugin:
             else:
                 logger.info("Triton hidraw monitor not started")
 
+            self._custom_monitor = CustomBindingMonitor(self._merged_controller_buttons)
+            self._custom_monitor.set_descriptor(self._custom_binding)
+            self._custom_monitor.start()
+            logger.info("Custom binding monitor started")
+
         except Exception as e:
             logger.error(f"Error during initialization: {e}")
             logger.error(traceback.format_exc())
@@ -2976,6 +3532,10 @@ class Plugin:
             if self._triton_monitor:
                 self._triton_monitor.stop()
                 self._triton_monitor = None
+
+            if self._custom_monitor:
+                self._custom_monitor.stop()
+                self._custom_monitor = None
 
             if self._hidraw_monitor:
                 self._hidraw_monitor.stop()

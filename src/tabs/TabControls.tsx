@@ -4,12 +4,19 @@ import {
     PanelSection,
     PanelSectionRow,
     DropdownItem,
+    Dropdown,
     ToggleField,
     SliderField,
-    Field
+    Field,
+    showModal,
+    ModalRoot,
+    DialogButton,
+    Focusable
 } from "@decky/ui";
 
-import { VFC, useState } from "react";
+import { VFC, useState, useEffect, useRef } from "react";
+import { FaPlus, FaCheck } from "react-icons/fa";
+import { call } from "@decky/api";
 import { useSettings } from "../SettingsContext";
 import { InputMode } from "../Input";
 import { useFontOptions, isRemoteFont, loadRemoteFont } from "../fonts";
@@ -55,8 +62,132 @@ const getInputModeButtons = (mode: string): string => {
         case 'L4_R4_COMBO': return 'L4 + R4';
         case 'L5_R5_COMBO': return 'L5 + R5';
         case 'TOUCHPAD_COMBO': return 'Left Pad + Right Pad';
+        case 'CUSTOM': return 'Custom';
         default: return mode;
     }
+};
+
+const AddCustomButtonModal: VFC<{
+    closeModal?: () => void;
+    onResult: (matchedMode: number | null, descriptor: any) => void;
+}> = ({ closeModal, onResult }) => {
+    const [phase, setPhase] = useState<string>('WAITING');
+    const [pressed, setPressed] = useState<string>('');
+    const [progress, setProgress] = useState<number>(0);
+    const [detectedLabel, setDetectedLabel] = useState<string | null>(null);
+    const [success, setSuccess] = useState(false);
+    const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+    const doneRef = useRef(false);
+
+    const stopPolling = () => {
+        if (pollRef.current) {
+            clearInterval(pollRef.current);
+            pollRef.current = null;
+        }
+    };
+
+    const beginPolling = () => {
+        stopPolling();
+        pollRef.current = setInterval(async () => {
+            try {
+                const res = await call<[], any>('poll_calibration');
+                if (!res || !res.success) return;
+                setPhase(res.phase);
+                setPressed(res.pressed ?? '');
+                setProgress(res.progress ?? 0);
+                if (res.label) setDetectedLabel(res.label);
+                if (res.phase === 'DONE' && !doneRef.current) {
+                    doneRef.current = true;
+                    stopPolling();
+                    setSuccess(true);
+                    const mode = res.matched_input_mode ?? null;
+                    const desc = res.descriptor ?? null;
+                    // hold on the checkmark step so it's clearly visible before the modal closes
+                    setTimeout(() => { onResult(mode, desc); closeModal?.(); }, 1000);
+                } else if (res.phase === 'TIMEOUT' || res.phase === 'CANCELLED') {
+                    stopPolling();
+                }
+            } catch {
+            }
+        }, 100);
+    };
+
+    const begin = async () => {
+        doneRef.current = false;
+        setDetectedLabel(null);
+        setPressed('');
+        setProgress(0);
+        setSuccess(false);
+        setPhase('WAITING');
+        try {
+            await call('start_calibration');
+        } catch {
+            setPhase('ERROR');
+            return;
+        }
+        beginPolling();
+    };
+
+    useEffect(() => {
+        begin();
+        return () => {
+            stopPolling();
+            call('cancel_calibration').catch(() => {});
+        };
+    }, []);
+
+    const phaseText = (): string => {
+        switch (phase) {
+            case 'WAITING': return '';
+            case 'DETECTED': return '';
+            case 'TIMEOUT': return 'Nothing detected. Try again.';
+            case 'ERROR': return 'Calibration could not start.';
+            default: return '';
+        }
+    };
+
+    const finished = phase === 'TIMEOUT' || phase === 'ERROR';
+    const showProgress = phase === 'WAITING' || phase === 'DETECTED';
+
+    return (
+        <ModalRoot onCancel={closeModal} onEscKeypress={closeModal}>
+            <div style={{ padding: '20px', minWidth: '420px' }}>
+                <h2 style={{ marginTop: 0, marginBottom: '12px' }}>Add Custom Button</h2>
+                <p style={{ marginBottom: '16px', color: '#aaa', fontSize: '13px' }}>
+                    Hold the button (or a keyboard key/combo) you want to trigger quick translation
+                </p>
+                {phaseText() && <div style={{ marginBottom: '12px', fontSize: '15px' }}>{phaseText()}</div>}
+                <div style={{ marginBottom: '12px', padding: '10px 12px', minHeight: '40px', textAlign: 'center' }}>
+                    <div style={{ fontSize: '11px', marginBottom: '4px', color: '#888' }}>{success ? 'Saved' : progress >= 1 ? 'Release to save' : 'Currently pressing'}</div>
+                    <div style={{ fontSize: '18px', fontFamily: 'monospace' }}>
+                        {success ? (
+                            <span style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}>
+                                <style>{`@keyframes dt-check-pop { 0% { transform: scale(0.2); opacity: 0 } 60% { transform: scale(1.15) } 100% { transform: scale(1); opacity: 1 } } .dt-check-pop { animation: dt-check-pop 0.3s ease-out both; }`}</style>
+                                <FaCheck className="dt-check-pop" style={{ fontSize: '16px', color: '#4caf50' }} />
+                                <span>{detectedLabel || ''}</span>
+                            </span>
+                        ) : (pressed || '-')}
+                    </div>
+                </div>
+                <div style={{
+                    height: '8px', borderRadius: '4px', marginBottom: '20px',
+                    backgroundColor: 'rgba(255,255,255,0.15)', overflow: 'hidden',
+                    opacity: showProgress ? 1 : 0, transition: 'opacity 0.2s ease'
+                }}>
+                    <div style={{
+                        height: '100%', width: `${Math.round(progress * 100)}%`,
+                        backgroundColor: progress >= 1 ? '#4caf50' : '#1a9fff',
+                        transition: 'width 0.12s linear'
+                    }} />
+                </div>
+                {finished && (
+                    <Focusable style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end' }}>
+                        <DialogButton onClick={begin}>Retry</DialogButton>
+                    </Focusable>
+                )}
+            </div>
+        </ModalRoot>
+    );
 };
 
 interface TabControlsProps {
@@ -72,18 +203,61 @@ export const TabControls: VFC<TabControlsProps> = ({ inputDiagnostics }) => {
     );
     const [fontDropdownKey, setFontDropdownKey] = useState(0);
 
+    const handleAddCustomButton = async (matchedMode: number | null, descriptor: any) => {
+        if (matchedMode !== null && matchedMode !== undefined) {
+            await updateSetting('customBinding', null, 'Custom binding');
+            await updateSetting('inputMode', matchedMode, 'Input method');
+        } else {
+            const saved = await updateSetting('customBinding', descriptor, 'Custom binding');
+            if (saved) await updateSetting('inputMode', InputMode.CUSTOM, 'Input method');
+        }
+    };
+
+    const openAddCustomButton = () => {
+        showModal(<AddCustomButtonModal onResult={handleAddCustomButton} />, window);
+    };
+
+    // The custom binding appears as the first option only while it's the active one
+    const shortcutOptions = settings.inputMode === InputMode.CUSTOM
+        ? [{ label: settings.customBinding?.label ?? 'Custom', data: InputMode.CUSTOM }, ...inputModeOptions]
+        : inputModeOptions;
+
+    const renderShortcutValue = () => {
+        const opt = shortcutOptions.find(o => o.data === settings.inputMode);
+        return (
+            <span style={{ display: 'block', maxWidth: '160px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {opt ? opt.label : ''}
+            </span>
+        );
+    };
+
     return (
         <div>
             <PanelSection title="Control">
                 <PanelSectionRow>
-                    <DropdownItem
-                        layout="below"
+                    <Field
                         label="Quick Translation Shortcut"
-                        description="Select which buttons to hold to start translaton"
-                        rgOptions={inputModeOptions}
-                        selectedOption={settings.inputMode}
-                        onChange={(option) => updateSetting('inputMode', option.data, 'Input method')}
-                    />
+                        description="Buttons to hold for quick translation"
+                        childrenLayout="below"
+                        focusable={false}
+                    >
+                        <Focusable style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+                            <div style={{ flex: 1, minWidth: 0 }}>
+                                <Dropdown
+                                    rgOptions={shortcutOptions}
+                                    selectedOption={settings.inputMode}
+                                    renderButtonValue={renderShortcutValue}
+                                    onChange={(option) => updateSetting('inputMode', option.data, 'Input method')}
+                                />
+                            </div>
+                            <DialogButton
+                                onClick={openAddCustomButton}
+                                style={{ minWidth: "40px", width: "40px", padding: "10px 0" }}
+                            >
+                                <FaPlus />
+                            </DialogButton>
+                        </Focusable>
+                    </Field>
                 </PanelSectionRow>
 
                 <PanelSectionRow>
@@ -136,6 +310,7 @@ export const TabControls: VFC<TabControlsProps> = ({ inputDiagnostics }) => {
                         />
                     </PanelSectionRow>
                 )}
+
             </PanelSection>
 
             <PanelSection title="Display">
