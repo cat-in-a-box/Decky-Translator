@@ -632,7 +632,7 @@ class TritonHidrawMonitor:
     VALVE_VID = 0x28DE
     PROTEUS_PID = 0x1304
     NEREID_PID = 0x1305
-    REPORT_ID_INPUT = 0x42
+    REPORT_ID_INPUT = 0x45
     PACKET_SIZE = 64
 
     BUTTONS = {
