@@ -327,7 +327,33 @@ export default definePlugin(() => {
 
     // Add image overlay as a global component
     routerHook.addGlobalComponent("ImageOverlay", () => (
-        <ImageOverlay state={imageState} onDismiss={logic.dismiss}/>
+        <ImageOverlay
+            state={imageState}
+            onDismiss={logic.dismiss}
+            onAddToDictionary={async (region) => {
+                try {
+                    const res: any = await call('add_dictionary_entry', logic.getInputLanguage(), logic.getTargetLanguage(), region.text, region.translatedText || region.text, "");
+                    return !!res?.success;
+                } catch {
+                    return false;
+                }
+            }}
+            onRemoveFromDictionary={async (region) => {
+                try {
+                    const res: any = await call('remove_dictionary_entry', logic.getInputLanguage(), logic.getTargetLanguage(), region.text);
+                    return !!res?.success;
+                } catch {
+                    return false;
+                }
+            }}
+            onGetSavedFlags={async (regions) => {
+                try {
+                    return await call('which_in_dictionary', logic.getInputLanguage(), logic.getTargetLanguage(), regions.map(r => r.text)) as boolean[];
+                } catch {
+                    return regions.map(() => false);
+                }
+            }}
+        />
     ));
 
     // Add activation indicator as a global component

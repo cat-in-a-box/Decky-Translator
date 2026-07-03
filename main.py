@@ -93,6 +93,7 @@ import requests
 # Import provider system
 from providers import ProviderManager, TextRegion, NetworkError, ApiKeyError, RateLimitError
 from providers.translation_cache import TranslationCache, PROVIDER_TIERS, normalize
+from providers.dictionary import Dictionary
 
 _processing_lock = False
 
@@ -1705,6 +1706,9 @@ class Plugin:
     _translation_cache: TranslationCache = None
     _translation_cache_enabled: bool = True
 
+    # User dictionary
+    _dictionary: Dictionary = None
+
     # OCR API configurations - user must provide their own API key
     _google_vision_api_key: str = ""
     _google_translate_api_key: str = ""
@@ -2949,6 +2953,79 @@ class Plugin:
             logger.error(f"Error deleting translation cache entry: {e}")
             return {"success": False, "error": str(e)}
 
+    async def add_dictionary_entry(self, source_lang, target_lang, source_text, translation, provider="", note=""):
+        try:
+            if not self._dictionary:
+                return {"success": False}
+            await asyncio.to_thread(
+                self._dictionary.add, source_lang, target_lang, source_text, translation, provider, note
+            )
+            return {"success": True}
+        except Exception as e:
+            logger.error(f"Error adding dictionary entry: {e}")
+            return {"success": False, "error": str(e)}
+
+    async def remove_dictionary_entry(self, source_lang, target_lang, source_text):
+        try:
+            if not self._dictionary:
+                return {"success": False}
+            removed = await asyncio.to_thread(
+                self._dictionary.remove, source_lang, target_lang, source_text
+            )
+            return {"success": True, "removed": removed}
+        except Exception as e:
+            logger.error(f"Error removing dictionary entry: {e}")
+            return {"success": False, "error": str(e)}
+
+    async def set_dictionary_note(self, source_lang, target_lang, source_text, note):
+        try:
+            if not self._dictionary:
+                return {"success": False}
+            await asyncio.to_thread(
+                self._dictionary.set_note, source_lang, target_lang, source_text, note
+            )
+            return {"success": True}
+        except Exception as e:
+            logger.error(f"Error setting dictionary note: {e}")
+            return {"success": False, "error": str(e)}
+
+    async def get_dictionary_entries(self, limit: int = 50000):
+        try:
+            if not self._dictionary:
+                return []
+            return await asyncio.to_thread(self._dictionary.list_entries, limit)
+        except Exception as e:
+            logger.error(f"Error getting dictionary entries: {e}")
+            return []
+
+    async def get_dictionary_keys(self):
+        try:
+            if not self._dictionary:
+                return []
+            return await asyncio.to_thread(self._dictionary.saved_keys)
+        except Exception as e:
+            logger.error(f"Error getting dictionary keys: {e}")
+            return []
+
+    async def which_in_dictionary(self, source_lang, target_lang, source_texts):
+        try:
+            if not self._dictionary:
+                return [False] * len(source_texts)
+            return await asyncio.to_thread(self._dictionary.contains_many, source_lang, target_lang, source_texts)
+        except Exception as e:
+            logger.error(f"Error checking dictionary: {e}")
+            return [False] * len(source_texts)
+
+    async def clear_dictionary(self):
+        try:
+            if not self._dictionary:
+                return {"success": False, "cleared": 0}
+            cleared = await asyncio.to_thread(self._dictionary.clear)
+            return {"success": True, "cleared": cleared}
+        except Exception as e:
+            logger.error(f"Error clearing dictionary: {e}")
+            return {"success": False, "error": str(e)}
+
     async def start_hidraw_monitor(self):
         try:
             if self._hidraw_monitor is None:
@@ -3421,6 +3498,14 @@ class Plugin:
                 logger.error(f"Failed to open translation cache, continuing without it: {e}")
                 self._translation_cache = None
 
+            try:
+                self._dictionary = Dictionary(
+                    os.path.join(settingsDir, "decky-translator-dictionary.db")
+                )
+            except Exception as e:
+                logger.error(f"Failed to open dictionary, continuing without it: {e}")
+                self._dictionary = None
+
             # Initialize provider manager
             self._provider_manager = ProviderManager()
             self._provider_manager.configure(
@@ -3524,6 +3609,10 @@ class Plugin:
             if self._translation_cache:
                 self._translation_cache.close()
                 self._translation_cache = None
+
+            if self._dictionary:
+                self._dictionary.close()
+                self._dictionary = None
 
             if self._evdev_monitor:
                 self._evdev_monitor.stop()

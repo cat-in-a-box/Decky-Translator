@@ -1,24 +1,44 @@
 // src/tabs/TabMain.tsx - Main tab with enable toggle and translate button
 
 import {
-    ButtonItem,
     PanelSection,
     PanelSectionRow,
     ToggleField,
     Router,
     Navigation,
     DialogButton,
-    Focusable
+    Focusable,
+    showModal
 } from "@decky/ui";
 
-import { VFC } from "react";
-import { BsTranslate, BsXLg, BsEye, BsStars } from "react-icons/bs";
+import { VFC, useRef, useEffect } from "react";
+import { BsTranslate, BsXLg, BsEye, BsStars, BsBook } from "react-icons/bs";
 import { SiKofi } from "react-icons/si";
 import { HiQrCode, HiInboxArrowDown } from "react-icons/hi2";
 import showQrModal from "../showQrModal";
 import { useSettings } from "../SettingsContext";
 import { GameTranslatorLogic } from "../Translator";
 import { logger } from "../Logger";
+import { DictionaryModal } from "./DictionaryModal";
+
+const HairLine: VFC = () => {
+    const ref = useRef<HTMLDivElement>(null);
+    useEffect(() => {
+        const el = ref.current;
+        if (!el) return;
+        const snap = () => {
+            const dpr = window.devicePixelRatio || 1;
+            const dev = el.getBoundingClientRect().top * dpr;
+            const delta = (Math.round(dev) - dev) / dpr;
+            if (Math.abs(delta) > 0.002) el.style.top = `${(parseFloat(el.style.top) || 0) + delta}px`;
+        };
+        const raf = requestAnimationFrame(snap);
+        const later = setTimeout(snap, 400);
+        window.addEventListener("resize", snap);
+        return () => { cancelAnimationFrame(raf); clearTimeout(later); window.removeEventListener("resize", snap); };
+    }, []);
+    return <div ref={ref} style={{ position: "relative", height: "1px", background: "rgba(255,255,255,0.12)", margin: "8px 0" }} />;
+};
 
 const StatusDot: VFC<{ ok: boolean }> = ({ ok }) => (
     <span style={{
@@ -139,6 +159,7 @@ export const TabMain: VFC<TabMainProps> = ({ logic, overlayVisible, providerStat
                     <ToggleField
                         label={settings.enabled ? "Plugin is enabled" : "Plugin is disabled"}
                         description="Toggle the functionality on or off"
+                        bottomSeparator="none"
                         checked={settings.enabled}
                         onChange={(value) => updateSetting('enabled', value, 'Decky Translator')}
                     />
@@ -146,14 +167,22 @@ export const TabMain: VFC<TabMainProps> = ({ logic, overlayVisible, providerStat
 
                 {settings.enabled && (
                     <>
+                        <HairLine />
                         <PanelSectionRow>
-                            <ButtonItem
-                                bottomSeparator="standard"
-                                layout="below"
-                                onClick={handleButtonClick}>
-                                {renderButtonContent()}
-                            </ButtonItem>
+                            <Focusable flow-children="horizontal" style={{ display: "flex", gap: "8px" }}>
+                                <DialogButton
+                                    onClick={handleButtonClick}
+                                    style={{ flex: "1", minWidth: 0, display: "flex", alignItems: "center", justifyContent: "center" }}>
+                                    {renderButtonContent()}
+                                </DialogButton>
+                                <DialogButton
+                                    onClick={() => showModal(<DictionaryModal />)}
+                                    style={{ flex: "0 0 auto", width: "40px", minWidth: "40px", padding: "0", display: "flex", alignItems: "center", justifyContent: "center" }}>
+                                    <BsBook />
+                                </DialogButton>
+                            </Focusable>
                         </PanelSectionRow>
+                        <HairLine />
 
                         {/* Provider Status */}
                         <PanelSectionRow>
