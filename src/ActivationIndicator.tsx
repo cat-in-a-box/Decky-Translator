@@ -44,8 +44,6 @@ const CompositionRequest: VFC<{ level: UIComposition }> = ({ level }) => {
 };
 
 export const ActivationIndicator: VFC<ActivationIndicatorProps> = ({ visible, progress, text, forDismiss }) => {
-    const layer = forDismiss ? UIComposition.Overlay : UIComposition.Notification;
-
     const size = 36;
     const strokeWidth = 3;
     const radius = (size - strokeWidth) / 2;
@@ -55,7 +53,8 @@ export const ActivationIndicator: VFC<ActivationIndicatorProps> = ({ visible, pr
 
     return (
         <>
-        {visible && <CompositionRequest level={layer} />}
+        {/* Overlay level makes Steam pop its own in-game menu during the hold; Notification composites without it */}
+        {visible && <CompositionRequest level={UIComposition.Notification} />}
         <div style={{
             position: "fixed",
             bottom: "20px",
