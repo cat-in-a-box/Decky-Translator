@@ -1609,6 +1609,29 @@ def get_all_children(pid: int) -> list[str]:
         return pids
 
 
+def _png_dimensions(image_path):
+    try:
+        with open(image_path, "rb") as f:
+            header = f.read(24)
+        if len(header) == 24 and header[:8] == b"\x89PNG\r\n\x1a\n":
+            return int.from_bytes(header[16:20], "big"), int.from_bytes(header[20:24], "big")
+    except OSError:
+        pass
+    return 0, 0
+
+
+def _png_complete(image_path):
+    w, h = _png_dimensions(image_path)
+    if not w or not h:
+        return False
+    try:
+        with open(image_path, "rb") as f:
+            f.seek(-8, os.SEEK_END)
+            return f.read(8) == b"IEND\xae\x42\x60\x82"
+    except OSError:
+        return False
+
+
 def get_base64_image(image_path):
     try:
         if not os.path.exists(image_path):
@@ -2233,6 +2256,9 @@ class Plugin:
             )
         logger.debug(f"GStreamer command: {cmd}")
 
+        dark_png = None
+        dark_frame = None
+
         for attempt in range(1, MAX_ATTEMPTS + 1):
             if attempt > 1:
                 await asyncio.sleep(0.3)
@@ -2314,7 +2340,11 @@ class Plugin:
 
                 size = os.path.getsize(screenshot_path)
                 if size < MIN_VALID_SIZE:
-                    logger.warning(f"Attempt {attempt}: screenshot too small ({size} bytes, min {MIN_VALID_SIZE}) - likely corrupted frame")
+                    logger.warning(f"Attempt {attempt}: screenshot too small ({size} bytes, min {MIN_VALID_SIZE}) - retrying")
+                    # Dark scenes compress under the corruption threshold, so keep a complete PNG in case every attempt lands small.
+                    if _png_complete(screenshot_path):
+                        with open(screenshot_path, "rb") as f:
+                            dark_png = f.read()
                     continue
 
                 base64_data = get_base64_image(screenshot_path)
@@ -2340,7 +2370,9 @@ class Plugin:
                 frame = out
 
                 if max_channel_stddev(frame, fw, fh) < FALLBACK_STDDEV_THRESHOLD:
-                    logger.warning(f"Attempt {attempt}: frame too uniform (stddev < {FALLBACK_STDDEV_THRESHOLD}) - likely warmup garbage")
+                    logger.warning(f"Attempt {attempt}: frame too uniform (stddev < {FALLBACK_STDDEV_THRESHOLD}) - retrying")
+                    # Near-black screens with sparse text also read as uniform, so keep the frame in case every attempt does.
+                    dark_frame = (frame, fw, fh)
                     continue
 
                 try:
@@ -2355,6 +2387,19 @@ class Plugin:
 
                 logger.debug(f"Screenshot saved ({len(png_bytes)} bytes) on attempt {attempt}")
                 return {"path": screenshot_path, "base64": base64_data}
+
+        # Every attempt came back small or uniform but structurally fine: a dark scene, not corruption.
+        if dark_png is None and dark_frame is not None:
+            try:
+                frame, fw, fh = dark_frame
+                dark_png = encode_png_rgb(frame, fw, fh)
+            except Exception as e:
+                logger.warning(f"PNG encode of dark frame failed: {e}")
+        if dark_png is not None:
+            with open(screenshot_path, "wb") as f:
+                f.write(dark_png)
+            logger.info(f"Accepting small screenshot ({len(dark_png)} bytes) as a dark scene")
+            return {"path": screenshot_path, "base64": base64.b64encode(dark_png).decode("utf-8")}
 
         logger.error(f"Screenshot capture failed after {attempt} attempt(s)")
         self._capture_backend = None
@@ -2382,8 +2427,9 @@ class Plugin:
             return {"path": "", "base64": ""}
 
         size = os.path.getsize(screenshot_path)
-        if size < MIN_VALID_SIZE:
-            logger.warning(f"spectacle screenshot too small ({size} bytes, min {MIN_VALID_SIZE})")
+        # Small alone can be a dark scene; only a small AND incomplete PNG means the capture broke.
+        if size < MIN_VALID_SIZE and not _png_complete(screenshot_path):
+            logger.warning(f"spectacle screenshot too small and incomplete ({size} bytes)")
             self._capture_backend = None
             return {"path": "", "base64": ""}
 
@@ -2457,8 +2503,8 @@ class Plugin:
                 pass
 
             size = os.path.getsize(screenshot_path)
-            if size < MIN_VALID_SIZE:
-                logger.warning(f"portal screenshot too small ({size} bytes, min {MIN_VALID_SIZE})")
+            if size < MIN_VALID_SIZE and not _png_complete(screenshot_path):
+                logger.warning(f"portal screenshot too small and incomplete ({size} bytes)")
                 self._capture_backend = None
                 return {"path": "", "base64": ""}
 
