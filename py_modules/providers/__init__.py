@@ -27,6 +27,7 @@ from .nllb_downloader import NLLBDownloader
 from .sugoi_downloader import SugoiDownloader
 from .screenai_downloader import ScreenAIDownloader
 from .rapidocr_downloader import RapidOCRDownloader
+from .ocr_text_filter import filter_regions
 
 logger = logging.getLogger(__name__)
 
@@ -452,7 +453,8 @@ class ProviderManager:
         if provider and provider.is_available(language):
             provider_name = provider.name
             logger.debug(f"Using {provider_name} for OCR")
-            return await provider.recognize(image_data, language)
+            regions = await provider.recognize(image_data, language)
+            return filter_regions(regions, language)
 
         logger.warning("No OCR provider available")
         return []
