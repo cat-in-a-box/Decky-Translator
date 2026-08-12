@@ -1,10 +1,10 @@
 // Overlay.tsx - Handles overlay components and UI
 
 import { findModuleChild } from "@decky/ui";
-import { BsStar, BsTrash, BsCheckLg } from "react-icons/bs";
+import { BsCheckLg } from "react-icons/bs";
 
 
-import { VFC, useEffect, useLayoutEffect, useState, useRef, useCallback, useMemo } from "react";
+import { VFC, useEffect, useState, useRef, useCallback, useMemo } from "react";
 import { TranslatedRegion } from "./TextTranslator";
 import { logger } from "./Logger";
 import { buildTranslatedFontFamily, ensureFontLoaded, resolveFontStyleCSS } from "./fonts";
@@ -395,32 +395,17 @@ export const TranslatedTextOverlay: VFC<{
     // State to track the natural (original) image dimensions from the screenshot
     const [naturalDimensions, setNaturalDimensions] = useState({ width: 1280, height: 800 });
 
-    const [menuIndex, setMenuIndex] = useState<number | null>(null);
     const [savedRegions, setSavedRegions] = useState<boolean[]>([]);
-    const [menuMode, setMenuMode] = useState<'add' | 'remove'>('add');
-    const [menuConfirm, setMenuConfirm] = useState<string | null>(null);
+    const [confirm, setConfirm] = useState<{ index: number; text: string } | null>(null);
     const confirmTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-    const menuRef = useRef<HTMLDivElement>(null);
-    const [menuPlacement, setMenuPlacement] = useState<{ v: 'up' | 'down'; h: 'right' | 'left' }>({ v: 'up', h: 'right' });
-
-    useLayoutEffect(() => {
-        if (menuIndex === null || !menuRef.current) return;
-        const r = menuRef.current.getBoundingClientRect();
-        const m = 4;
-        const v = r.top < m ? 'down' : 'up';
-        const h = r.left < m ? 'left' : 'right';
-        setMenuPlacement(prev => (prev.v === v && prev.h === h ? prev : { v, h }));
-    }, [menuIndex]);
-
-    const closeMenu = () => {
+    const clearConfirm = () => {
         if (confirmTimer.current) clearTimeout(confirmTimer.current);
-        setMenuIndex(null);
-        setMenuConfirm(null);
+        setConfirm(null);
     };
 
     useEffect(() => {
-        closeMenu();
+        clearConfirm();
         setSavedRegions([]);
         if (!onGetSavedFlags || regions.length === 0) return;
         let cancelled = false;
@@ -428,17 +413,17 @@ export const TranslatedTextOverlay: VFC<{
         return () => { cancelled = true; };
     }, [regions]);
 
-    const confirmInPlace = (text: string) => {
-        setMenuConfirm(text);
+    const confirmInPlace = (index: number, text: string) => {
+        setConfirm({ index, text });
         if (confirmTimer.current) clearTimeout(confirmTimer.current);
-        confirmTimer.current = setTimeout(() => { setMenuConfirm(null); setMenuIndex(null); }, 1200);
+        confirmTimer.current = setTimeout(() => setConfirm(null), 1200);
     };
 
     const handleAddToDictionary = async (index: number, region: TranslatedRegion) => {
         const ok = onAddToDictionary ? await onAddToDictionary(region) : false;
         if (ok !== false) {
             setSavedRegions(prev => { const next = [...prev]; next[index] = true; return next; });
-            confirmInPlace("Saved");
+            confirmInPlace(index, "Added to dictionary");
         }
     };
 
@@ -446,8 +431,13 @@ export const TranslatedTextOverlay: VFC<{
         const ok = onRemoveFromDictionary ? await onRemoveFromDictionary(region) : false;
         if (ok) {
             setSavedRegions(prev => { const next = [...prev]; next[index] = false; return next; });
-            confirmInPlace("Removed");
+            confirmInPlace(index, "Removed from dictionary");
         }
+    };
+
+    const toggleDictionary = (index: number, region: TranslatedRegion) => {
+        if (savedRegions[index]) handleRemoveFromDictionary(index, region);
+        else handleAddToDictionary(index, region);
     };
 
     // Load font as a side-effect (network request / DOM injection)
@@ -546,7 +536,6 @@ export const TranslatedTextOverlay: VFC<{
         <>
         {visible && <CompositionRequest level={UIComposition.Notification} />}
         <div id='translation-overlay'
-             onClick={onAddToDictionary ? () => closeMenu() : undefined}
              style={{
                  height: "100vh",
                  width: "100vw",
@@ -563,10 +552,6 @@ export const TranslatedTextOverlay: VFC<{
              }}>
 
             <style>{`
-                @keyframes dtMenuPulse {
-                    0%, 100% { box-shadow: 0 0 0 1px rgba(255,255,255,0.25); }
-                    50% { box-shadow: 0 0 0 1px rgba(255,255,255,0.85); }
-                }
             `}</style>
 
             {/* Screenshot with Translations */}
@@ -702,12 +687,7 @@ export const TranslatedTextOverlay: VFC<{
                                     key={index}
                                     onClick={onAddToDictionary ? (ev) => {
                                         ev.stopPropagation();
-                                        if (menuIndex === index) { closeMenu(); return; }
-                                        if (confirmTimer.current) clearTimeout(confirmTimer.current);
-                                        setMenuConfirm(null);
-                                        setMenuMode(savedRegions[index] ? 'remove' : 'add');
-                                        setMenuPlacement({ v: 'up', h: 'right' });
-                                        setMenuIndex(index);
+                                        toggleDictionary(index, region);
                                     } : undefined}
                                     style={{
                                         position: "absolute",
@@ -761,50 +741,32 @@ export const TranslatedTextOverlay: VFC<{
                                             pointerEvents: 'none',
                                         }} />
                                     )}
-                                    {menuIndex === index && (
+                                    {confirm && confirm.index === index && (
                                         <div style={{
                                             position: 'absolute',
-                                            top: 0, left: 0, right: 0, bottom: 0,
-                                            borderRadius: 'inherit',
+                                            bottom: 'calc(100% + 4px)',
+                                            left: '50%',
+                                            transform: 'translateX(-50%)',
+                                            zIndex: 10,
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            gap: '5px',
+                                            background: 'rgba(20,20,20,0.96)',
+                                            border: '1px solid rgba(255,255,255,0.18)',
+                                            borderRadius: '6px',
+                                            boxShadow: '0 2px 10px rgba(0,0,0,0.5)',
+                                            padding: '3px 8px',
+                                            whiteSpace: 'nowrap',
+                                            fontSize: '12px',
+                                            fontStyle: 'normal',
+                                            fontWeight: 400,
+                                            lineHeight: 'normal',
+                                            letterSpacing: 'normal',
+                                            fontFamily: '"Motiva Sans", system-ui, sans-serif',
+                                            color: '#6fcf97',
                                             pointerEvents: 'none',
-                                            animation: 'dtMenuPulse 1.2s ease-in-out infinite',
-                                        }} />
-                                    )}
-                                    {menuIndex === index && (
-                                        <div
-                                            ref={menuRef}
-                                            onClick={(ev) => ev.stopPropagation()}
-                                            style={{
-                                                position: 'absolute',
-                                                ...(menuPlacement.v === 'up' ? { bottom: 'calc(100% + 4px)' } : { top: 'calc(100% + 4px)' }),
-                                                ...(menuPlacement.h === 'right' ? { right: 0 } : { left: 0 }),
-                                                zIndex: 10,
-                                                background: 'rgba(20,20,20,0.97)',
-                                                border: '1px solid rgba(255,255,255,0.18)',
-                                                borderRadius: '6px',
-                                                boxShadow: '0 2px 10px rgba(0,0,0,0.5)',
-                                                padding: '3px',
-                                                whiteSpace: 'nowrap',
-                                                fontSize: '13px',
-                                                fontStyle: 'normal',
-                                                fontWeight: 400,
-                                                lineHeight: 'normal',
-                                                letterSpacing: 'normal',
-                                                fontFamily: '"Motiva Sans", system-ui, sans-serif',
-                                                color: '#fff',
-                                            }}
-                                        >
-                                            <div style={{ position: 'relative' }}>
-                                                <div
-                                                    onClick={menuConfirm ? undefined : (ev) => { ev.stopPropagation(); menuMode === 'remove' ? handleRemoveFromDictionary(index, region) : handleAddToDictionary(index, region); }}
-                                                    style={{ padding: '6px 12px', borderRadius: '4px', cursor: menuConfirm ? 'default' : 'pointer', display: 'flex', alignItems: 'center', gap: '8px', opacity: menuConfirm ? 0 : 1, transition: 'opacity 0.22s ease', pointerEvents: menuConfirm ? 'none' : 'auto' }}
-                                                >
-                                                    {menuMode === 'remove' ? <><BsTrash /> Remove from dictionary</> : <><BsStar /> Add to dictionary</>}
-                                                </div>
-                                                <div style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, padding: '6px 12px', display: 'flex', alignItems: 'center', gap: '8px', color: '#6fcf97', opacity: menuConfirm ? 1 : 0, transition: 'opacity 0.22s ease', pointerEvents: 'none' }}>
-                                                    <BsCheckLg /> {menuConfirm ?? ''}
-                                                </div>
-                                            </div>
+                                        }}>
+                                            <BsCheckLg /> {confirm.text}
                                         </div>
                                     )}
                                 </div>
