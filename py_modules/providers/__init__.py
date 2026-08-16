@@ -27,6 +27,8 @@ from .nllb_downloader import NLLBDownloader
 from .sugoi_downloader import SugoiDownloader
 from .screenai_downloader import ScreenAIDownloader
 from .rapidocr_downloader import RapidOCRDownloader
+from .capture_provider import CaptureProvider
+from .pipewire_capture import PipewireCaptureProvider
 from .ocr_text_filter import filter_regions
 
 logger = logging.getLogger(__name__)
@@ -84,6 +86,12 @@ class ProviderManager:
         self._rapidocr_persistent_mode = False  # Keep worker alive between requests
         self._chromescreenai_persistent_mode = False  # Same for Chrome Screen AI
         self._ct2_persistent_mode = False  # Same for CT2/NLLB translation
+        self._capture_persistent_mode = False  # Persistent PipeWire capture worker for live-mode phase 1
+
+        # Capture workers are singletons, live across configure() calls.
+        self._capture_provider = CaptureProvider()
+        self._pw_capture = PipewireCaptureProvider()
+        self._pw_capture_failed = False
 
         # CT2 translation
         self._ct2_models_dir = None
@@ -291,6 +299,56 @@ class ProviderManager:
         provider = self.get_ocr_provider(ProviderType.CHROME_SCREEN_AI)
         if provider:
             provider.set_persistent_mode(True)
+
+    def set_capture_persistent_mode(
+        self, enabled: bool, apply_to_provider: bool = True, appid: int = 0
+    ) -> None:
+        self._capture_persistent_mode = bool(enabled)
+        if not apply_to_provider:
+            return
+        if self._capture_persistent_mode:
+            self._pw_capture_failed = False
+            # Game-only pipewire helper first; the composited gst worker is the fallback.
+            if self._pw_capture.start(appid):
+                self._capture_provider.set_persistent_mode(False)
+            else:
+                self._capture_provider.set_persistent_mode(True)
+        else:
+            self._pw_capture.stop()
+            self._capture_provider.set_persistent_mode(False)
+
+    def stop_capture_worker(self) -> None:
+        self._pw_capture.stop()
+        self._capture_provider.stop_worker()
+
+    def _fallback_to_gst_capture(self) -> None:
+        if self._pw_capture_failed:
+            return
+        self._pw_capture_failed = True
+        logger.warning("[capture] pipewire helper gone, falling back to gst worker")
+        self._pw_capture.stop()
+        self._capture_provider.set_persistent_mode(True)
+
+    def get_capture_hash(self):
+        if self._pw_capture.running():
+            if self._pw_capture.stalled():
+                self._fallback_to_gst_capture()
+                return self._capture_provider.get_hash()
+            return self._pw_capture.get_hash()
+        if self._capture_persistent_mode and self._pw_capture.was_started():
+            self._fallback_to_gst_capture()
+        return self._capture_provider.get_hash()
+
+    def get_capture_status(self) -> str:
+        if self._pw_capture.running():
+            return self._pw_capture.get_status()
+        return self._capture_provider.get_status()
+
+    def capture_live_ready(self) -> bool:
+        return self._pw_capture.is_locked() and self._pw_capture.get_hash() is not None
+
+    def capture_live_frame(self, path: str):
+        return self._pw_capture.capture_frame(path)
 
     def set_ct2_persistent_mode(
         self, enabled: bool, apply_to_provider: bool = True
@@ -788,3 +846,5 @@ class ProviderManager:
         screenai = self._ocr_providers.get(ProviderType.CHROME_SCREEN_AI)
         if screenai and hasattr(screenai, 'stop_worker'):
             screenai.stop_worker()
+        self._pw_capture.stop()
+        self._capture_provider.stop_worker()
