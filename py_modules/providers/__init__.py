@@ -291,6 +291,12 @@ class ProviderManager:
         if provider:
             provider.stop_worker()
 
+    def set_chromescreenai_light_mode(self, enabled: bool) -> None:
+        # Non-creating lookup: creating here would apply a saved persistent preference and spawn a worker.
+        provider = self._ocr_providers.get(ProviderType.CHROME_SCREEN_AI)
+        if provider and hasattr(provider, 'set_light_mode'):
+            provider.set_light_mode(enabled)
+
     def resume_chromescreenai_worker(self) -> None:
         if not self._chromescreenai_persistent_mode:
             return
@@ -495,7 +501,8 @@ class ProviderManager:
     async def recognize_text(
         self,
         image_data: bytes,
-        language: str = "auto"
+        language: str = "auto",
+        source_path: str = None,
     ) -> List[TextRegion]:
         """
         Perform OCR with automatic provider selection.
@@ -511,7 +518,10 @@ class ProviderManager:
         if provider and provider.is_available(language):
             provider_name = provider.name
             logger.debug(f"Using {provider_name} for OCR")
-            regions = await provider.recognize(image_data, language)
+            if source_path and isinstance(provider, ChromeScreenAIProvider):
+                regions = await provider.recognize(image_data, language, source_path=source_path)
+            else:
+                regions = await provider.recognize(image_data, language)
             return filter_regions(regions, language)
 
         logger.warning("No OCR provider available")

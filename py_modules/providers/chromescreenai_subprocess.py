@@ -148,9 +148,26 @@ class ScreenAIEngine:
 
 def _load_image_rgba(image_path, max_dim):
     """Returns (rgba, w, h, scale_x, scale_y); scale maps back to original."""
+    img = None
+    # DTRW = raw RGBA from the pipewire helper, skips PNG decode and PIL entirely.
+    with open(image_path, 'rb') as f:
+        head = f.read(12)
+        if head[:4] == b'DTRW':
+            w = int.from_bytes(head[4:8], 'little')
+            h = int.from_bytes(head[8:12], 'little')
+            data = f.read()
+            if w <= 0 or h <= 0 or len(data) < w * h * 4:
+                raise ValueError(f"corrupt DTRW frame {w}x{h} ({len(data)} bytes)")
+            if max(w, h) <= max_dim:
+                return data[:w * h * 4], w, h, 1.0, 1.0
+            # Docked displays can exceed the model's max dimension, downscale like the PNG path.
+            from PIL import Image
+            img = Image.frombuffer('RGBA', (w, h), data[:w * h * 4], 'raw', 'RGBA', 0, 1)
+
     from PIL import Image
 
-    img = Image.open(image_path)
+    if img is None:
+        img = Image.open(image_path)
     orig_w, orig_h = img.size
 
     if max(orig_w, orig_h) > max_dim:
@@ -242,7 +259,7 @@ def worker_main():
       >>> {"type":"shutdown"}
     """
     engine = None
-    cfg = {"model_dir": "", "min_confidence": 0.5}
+    cfg = {"model_dir": "", "min_confidence": 0.5, "light": False}
 
     try:
         while True:
@@ -266,6 +283,8 @@ def worker_main():
                         if k in msg:
                             cfg[k] = msg[k]
                     engine = ScreenAIEngine(cfg["model_dir"])
+                    if cfg["light"]:
+                        engine.lib.SetOCRLightMode(True)
                     _write_line({"type": "ready", "error": None})
                 except Exception as e:
                     import traceback
@@ -299,6 +318,17 @@ def worker_main():
                         "regions": [],
                         "trace": traceback.format_exc(),
                     })
+
+            elif mtype == "set_light":
+                try:
+                    if engine is None:
+                        _write_line({"type": "light_set", "error": "not initialized"})
+                        continue
+                    cfg["light"] = bool(msg.get("light"))
+                    engine.lib.SetOCRLightMode(cfg["light"])
+                    _write_line({"type": "light_set", "error": None})
+                except Exception as e:
+                    _write_line({"type": "light_set", "error": str(e)})
 
             elif mtype == "shutdown":
                 break

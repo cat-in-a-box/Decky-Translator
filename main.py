@@ -13,6 +13,7 @@ import logging
 import re
 import json
 import base64
+import hashlib
 import zlib
 import tarfile
 import shutil
@@ -92,10 +93,18 @@ import requests
 
 # Import provider system
 from providers import ProviderManager, TextRegion, NetworkError, ApiKeyError, RateLimitError
+from providers.capture_provider import find_runtime_dir
 from providers.translation_cache import TranslationCache, PROVIDER_TIERS, normalize
 from providers.dictionary import Dictionary
 
 _processing_lock = False
+
+# Live-loop motion gate, on a 16x16 grid of block-mean luminances (0-255 each).
+_BLOCK_DELTA = 10
+# Single-block churn is usually a HUD counter or blinking cursor, not real content change.
+_MIN_CHANGED_BLOCKS = 2
+# Consecutive stable quick ticks after motion before 'settled' lets OCR fire.
+_SETTLE_TICKS = 2
 
 SENSITIVE_SETTING_KEYS = {
     "google_api_key",
@@ -1711,6 +1720,23 @@ class Plugin:
     _pause_game_on_overlay: bool = False  # Default to not pausing game on overlay
     _quick_toggle_enabled: bool = False  # Default to disabled for quick toggle
 
+    # Live motion-gate state; the gate watches the composited worker stream, base-plane phase-2 shots never feed back into it
+    _live_prev_sig: bytes = None
+    _live_anchor_sig: bytes = None
+    _live_warmup: int = 0
+    _live_in_motion: bool = False
+    _live_motion_ticks: int = 0
+    _live_stable_count: int = 0
+    _live_last_clean_md5: str = None
+    _live_last_frame_stamp: int = 0
+    _live_last_capture_seq: int = -1
+    _live_sig_at_capture: bytes = None
+    _LIVE_WARMUP_TICKS: int = 4
+    _live_watchdog_task = None
+    _live_last_activity: float = 0.0
+    _LIVE_SESSION_TIMEOUT_S: float = 30.0
+    _live_session_lock = None
+
     # Hidraw button monitor
     _hidraw_monitor: HidrawButtonMonitor = None
     _evdev_monitor: EvdevGamepadMonitor = None
@@ -1728,6 +1754,7 @@ class Plugin:
     # Translation cache
     _translation_cache: TranslationCache = None
     _translation_cache_enabled: bool = True
+    _translation_mode: str = "screenshot"
 
     # User dictionary
     _dictionary: Dictionary = None
@@ -2041,6 +2068,8 @@ class Plugin:
                 self._custom_binding = value
                 if self._custom_monitor:
                     self._custom_monitor.set_descriptor(value)
+            elif key == "translation_mode":
+                self._translation_mode = value
             else:
                 logger.warning(f"Unknown setting key: {key}")
 
@@ -2077,6 +2106,7 @@ class Plugin:
                 "ct2_model": self._ct2_model,
                 "pause_game_on_overlay": self._settings.get_setting("pause_game_on_overlay", False),
                 "quick_toggle_enabled": self._settings.get_setting("quick_toggle_enabled", False),
+                "translation_mode": self._settings.get_setting("translation_mode", "screenshot"),
                 "debug_mode": self._settings.get_setting("debug_mode", False),
                 "font_scale": self._settings.get_setting("font_scale", 1.0),
                 "grouping_power": self._settings.get_setting("grouping_power", 0.25),
@@ -2129,9 +2159,197 @@ class Plugin:
             logger.error(f"Error checking web reachability: {str(e)}")
             return {"error": str(e)}
 
-    async def take_screenshot(self, app_name: str = ""):
-        logger.debug(f"Taking screenshot for app: {app_name}")
+    # The handlers await in to_thread, so without a lock a suspended stop could stomp a fresh start.
+    def _session_lock(self):
+        if self._live_session_lock is None:
+            self._live_session_lock = asyncio.Lock()
+        return self._live_session_lock
+
+    async def set_session_persistent_ocr(self, active: bool):
+        try:
+            if not self._provider_manager:
+                return False
+            # to_thread: these can block seconds on worker locks and shutdown waits, stalling every backend call.
+            async with self._session_lock():
+                if active:
+                    if self._ocr_provider == "rapidocr":
+                        await asyncio.to_thread(self._provider_manager.set_rapidocr_persistent_mode, True, apply_to_provider=True)
+                    elif self._ocr_provider == "chromescreenai":
+                        await asyncio.to_thread(self._provider_manager.set_chromescreenai_persistent_mode, True, apply_to_provider=True)
+                        # Live tolerates the faster light model; single-shot keeps full quality.
+                        await asyncio.to_thread(self._provider_manager.set_chromescreenai_light_mode, True)
+                    return True
+                # Restore both providers: the active one may have changed mid-session, leaving the old one forced.
+                await asyncio.to_thread(self._provider_manager.set_rapidocr_persistent_mode, self._rapidocr_persistent_mode, apply_to_provider=True)
+                if not self._rapidocr_persistent_mode:
+                    await asyncio.to_thread(self._provider_manager.stop_rapidocr_worker)
+                await asyncio.to_thread(self._provider_manager.set_chromescreenai_light_mode, False)
+                await asyncio.to_thread(self._provider_manager.set_chromescreenai_persistent_mode, self._chromescreenai_persistent_mode, apply_to_provider=True)
+                if not self._chromescreenai_persistent_mode:
+                    await asyncio.to_thread(self._provider_manager.stop_chromescreenai_worker)
+                return True
+        except Exception as e:
+            logger.error(f"set_session_persistent_ocr error: {e}")
+            return False
+
+    # Persistent capture worker for the live-mode phase 1 hot path.
+    async def set_session_persistent_capture(self, active: bool, appid: int = 0):
+        try:
+            if not self._provider_manager:
+                return False
+            async with self._session_lock():
+                if active:
+                    self._live_last_activity = time.monotonic()
+                    await asyncio.to_thread(self._provider_manager.set_capture_persistent_mode, True, apply_to_provider=True, appid=appid)
+                    if self._live_watchdog_task is None or self._live_watchdog_task.done():
+                        self._live_watchdog_task = asyncio.create_task(self._live_session_watchdog())
+                else:
+                    task = self._live_watchdog_task
+                    self._live_watchdog_task = None
+                    # The watchdog tears down via this method; cancelling itself would abort mid-teardown.
+                    if task is not None and task is not asyncio.current_task():
+                        task.cancel()
+                    await asyncio.to_thread(self._provider_manager.set_capture_persistent_mode, False, apply_to_provider=True)
+                    await asyncio.to_thread(self._provider_manager.stop_capture_worker)
+                    # A tick cancelled mid-flight can leave the last live frame behind.
+                    for ext in (".png", ".dtraw"):
+                        try:
+                            os.remove(f"{self._screenshotPath}/live_capture{ext}")
+                        except OSError:
+                            pass
+                return True
+        except Exception as e:
+            logger.error(f"set_session_persistent_capture error: {e}")
+            return False
+
+    # The frontend owns live-session lifetime; if its JS context dies mid-session nothing else would stop the workers.
+    async def _live_session_watchdog(self):
+        try:
+            while True:
+                await asyncio.sleep(5)
+                if time.monotonic() - self._live_last_activity > self._LIVE_SESSION_TIMEOUT_S:
+                    logger.warning("Live session watchdog: no ticks, tearing the session down")
+                    await self.set_session_persistent_ocr(False)
+                    await self.set_session_persistent_capture(False)
+                    return
+        except asyncio.CancelledError:
+            pass
+
+    async def reset_live_motion_state(self) -> bool:
+        self._live_prev_sig = None
+        self._live_anchor_sig = None
+        self._live_warmup = 0
+        self._live_in_motion = False
+        self._live_motion_ticks = 0
+        self._live_stable_count = 0
+        self._live_last_clean_md5 = None
+        self._live_last_frame_stamp = 0
+        self._live_last_capture_seq = -1
+        self._live_sig_at_capture = None
+        return True
+
+    # Called after live labels repaint so the repaint itself doesn't register as motion.
+    async def notify_live_labels_updated(self) -> bool:
+        self._live_warmup = self._LIVE_WARMUP_TICKS
+        self._live_in_motion = False
+        self._live_motion_ticks = 0
+        self._live_stable_count = 0
+        return True
+
+    @staticmethod
+    def _changed_blocks(a: bytes, b: bytes) -> list:
+        return [i for i in range(len(a)) if abs(a[i] - b[i]) >= _BLOCK_DELTA]
+
+    # 'motion' with changed block indices while changing, one 'settled' once calm; anchor compare catches slow drift.
+    def _classify_quick_with_sig(self, cur_sig: bytes) -> dict:
+        if self._live_anchor_sig is None:
+            self._live_anchor_sig = cur_sig
+            self._live_prev_sig = cur_sig
+            self._live_warmup = self._LIVE_WARMUP_TICKS
+            return {"motion": "no_motion"}
+        if self._live_warmup > 0:
+            self._live_warmup -= 1
+            self._live_anchor_sig = cur_sig
+            self._live_prev_sig = cur_sig
+            return {"motion": "no_motion"}
+
+        changed_prev = self._changed_blocks(self._live_prev_sig, cur_sig)
+        changed_anchor = self._changed_blocks(self._live_anchor_sig, cur_sig)
+        self._live_prev_sig = cur_sig
+
+        if len(changed_prev) >= _MIN_CHANGED_BLOCKS or (
+            not self._live_in_motion and len(changed_anchor) >= _MIN_CHANGED_BLOCKS
+        ):
+            if not self._live_in_motion:
+                logger.info(f"[motion] start (prev={len(changed_prev)}, anchor={len(changed_anchor)} blocks)")
+            self._live_in_motion = True
+            self._live_motion_ticks += 1
+            self._live_stable_count = 0
+            return {"motion": "motion", "blocks": changed_anchor or changed_prev}
+
+        if self._live_in_motion:
+            self._live_stable_count += 1
+            # A single-tick change (instant text swap) settles after one stable tick.
+            needed = 1 if self._live_motion_ticks <= 1 else _SETTLE_TICKS
+            if self._live_stable_count >= needed:
+                self._live_in_motion = False
+                self._live_motion_ticks = 0
+                self._live_stable_count = 0
+                self._live_anchor_sig = cur_sig
+                logger.info("[motion] settled")
+                return {"motion": "settled"}
+            return {"motion": "motion", "blocks": changed_anchor}
+
+        return {"motion": "no_motion"}
+
+    # gamescope's ConCommand screenshot path sends no screenshot_taken broadcast, so Steam shows no toast and imports nothing.
+    async def _capture_base_plane(self, env, screenshot_path: str, min_valid_size: int) -> bool:
+        if os.path.exists(screenshot_path):
+            try:
+                os.remove(screenshot_path)
+            except OSError as e:
+                logger.warning(f"Could not remove stale screenshot file: {e}")
+
+        gamescopectl = shutil.which("gamescopectl") or "/usr/bin/gamescopectl"
+        if not os.path.exists(gamescopectl):
+            logger.error("gamescopectl not found - live capture requires Game Mode")
+            return False
+        proc = None
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                gamescopectl, 'screenshot', screenshot_path,
+                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+                env=env,
+            )
+            await asyncio.wait_for(proc.wait(), timeout=2.0)
+        except Exception as e:
+            logger.error(f"gamescopectl screenshot failed: {e}")
+            if proc is not None and proc.returncode is None:
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+            return False
+
+        # gamescopectl returns before the PNG lands; the IEND trailer marks a complete file.
+        for _ in range(100):
+            await asyncio.sleep(0.02)
+            try:
+                if os.path.getsize(screenshot_path) < min_valid_size:
+                    continue
+            except OSError:
+                continue
+            if _png_complete(screenshot_path):
+                return True
+        logger.error("base-plane screenshot did not complete within 2s")
+        return False
+
+    # mode: "oneshot" {path,base64} | "quick" live hash check | "clean" live frame | "poll" clean, skippable via signature gate
+    async def take_screenshot(self, app_name: str = "", mode: str = "oneshot"):
+        logger.debug(f"Taking screenshot for app: {app_name} (mode={mode})")
         global _processing_lock
+        if mode != "oneshot":
+            self._live_last_activity = time.monotonic()
 
         if _processing_lock:
             logger.info("Screenshot already in progress, skipping")
@@ -2147,6 +2365,33 @@ class Plugin:
         try:
             _processing_lock = True
 
+            # Phase 1 never touches disk: classify the persistent worker's latest hash.
+            if mode == "quick":
+                if not self._provider_manager:
+                    return {"path": "", "motion": "unavailable"}
+                frame = self._provider_manager.get_capture_hash()
+                if frame is None:
+                    status = self._provider_manager.get_capture_status()
+                    return {"path": "", "motion": "unavailable" if status == "unavailable" else "pending"}
+                cur_sig, frame_stamp = frame
+                # Same worker frame as the previous tick carries no new information.
+                if frame_stamp == self._live_last_frame_stamp:
+                    return {"path": "", "motion": "pending"}
+                self._live_last_frame_stamp = frame_stamp
+                res = self._classify_quick_with_sig(cur_sig)
+                res["path"] = ""
+                return res
+
+            # Poll: skip capture+OCR when the game-only signature barely moved since the last capture.
+            if mode == "poll":
+                if (self._provider_manager and self._provider_manager.capture_live_ready()
+                        and self._live_sig_at_capture is not None):
+                    frame = self._provider_manager.get_capture_hash()
+                    if frame is not None:
+                        if len(self._changed_blocks(self._live_sig_at_capture, frame[0])) < _MIN_CHANGED_BLOCKS:
+                            return {"path": "", "unchanged": True}
+                mode = "clean"
+
             # Sanitize and default app name
             if not app_name or app_name.strip().lower() == "null":
                 app_name = "Decky-Screenshot"
@@ -2154,13 +2399,60 @@ class Plugin:
                 app_name = app_name.replace(":", " ").replace("/", " ").strip()
 
             # Build filename
-            timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S_%f")
             os.makedirs(self._screenshotPath, exist_ok=True)
-            screenshot_path = f"{self._screenshotPath}/{app_name}_{timestamp}.png"
+            if mode == "clean":
+                # gamescope's console splits paths on spaces, and reuse caps leaked live frames at one file.
+                screenshot_path = f"{self._screenshotPath}/live_capture.png"
+            else:
+                timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S_%f")
+                screenshot_path = f"{self._screenshotPath}/{app_name}_{timestamp}.png"
             logger.debug(f"Screenshot path: {screenshot_path}")
 
-            uid = os.getuid()
-            xdg_runtime = f"/run/user/{uid}"
+            xdg_runtime = find_runtime_dir()
+
+            if mode == "clean":
+                # The pipewire helper serves the newest game-only frame straight from memory.
+                if self._provider_manager and self._provider_manager.capture_live_ready():
+                    # Raw RGBA lets the Screen AI worker skip PNG decode entirely.
+                    capture_path = screenshot_path
+                    if self._ocr_provider == "chromescreenai":
+                        capture_path = screenshot_path[:-4] + ".dtraw"
+                    res = await asyncio.to_thread(
+                        self._provider_manager.capture_live_frame, capture_path
+                    )
+                    if res:
+                        frame_seq, width, height = res
+                        prev_sig = self._live_sig_at_capture
+                        frame = self._provider_manager.get_capture_hash()
+                        cur_sig = frame[0] if frame else None
+                        self._live_sig_at_capture = cur_sig
+                        if frame_seq == self._live_last_capture_seq:
+                            return {"path": capture_path, "width": width, "height": height, "unchanged": True}
+                        self._live_last_capture_seq = frame_seq
+                        # Per-block change info lets the frontend ignore OCR noise on pixel-stable areas.
+                        changed = self._changed_blocks(prev_sig, cur_sig) if (prev_sig and cur_sig) else None
+                        return {"path": capture_path, "width": width, "height": height, "changed_blocks": changed}
+                    logger.warning("pipewire capture failed, falling back to screenshot")
+
+                env = os.environ.copy()
+                env.setdefault("XDG_RUNTIME_DIR", xdg_runtime)
+                # Dark scenes compress small, so only sanity-check the size here.
+                ok = await self._capture_base_plane(env, screenshot_path, 1000)
+                if not ok:
+                    return {"path": "", "base64": ""}
+                # Live labels never render the image, so ship two ints instead of megabytes of base64.
+                width, height = _png_dimensions(screenshot_path)
+                if not width or not height:
+                    return {"path": "", "base64": ""}
+                with open(screenshot_path, "rb") as f:
+                    digest = hashlib.md5(f.read()).hexdigest()
+                if digest == self._live_last_clean_md5:
+                    return {"path": screenshot_path, "width": width, "height": height, "unchanged": True}
+                self._live_last_clean_md5 = digest
+                frame = self._provider_manager.get_capture_hash() if self._provider_manager else None
+                self._live_sig_at_capture = frame[0] if frame else None
+                # No changed_blocks: composited signatures see our own labels, so occluded areas always look stable and labels turn immortal.
+                return {"path": screenshot_path, "width": width, "height": height}
 
             result = {"path": "", "base64": ""}
             for _ in range(2):
@@ -2200,6 +2492,8 @@ class Plugin:
         except Exception as e:
             logger.error(f"Screenshot error: {e}")
             logger.error(traceback.format_exc())
+            if mode == "quick":
+                return {"path": "", "motion": "unavailable"}
             return {"path": "", "base64": ""}
 
         finally:
@@ -2733,16 +3027,15 @@ class Plugin:
             logger.debug(f"Background color sampling failed (non-fatal): {e}")
 
     async def recognize_text(self, image_data: str):
+        if not image_data:
+            logger.error("Empty image data for text recognition")
+            return []
+        if image_data.startswith('data:image'):
+            image_data = image_data.split(',', 1)[1]
+        return await Plugin._recognize_bytes(self, base64.b64decode(image_data))
+
+    async def _recognize_bytes(self, image_bytes: bytes, source_path: str = None):
         try:
-            if not image_data:
-                logger.error("Empty image data for text recognition")
-                return []
-
-            if image_data.startswith('data:image'):
-                image_data = image_data.split(',', 1)[1]
-
-            image_bytes = base64.b64decode(image_data)
-
             if not self._provider_manager:
                 logger.error("Provider manager not initialized")
                 return []
@@ -2761,7 +3054,8 @@ class Plugin:
             start_time = time.time()
             text_regions = await self._provider_manager.recognize_text(
                 image_bytes,
-                language=self._input_language
+                language=self._input_language,
+                source_path=source_path,
             )
             logger.info(f"OCR completed in {time.time() - start_time:.2f}s, found {len(text_regions)} regions")
 
@@ -2791,12 +3085,10 @@ class Plugin:
                 logger.error(f"Image file does not exist: {image_path}")
                 return []
 
-            base64_data = get_base64_image(image_path)
-            if not base64_data:
-                logger.error("Failed to encode image for OCR")
-                return []
+            with open(image_path, 'rb') as f:
+                image_bytes = f.read()
 
-            return await Plugin.recognize_text(self, base64_data)
+            return await Plugin._recognize_bytes(self, image_bytes, source_path=image_path)
         except Exception as e:
             logger.error(f"recognize_text_file error: {e}")
             logger.error(traceback.format_exc())
@@ -2808,6 +3100,44 @@ class Plugin:
                     logger.debug(f"Deleted temporary screenshot: {image_path}")
                 except Exception as cleanup_error:
                     logger.warning(f"Failed to delete temporary screenshot: {cleanup_error}")
+
+    # Sugoi shares the ct2 provider id but caches separately; both cache users need the same resolution.
+    def _cache_provider_tier(self):
+        cache_provider = (
+            "ct2_sugoi"
+            if self._translation_provider == "ct2" and self._ct2_model == "sugoi"
+            else self._translation_provider
+        )
+        return cache_provider, PROVIDER_TIERS.get(cache_provider, 0)
+
+    # Cache-only lookup so live mode can paint cached labels instantly; misses come back with translatedText=None.
+    async def translate_cached_only(self, text_regions, target_language=None, input_language=None):
+        try:
+            if not text_regions:
+                return []
+            if not (self._translation_cache_enabled or self._translation_mode == "live") or not self._translation_cache:
+                return None
+            target_lang = target_language or self._target_language
+            input_lang = input_language or self._input_language
+            cache_provider, provider_tier = self._cache_provider_tier()
+
+            texts = [r["text"] for r in text_regions if r.get("translatedText") is None]
+            cached = {}
+            if texts:
+                cached = await asyncio.to_thread(
+                    self._translation_cache.get_many,
+                    texts, input_lang, target_lang, provider_tier,
+                )
+            out = []
+            for r in text_regions:
+                c = dict(r)
+                if c.get("translatedText") is None:
+                    c["translatedText"] = cached.get(c["text"])
+                out.append(c)
+            return out
+        except Exception as e:
+            logger.error(f"translate_cached_only error: {e}")
+            return None
 
     async def translate_text(self, text_regions, target_language=None, input_language=None):
         try:
@@ -2852,13 +3182,9 @@ class Plugin:
                 if region.get("translatedText") is None
             ]
 
-            cache_on = self._translation_cache_enabled and self._translation_cache is not None
-            cache_provider = (
-                "ct2_sugoi"
-                if self._translation_provider == "ct2" and self._ct2_model == "sugoi"
-                else self._translation_provider
-            )
-            provider_tier = PROVIDER_TIERS.get(cache_provider, 0)
+            # Live mode forces the cache on: repeated OCR passes would otherwise re-bill every sentence.
+            cache_on = (self._translation_cache_enabled or self._translation_mode == "live") and self._translation_cache is not None
+            cache_provider, provider_tier = self._cache_provider_tier()
 
             cached = {}
             if cache_on and texts_to_translate:
@@ -3464,6 +3790,7 @@ class Plugin:
                 self._confidence_threshold = load_setting("confidence_threshold", self._confidence_threshold)
             self._pause_game_on_overlay = load_setting("pause_game_on_overlay", self._pause_game_on_overlay)
             self._quick_toggle_enabled = load_setting("quick_toggle_enabled", self._quick_toggle_enabled)
+            self._translation_mode = load_setting("translation_mode", self._translation_mode)
             self._translation_cache_enabled = bool(
                 load_setting("translation_cache_enabled", self._translation_cache_enabled)
             )
@@ -3649,8 +3976,19 @@ class Plugin:
     async def _unload(self):
         logger.info("Unloading plugin")
         try:
+            task = self._live_watchdog_task
+            self._live_watchdog_task = None
+            if task:
+                task.cancel()
+
             if self._provider_manager:
                 self._provider_manager.shutdown()
+
+            for ext in (".png", ".dtraw"):
+                try:
+                    os.remove(f"{self._screenshotPath}/live_capture{ext}")
+                except OSError:
+                    pass
 
             if self._translation_cache:
                 self._translation_cache.close()
