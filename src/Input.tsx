@@ -60,13 +60,16 @@ export interface CustomBinding {
 export enum ActionType {
     TRANSLATE = 0,
     DISMISS = 1,
-    TOGGLE_TRANSLATIONS = 2
+    TOGGLE_TRANSLATIONS = 2,
+    PREWARM_LIVE = 3,   // live-mode hold began: start loading now
+    CANCEL_LIVE = 4     // live-mode hold released before it completed
 }
 
 export interface ProgressInfo {
     active: boolean;
     progress: number;
     forDismiss: boolean;
+    forLive?: boolean; // hold progress for the live-start bar, not the generic circle
 }
 
 // Mapping from hidraw button names to Button enum
@@ -103,6 +106,8 @@ const HIDRAW_BUTTON_MAP: Record<string, Button> = {
 export class Input {
     private onButtonsPressedListeners: Array<(actionType: ActionType) => void> = [];
     private onProgressListeners: Array<(progressInfo: ProgressInfo) => void> = [];
+    private buttonDownListeners: Array<(name: string) => void> = [];
+    private previousButtonNames: Set<string> = new Set();
     private touchStartTime: number | null = null;
 
     private pollingInterval: ReturnType<typeof setInterval> | null = null;
@@ -141,6 +146,10 @@ export class Input {
 
     // Quick toggle setting - allows right button to toggle overlay in combo modes
     private quickToggleEnabled: boolean = false;
+
+    // Live mode loads during the hold: prewarm on press, commit on hold-complete, cancel on early release.
+    private liveActivation: boolean = false;
+    private liveHoldPrewarmed: boolean = false;
 
     // Track currently pressed buttons (using Button enum values now)
     private currentlyPressedButtons: Set<Button> = new Set();
@@ -184,6 +193,22 @@ export class Input {
     private handleButtonState(buttonNames: string[]): void {
         this.lastInputTime = Date.now();
         this.inputHealthy = true;
+
+        // Per-button edge events for selection-mode navigation and the separately-bound actions.
+        const nameSet = new Set(buttonNames);
+        const fireDown = (name: string) => {
+            for (const cb of this.buttonDownListeners) {
+                try { cb(name); } catch (err) { logger.warn('Input', 'buttonDown listener failed', err); }
+            }
+        };
+        for (const name of nameSet) {
+            if (!this.previousButtonNames.has(name)) fireDown(name);
+        }
+        // Both pads touched together is a deliberate gesture; a single resting finger still fires but is noisier.
+        const bothNow = nameSet.has('LEFT_PAD_TOUCH') && nameSet.has('RIGHT_PAD_TOUCH');
+        const bothPrev = this.previousButtonNames.has('LEFT_PAD_TOUCH') && this.previousButtonNames.has('RIGHT_PAD_TOUCH');
+        if (bothNow && !bothPrev) fireDown('BOTH_PADS');
+        this.previousButtonNames = nameSet;
 
         // Convert button names to Button enum values
         const newPressedButtons = new Set<Button>();
@@ -321,6 +346,7 @@ export class Input {
             this.stopProgressAnimation();
             this.inCooldown = false;
             this.waitingForRelease = false;
+            this.liveHoldPrewarmed = false;
             this.touchStartTime = null;
             this.leftTouchpadTouched = false;
             this.rightTouchpadTouched = false;
@@ -380,6 +406,7 @@ export class Input {
         this.inputMode = mode;
         this.inCooldown = false;
         this.waitingForRelease = false;
+        this.liveHoldPrewarmed = false;
         this.touchStartTime = null;
         this.leftTouchpadTouched = false;
         this.rightTouchpadTouched = false;
@@ -421,6 +448,11 @@ export class Input {
         this.quickToggleEnabled = enabled;
     }
 
+    setLiveActivation(enabled: boolean): void {
+        logger.info('Input', `Setting live activation to: ${enabled}`);
+        this.liveActivation = enabled;
+    }
+
     getQuickToggleEnabled(): boolean {
         return this.quickToggleEnabled;
     }
@@ -448,33 +480,35 @@ export class Input {
     }
 
     private updateProgressAnimation(): void {
+        const forLive = this.liveHoldPrewarmed;
         if (this.touchStartTime === null) {
             if (this.animationFrameId) cancelAnimationFrame(this.animationFrameId);
             this.animationFrameId = null;
-            this.notifyProgressListeners({ active: false, progress: 0, forDismiss: this.overlayVisible });
+            this.notifyProgressListeners({ active: false, progress: 0, forDismiss: this.overlayVisible, forLive });
             return;
         }
         const now = Date.now();
         const elapsed = now - this.touchStartTime;
         const required = this.overlayVisible ? this.dismissHoldTime : this.translateHoldTime;
         const progress = Math.min(elapsed / required, 1);
-        this.notifyProgressListeners({ active: true, progress, forDismiss: this.overlayVisible });
+        this.notifyProgressListeners({ active: true, progress, forDismiss: this.overlayVisible, forLive });
         if (progress < 1) {
             this.animationFrameId = requestAnimationFrame(() => this.updateProgressAnimation());
         } else {
-            this.notifyProgressListeners({ active: false, progress: 0, forDismiss: this.overlayVisible });
+            this.notifyProgressListeners({ active: false, progress: 0, forDismiss: this.overlayVisible, forLive });
             if (this.animationFrameId) cancelAnimationFrame(this.animationFrameId);
             this.animationFrameId = null;
         }
     }
 
     private stopProgressAnimation(): void {
+        const forLive = this.liveHoldPrewarmed;
         this.touchStartTime = null;
         if (this.timeoutId) clearTimeout(this.timeoutId);
         if (this.animationFrameId) cancelAnimationFrame(this.animationFrameId);
         this.timeoutId = null;
         this.animationFrameId = null;
-        this.notifyProgressListeners({ active: false, progress: 0, forDismiss: this.overlayVisible });
+        this.notifyProgressListeners({ active: false, progress: 0, forDismiss: this.overlayVisible, forLive });
     }
 
     private OnButtonsPressed(buttons: Button[]): void {
@@ -642,6 +676,13 @@ export class Input {
             logger.info('Input', `${modeName} pressed, starting hold timer. overlayVisible=${this.overlayVisible}`);
             if (this.touchStartTime === null) {
                 this.touchStartTime = Date.now();
+                // Live start-holds show the live loading bar instead of the generic circle, and begin loading now.
+                const liveStart = this.liveActivation && !this.overlayVisible;
+                if (liveStart) {
+                    this.liveHoldPrewarmed = true;
+                    this.onButtonsPressedListeners.forEach(cb => cb(ActionType.PREWARM_LIVE));
+                }
+                // Same hold clock feeds either the live-start bar (forLive) or the generic circle.
                 this.updateProgressAnimation();
                 const holdTime = this.overlayVisible ? this.dismissHoldTime : this.translateHoldTime;
                 logger.debug('Input', `Starting timeout for ${holdTime}ms`);
@@ -654,6 +695,7 @@ export class Input {
                         logger.info('Input', `Action triggered: ${ActionType[actionType]}`);
                         this.onButtonsPressedListeners.forEach(cb => cb(actionType));
                         this.stopProgressAnimation();
+                        this.liveHoldPrewarmed = false;
                         this.waitingForRelease = true;
                         if (this.clearCooldownTimeoutId) clearTimeout(this.clearCooldownTimeoutId);
                         this.clearCooldownTimeoutId = setTimeout(() => {
@@ -669,6 +711,11 @@ export class Input {
         } else if (!buttonPressed && wasButtonPressed) {
             logger.debug('Input', `${modeName} released, stopping progress`);
             this.stopProgressAnimation();
+            // Released before the hold completed: undo the prewarmed live session.
+            if (this.liveHoldPrewarmed) {
+                this.liveHoldPrewarmed = false;
+                this.onButtonsPressedListeners.forEach(cb => cb(ActionType.CANCEL_LIVE));
+            }
         } else {
             logger.debug('Input', `${modeName} no action: buttonPressed=${buttonPressed}, wasButtonPressed=${wasButtonPressed}, inCooldown=${this.inCooldown}, waitingForRelease=${this.waitingForRelease}`);
         }
@@ -687,6 +734,15 @@ export class Input {
         logger.debug('Input', 'Removing shortcut listener');
         const idx = this.onButtonsPressedListeners.indexOf(callback);
         if (idx !== -1) this.onButtonsPressedListeners.splice(idx, 1);
+    }
+
+    onButtonDown(callback: (name: string) => void): void {
+        this.buttonDownListeners.push(callback);
+    }
+
+    offButtonDown(callback: (name: string) => void): void {
+        const idx = this.buttonDownListeners.indexOf(callback);
+        if (idx !== -1) this.buttonDownListeners.splice(idx, 1);
     }
 
     onProgress(callback: (progressInfo: ProgressInfo) => void): void {

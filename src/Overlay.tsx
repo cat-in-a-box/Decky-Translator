@@ -1,7 +1,7 @@
 // Overlay.tsx - Handles overlay components and UI
 
 import { findModuleChild } from "@decky/ui";
-import { BsCheckLg } from "react-icons/bs";
+import { BsCheckLg, BsPauseFill } from "react-icons/bs";
 
 
 import { VFC, useEffect, useState, useRef, useCallback, useMemo } from "react";
@@ -11,6 +11,17 @@ import { buildTranslatedFontFamily, ensureFontLoaded, resolveFontStyleCSS } from
 import type { FontStyleOption } from "./fonts";
 
 export type HorizontalTextAlignment = 'left' | 'right' | 'center' | 'justify';
+
+export function rectTouchesBlocks(rect: TranslatedRegion['rect'], blocks: number[], dims: { width: number; height: number }): boolean {
+    const G = 16;
+    const bw = dims.width / G;
+    const bh = dims.height / G;
+    return blocks.some(b => {
+        const bx = (b % G) * bw;
+        const by = Math.floor(b / G) * bh;
+        return rect.left < bx + bw && rect.right > bx && rect.top < by + bh && rect.bottom > by;
+    });
+}
 
 // UI Composition for overlay
 enum UIComposition {
@@ -62,13 +73,18 @@ export class ImageState {
     private translatedTextAlignment: HorizontalTextAlignment = 'center';
     private translatedTextFontFamily = "";
     private translatedTextFontStyle: FontStyleOption = 'normal';
-    private onStateChangedListeners: Array<(visible: boolean, imageData: string, regions: TranslatedRegion[], loading: boolean, processingStep: string, processingDetail: string, processingIsError: boolean, translationsVisible: boolean, fontScale: number, allowLabelGrowth: boolean, translatedTextAlignment: HorizontalTextAlignment, translatedTextFontFamily: string, translatedTextFontStyle: FontStyleOption) => void> = [];
+    private liveMode: boolean = false;
+    private liveFrameDims: { width: number; height: number } | null = null;
+    private labelsStale: boolean = false;
+    private liveStatus: 'starting' | 'on' | null = null;
+    private userHidden: boolean = false;
+    private onStateChangedListeners: Array<(visible: boolean, imageData: string, regions: TranslatedRegion[], loading: boolean, processingStep: string, processingDetail: string, processingIsError: boolean, translationsVisible: boolean, fontScale: number, allowLabelGrowth: boolean, translatedTextAlignment: HorizontalTextAlignment, translatedTextFontFamily: string, translatedTextFontStyle: FontStyleOption, liveMode: boolean, liveFrameDims: { width: number; height: number } | null, labelsStale: boolean, liveStatus: 'starting' | 'on' | null, userHidden: boolean) => void> = [];
 
-    onStateChanged(callback: (visible: boolean, imageData: string, regions: TranslatedRegion[], loading: boolean, processingStep: string, processingDetail: string, processingIsError: boolean, translationsVisible: boolean, fontScale: number, allowLabelGrowth: boolean, translatedTextAlignment: HorizontalTextAlignment, translatedTextFontFamily: string, translatedTextFontStyle: FontStyleOption) => void): void {
+    onStateChanged(callback: (visible: boolean, imageData: string, regions: TranslatedRegion[], loading: boolean, processingStep: string, processingDetail: string, processingIsError: boolean, translationsVisible: boolean, fontScale: number, allowLabelGrowth: boolean, translatedTextAlignment: HorizontalTextAlignment, translatedTextFontFamily: string, translatedTextFontStyle: FontStyleOption, liveMode: boolean, liveFrameDims: { width: number; height: number } | null, labelsStale: boolean, liveStatus: 'starting' | 'on' | null, userHidden: boolean) => void): void {
         this.onStateChangedListeners.push(callback);
     }
 
-    offStateChanged(callback: (visible: boolean, imageData: string, regions: TranslatedRegion[], loading: boolean, processingStep: string, processingDetail: string, processingIsError: boolean, translationsVisible: boolean, fontScale: number, allowLabelGrowth: boolean, translatedTextAlignment: HorizontalTextAlignment, translatedTextFontFamily: string, translatedTextFontStyle: FontStyleOption) => void): void {
+    offStateChanged(callback: (visible: boolean, imageData: string, regions: TranslatedRegion[], loading: boolean, processingStep: string, processingDetail: string, processingIsError: boolean, translationsVisible: boolean, fontScale: number, allowLabelGrowth: boolean, translatedTextAlignment: HorizontalTextAlignment, translatedTextFontFamily: string, translatedTextFontStyle: FontStyleOption, liveMode: boolean, liveFrameDims: { width: number; height: number } | null, labelsStale: boolean, liveStatus: 'starting' | 'on' | null, userHidden: boolean) => void): void {
         const index = this.onStateChangedListeners.indexOf(callback);
         if (index !== -1) {
             this.onStateChangedListeners.splice(index, 1);
@@ -96,16 +112,72 @@ export class ImageState {
         this.notifyListeners();
     }
 
-    // Toggle translation visibility
+    // Toggle translation visibility (user action; system hides go through setTranslationsVisible)
     toggleTranslationsVisibility(): void {
         this.translationsVisible = !this.translationsVisible;
+        this.userHidden = !this.translationsVisible;
         logger.debug('ImageState', `Translations visibility toggled to: ${this.translationsVisible}`);
+        this.notifyListeners();
+    }
+
+    setTranslationsVisible(visible: boolean): void {
+        if (this.translationsVisible === visible) return;
+        this.translationsVisible = visible;
         this.notifyListeners();
     }
 
     // Getter for translation visibility state
     areTranslationsVisible(): boolean {
         return this.translationsVisible;
+    }
+
+    isUserHidden(): boolean {
+        return this.userHidden;
+    }
+
+    getRegions(): TranslatedRegion[] {
+        return this.translatedRegions;
+    }
+
+    setLiveMode(active: boolean): void {
+        if (this.liveMode === active) return;
+        this.liveMode = active;
+        this.notifyListeners();
+    }
+
+    // Dims labels while a press-triggered recheck runs, so the user sees the plugin reacting.
+    setLabelsStale(stale: boolean): void {
+        if (this.labelsStale === stale) return;
+        this.labelsStale = stale;
+        this.notifyListeners();
+    }
+
+    setLiveStatus(status: 'starting' | 'on' | null): void {
+        if (this.liveStatus === status) return;
+        this.liveStatus = status;
+        this.notifyListeners();
+    }
+
+    getLiveStatus(): 'starting' | 'on' | null {
+        return this.liveStatus;
+    }
+
+    // OCR is about 300 ms behind, so labels over a changed block are stale until it catches up.
+    markLiveRegionsPendingInBlocks(blocks: number[]): boolean {
+        if (!this.liveMode || !this.liveFrameDims || this.translatedRegions.length === 0) return false;
+        const dims = this.liveFrameDims;
+        let changed = false;
+        const next = this.translatedRegions.map(r => {
+            if (r.pending) return r;
+            if (!rectTouchesBlocks(r.rect, blocks, dims)) return r;
+            changed = true;
+            // translatedText stays so reconciliation can restore the label if the text didn't really change.
+            return { ...r, pending: true };
+        });
+        if (!changed) return false;
+        this.translatedRegions = next;
+        this.notifyListeners();
+        return true;
     }
 
     setFontScale(scale: number): void {
@@ -192,7 +264,10 @@ export class ImageState {
         this.notifyListeners();
     }
 
-    showTranslatedImage(imageData: string, regions: TranslatedRegion[]): void {
+    showTranslatedImage(imageData: string, regions: TranslatedRegion[], preserveVisibilityState: boolean = false, liveFrameDims: { width: number; height: number } | null = null): void {
+        if (liveFrameDims) {
+            this.liveFrameDims = liveFrameDims;
+        }
         // Clear any pending timer
         if (this.loadingIndicatorTimer) {
             clearTimeout(this.loadingIndicatorTimer);
@@ -208,8 +283,10 @@ export class ImageState {
         // Ensure the overlay is visible
         this.visible = true;
 
-        // Make sure translations are visible when first showing them
-        this.translationsVisible = true;
+        // Live mode replays this per tick; don't override a user's hidden-labels choice there
+        if (!preserveVisibilityState) {
+            this.translationsVisible = true;
+        }
 
         // Turn off loading state and clear processing step
         this.loading = false;
@@ -236,6 +313,11 @@ export class ImageState {
         this.processingDetail = "";
         this.processingIsError = false;
         this.translationsVisible = true; // Reset to default when hiding
+        this.liveMode = false;
+        this.liveFrameDims = null;
+        this.labelsStale = false;
+        this.liveStatus = null;
+        this.userHidden = false;
 
         // Important: Clear the image data and regions to prevent reuse
         this.imageData = "";
@@ -248,7 +330,7 @@ export class ImageState {
 
     private notifyListeners(): void {
         for (const callback of this.onStateChangedListeners) {
-            callback(this.visible, this.imageData, this.translatedRegions, this.loading, this.processingStep, this.processingDetail, this.processingIsError, this.translationsVisible, this.fontScale, this.allowLabelGrowth, this.translatedTextAlignment, this.translatedTextFontFamily, this.translatedTextFontStyle);
+            callback(this.visible, this.imageData, this.translatedRegions, this.loading, this.processingStep, this.processingDetail, this.processingIsError, this.translationsVisible, this.fontScale, this.allowLabelGrowth, this.translatedTextAlignment, this.translatedTextFontFamily, this.translatedTextFontStyle, this.liveMode, this.liveFrameDims, this.labelsStale, this.liveStatus, this.userHidden);
         }
     }
 
@@ -380,14 +462,34 @@ export const TranslatedTextOverlay: VFC<{
     translatedTextAlignment: HorizontalTextAlignment,
     translatedTextFontFamily: string,
     translatedTextFontStyle: FontStyleOption,
+    liveMode: boolean,
+    liveFrameDims: { width: number; height: number } | null,
+    labelsStale: boolean,
+    liveStatus: 'starting' | 'on' | null,
+    userHidden: boolean,
     onAddToDictionary?: (region: TranslatedRegion) => Promise<boolean> | void,
     onRemoveFromDictionary?: (region: TranslatedRegion) => Promise<boolean>,
-    onGetSavedFlags?: (regions: TranslatedRegion[]) => Promise<boolean[]>
-}> = ({ visible, imageData, regions, loading, processingStep, processingDetail, processingIsError, translationsVisible, fontScale, allowLabelGrowth, translatedTextAlignment, translatedTextFontFamily, translatedTextFontStyle, onAddToDictionary, onRemoveFromDictionary, onGetSavedFlags }) => {
+    onGetSavedFlags?: (regions: TranslatedRegion[]) => Promise<boolean[]>,
+    subscribeSelectionMode?: (cb: (active: boolean) => void) => void,
+    unsubscribeSelectionMode?: (cb: (active: boolean) => void) => void,
+    subscribeNavButton?: (cb: (name: string) => void) => void,
+    unsubscribeNavButton?: (cb: (name: string) => void) => void,
+    onExitSelection?: () => void,
+    subscribeLiveHoldProgress?: (cb: (p: number | null) => void) => void,
+    unsubscribeLiveHoldProgress?: (cb: (p: number | null) => void) => void
+}> = ({ visible, imageData, regions, loading, processingStep, processingDetail, processingIsError, translationsVisible, fontScale, allowLabelGrowth, translatedTextAlignment, translatedTextFontFamily, translatedTextFontStyle, liveMode, liveFrameDims, labelsStale, liveStatus, userHidden, onAddToDictionary, onRemoveFromDictionary, onGetSavedFlags, subscribeSelectionMode, unsubscribeSelectionMode, subscribeNavButton, unsubscribeNavButton, onExitSelection, subscribeLiveHoldProgress, unsubscribeLiveHoldProgress }) => {
     // Composition layer is handled by CompositionRequest below -- only mounted when visible
 
     // Ref to the screenshot image element
     const imgRef = useRef<HTMLImageElement>(null);
+
+    // SharedJSContext's window is 1x1, so window.innerWidth is useless here.
+    const overlayRootRef = useRef<HTMLDivElement>(null);
+    const getViewport = () => {
+        const r = overlayRootRef.current?.getBoundingClientRect();
+        if (r && r.width > 1 && r.height > 1) return { vw: r.width, vh: r.height };
+        return { vw: window.innerWidth, vh: window.innerHeight };
+    };
 
     // State to track actual rendered image dimensions
     const [imageDimensions, setImageDimensions] = useState({ width: 0, height: 0 });
@@ -397,7 +499,12 @@ export const TranslatedTextOverlay: VFC<{
 
     const [savedRegions, setSavedRegions] = useState<boolean[]>([]);
     const [confirm, setConfirm] = useState<{ index: number; text: string } | null>(null);
+    const [selectionActive, setSelectionActive] = useState<boolean>(false);
+    const [liveHoldProgress, setLiveHoldProgress] = useState<number | null>(null);
+    const [highlightedIndex, setHighlightedIndex] = useState<number | null>(null);
     const confirmTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    const labelRefs = useRef<Array<HTMLDivElement | null>>([]);
 
     const clearConfirm = () => {
         if (confirmTimer.current) clearTimeout(confirmTimer.current);
@@ -407,7 +514,7 @@ export const TranslatedTextOverlay: VFC<{
     useEffect(() => {
         clearConfirm();
         setSavedRegions([]);
-        if (!onGetSavedFlags || regions.length === 0) return;
+        if (!onGetSavedFlags || regions.length === 0 || regions.every(r => r.pending)) return;
         let cancelled = false;
         onGetSavedFlags(regions).then(flags => { if (!cancelled) setSavedRegions(flags || []); }).catch(() => {});
         return () => { cancelled = true; };
@@ -440,10 +547,129 @@ export const TranslatedTextOverlay: VFC<{
         else handleAddToDictionary(index, region);
     };
 
+    // Center of a rendered label, or null if it isn't on screen (pending/unmounted).
+    const labelCenter = (index: number): { x: number; y: number } | null => {
+        const el = labelRefs.current[index];
+        if (!el || regions[index]?.pending) return null;
+        const r = el.getBoundingClientRect();
+        if (r.width < 1 || r.height < 1) return null;
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    };
+
+    // Closest selectable label to screen center, used as the entry highlight.
+    const nearestToCenter = (): number | null => {
+        const { vw, vh } = getViewport();
+        const cx = vw / 2, cy = vh / 2;
+        let best = -1, bestD = Infinity;
+        for (let i = 0; i < regions.length; i++) {
+            const c = labelCenter(i);
+            if (!c) continue;
+            const d = (c.x - cx) ** 2 + (c.y - cy) ** 2;
+            if (d < bestD) { bestD = d; best = i; }
+        }
+        return best === -1 ? null : best;
+    };
+
+    // Nearest label in a d-pad direction; perpendicular drift is penalized so the highlight tracks the axis.
+    const nextInDirection = (from: number, dir: 'up' | 'down' | 'left' | 'right'): number | null => {
+        const origin = labelCenter(from);
+        if (!origin) return nearestToCenter();
+        let best = -1, bestCost = Infinity;
+        for (let i = 0; i < regions.length; i++) {
+            if (i === from) continue;
+            const c = labelCenter(i);
+            if (!c) continue;
+            const dx = c.x - origin.x, dy = c.y - origin.y;
+            let along = 0, perp = 0;
+            if (dir === 'right') { along = dx; perp = Math.abs(dy); }
+            else if (dir === 'left') { along = -dx; perp = Math.abs(dy); }
+            else if (dir === 'down') { along = dy; perp = Math.abs(dx); }
+            else { along = -dy; perp = Math.abs(dx); }
+            if (along <= 0) continue;
+            const cost = along + perp * 2;
+            if (cost < bestCost) { bestCost = cost; best = i; }
+        }
+        return best === -1 ? null : best;
+    };
+
+    // Latest-state handler for controller events, refreshed each render to avoid stale closures.
+    const navHandler = (name: string) => {
+        if (!selectionActive) return;
+        if (name === 'B') {
+            onExitSelection?.();
+            return;
+        }
+        if (name === 'A') {
+            const idx = highlightedIndex;
+            if (idx === null) return;
+            const region = regions[idx];
+            if (!region || region.pending) return;
+            toggleDictionary(idx, region);
+            return;
+        }
+        const dir = name === 'DPAD_UP' ? 'up' : name === 'DPAD_DOWN' ? 'down'
+            : name === 'DPAD_LEFT' ? 'left' : name === 'DPAD_RIGHT' ? 'right' : null;
+        if (!dir) return;
+        setHighlightedIndex(prev => {
+            const base = prev ?? nearestToCenter();
+            if (base === null) return null;
+            const next = nextInDirection(base, dir);
+            return next ?? base;
+        });
+    };
+    const navHandlerRef = useRef(navHandler);
+    navHandlerRef.current = navHandler;
+
+    useEffect(() => {
+        if (!subscribeSelectionMode || !unsubscribeSelectionMode) return;
+        const cb = (active: boolean) => setSelectionActive(active);
+        subscribeSelectionMode(cb);
+        return () => unsubscribeSelectionMode(cb);
+    }, [subscribeSelectionMode, unsubscribeSelectionMode]);
+
+    useEffect(() => {
+        if (!subscribeLiveHoldProgress || !unsubscribeLiveHoldProgress) return;
+        const cb = (p: number | null) => setLiveHoldProgress(p);
+        subscribeLiveHoldProgress(cb);
+        return () => unsubscribeLiveHoldProgress(cb);
+    }, [subscribeLiveHoldProgress, unsubscribeLiveHoldProgress]);
+
+    useEffect(() => {
+        if (!selectionActive) {
+            setHighlightedIndex(null);
+            clearConfirm();
+            return;
+        }
+        setHighlightedIndex(nearestToCenter());
+        if (!subscribeNavButton || !unsubscribeNavButton) return;
+        const cb = (name: string) => navHandlerRef.current(name);
+        subscribeNavButton(cb);
+        return () => unsubscribeNavButton(cb);
+    }, [selectionActive, subscribeNavButton, unsubscribeNavButton]);
+
     // Load font as a side-effect (network request / DOM injection)
     useEffect(() => {
         ensureFontLoaded(translatedTextFontFamily);
     }, [translatedTextFontFamily]);
+
+    // Live mode ships no image; the backend-provided frame size drives the scaling math instead.
+    useEffect(() => {
+        if (liveFrameDims && liveFrameDims.width > 0 && liveFrameDims.height > 0) {
+            setNaturalDimensions(prev =>
+                (prev.width === liveFrameDims.width && prev.height === liveFrameDims.height) ? prev : liveFrameDims
+            );
+        }
+    }, [liveFrameDims]);
+
+    const liveBox = (liveMode && !imageData && liveFrameDims && liveFrameDims.width > 0 && liveFrameDims.height > 0)
+        ? (() => {
+            const ar = liveFrameDims.width / liveFrameDims.height;
+            const { vw, vh } = getViewport();
+            return vw / vh > ar
+                ? { width: Math.round(vh * ar), height: Math.round(vh) }
+                : { width: Math.round(vw), height: Math.round(vw / ar) };
+        })()
+        : null;
 
     // Pure computation — no side-effects
     const translatedOverlayFontFamily = useMemo(
@@ -491,6 +717,11 @@ export const TranslatedTextOverlay: VFC<{
 
     // Function to calculate the scaling factor based on actual rendered image size
     function getScalingFactor() {
+        if (liveBox && liveFrameDims) {
+            const widthFactor = liveBox.width / liveFrameDims.width;
+            const heightFactor = liveBox.height / liveFrameDims.height;
+            return { widthFactor, heightFactor, generalFactor: (widthFactor + heightFactor) / 2 };
+        }
         // Use natural image dimensions as base (the actual screenshot resolution)
         // OCR coordinates are based on these dimensions
         const baseWidth = naturalDimensions.width;
@@ -510,8 +741,7 @@ export const TranslatedTextOverlay: VFC<{
         // Final fallback: use viewport dimensions if image not yet loaded
         if (renderedWidth === 0 || renderedHeight === 0) {
             // Calculate based on viewport while maintaining aspect ratio
-            const viewportWidth = window.innerWidth;
-            const viewportHeight = window.innerHeight;
+            const { vw: viewportWidth, vh: viewportHeight } = getViewport();
             const aspectRatio = baseWidth / baseHeight;
 
             if (viewportWidth / viewportHeight > aspectRatio) {
@@ -532,10 +762,41 @@ export const TranslatedTextOverlay: VFC<{
         };
     }
 
+    // The live pill avoids covering labels: first corner (bottom-left first) that no label touches wins.
+    const liveIndicatorPos = (() => {
+        if (!liveStatus) return null;
+        const IND_W = 210, IND_H = 32, M = 16;
+        const { vw, vh } = getViewport();
+        const corners: Array<{ zone: TranslatedRegion['rect']; style: Record<string, string> }> = [
+            { zone: { left: M, top: vh - M - IND_H, right: M + IND_W, bottom: vh - M }, style: { left: `${M}px`, bottom: `${M}px` } },
+            { zone: { left: vw - M - IND_W, top: vh - M - IND_H, right: vw - M, bottom: vh - M }, style: { right: `${M}px`, bottom: `${M}px` } },
+            { zone: { left: M, top: M, right: M + IND_W, bottom: M + IND_H }, style: { left: `${M}px`, top: `${M}px` } },
+            { zone: { left: vw - M - IND_W, top: M, right: vw - M, bottom: M + IND_H }, style: { right: `${M}px`, top: `${M}px` } },
+        ];
+        if (!translationsVisible || regions.length === 0) return corners[0].style;
+        const box = liveBox ?? { width: imageDimensions.width || vw, height: imageDimensions.height || vh };
+        const offX = (vw - box.width) / 2;
+        const offY = (vh - box.height) / 2;
+        const { widthFactor, heightFactor } = getScalingFactor();
+        const labelRects = regions.map(r => ({
+            left: offX + r.rect.left * widthFactor,
+            top: offY + r.rect.top * heightFactor,
+            right: offX + r.rect.right * widthFactor,
+            bottom: offY + r.rect.bottom * heightFactor,
+        }));
+        for (const c of corners) {
+            const blocked = labelRects.some(l =>
+                l.left < c.zone.right && l.right > c.zone.left && l.top < c.zone.bottom && l.bottom > c.zone.top);
+            if (!blocked) return c.style;
+        }
+        return corners[0].style;
+    })();
+
     return (
         <>
-        {visible && <CompositionRequest level={UIComposition.Notification} />}
+        {(visible || liveStatus !== null) && <CompositionRequest level={UIComposition.Notification} />}
         <div id='translation-overlay'
+             ref={overlayRootRef}
              style={{
                  height: "100vh",
                  width: "100vw",
@@ -547,21 +808,150 @@ export const TranslatedTextOverlay: VFC<{
                  top: 0,
                  left: 0,
                  backgroundColor: "transparent",
-                 opacity: visible ? 1 : 0,
+                 opacity: (visible || liveStatus !== null) ? 1 : 0,
                  pointerEvents: visible ? "auto" : "none",
              }}>
 
             <style>{`
+                @keyframes dtSkeletonSweep {
+                    0% { background-position: 200% 0; }
+                    100% { background-position: -200% 0; }
+                }
+                @keyframes dtSpin {
+                    0% { transform: rotate(0deg); }
+                    100% { transform: rotate(360deg); }
+                }
+                @keyframes dtLiveIndeterminate {
+                    0% { transform: translateX(-120%); }
+                    100% { transform: translateX(430%); }
+                }
             `}</style>
 
-            {/* Screenshot with Translations */}
-            {imageData && (
+            {/* Live-mode status pill; static in the ON state so it can't feed the motion gate on the gst fallback */}
+            {liveStatus && liveIndicatorPos && (
+                <div style={{
+                    position: "absolute",
+                    ...(selectionActive ? { left: "16px", bottom: "16px" } : liveIndicatorPos),
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "6px",
+                    background: "rgba(0, 0, 0, 0.7)",
+                    padding: "5px 10px",
+                    borderRadius: "14px",
+                    color: "#ffffff",
+                    fontSize: "11px",
+                    zIndex: 7004,
+                    pointerEvents: "none",
+                    boxShadow: "0 2px 8px rgba(0,0,0,0.2)",
+                }}>
+                    {selectionActive ? (
+                        <>
+                            <BsPauseFill style={{ fontSize: "13px", color: "#f2c94c", flexShrink: 0 }} />
+                            <span>Live Translation PAUSED</span>
+                        </>
+                    ) : liveStatus === 'starting' ? (
+                        <div style={{ display: "flex", flexDirection: "column", gap: "4px", minWidth: "150px" }}>
+                            <span>Starting live translation...</span>
+                            <div style={{
+                                height: "3px",
+                                borderRadius: "2px",
+                                background: "rgba(255, 255, 255, 0.25)",
+                                overflow: "hidden",
+                            }}>
+                                {liveHoldProgress != null ? (
+                                    <div style={{
+                                        height: "100%",
+                                        width: "100%",
+                                        borderRadius: "2px",
+                                        background: "#3498db",
+                                        transformOrigin: "left",
+                                        transform: `scaleX(${liveHoldProgress})`,
+                                    }} />
+                                ) : (
+                                    <div style={{
+                                        height: "100%",
+                                        width: "30%",
+                                        borderRadius: "2px",
+                                        background: "#3498db",
+                                        animation: "dtLiveIndeterminate 1s linear infinite",
+                                    }} />
+                                )}
+                            </div>
+                        </div>
+                    ) : (
+                        <>
+                            <span style={{
+                                width: "7px",
+                                height: "7px",
+                                borderRadius: "50%",
+                                background: userHidden ? "#e74c3c" : "#4caf50",
+                                flexShrink: 0,
+                            }} />
+                            <span>{userHidden ? "Live translation OFF" : "Live translation ON"}</span>
+                        </>
+                    )}
+                </div>
+            )}
+
+            {selectionActive && (
+                <div style={{
+                    position: "absolute",
+                    top: "16px",
+                    left: "50%",
+                    transform: "translateX(-50%)",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "16px",
+                    background: "rgba(0, 0, 0, 0.8)",
+                    padding: "7px 16px",
+                    borderRadius: "16px",
+                    color: "#ffffff",
+                    fontSize: "12px",
+                    fontFamily: '"Motiva Sans", system-ui, sans-serif',
+                    zIndex: 7004,
+                    pointerEvents: "none",
+                    boxShadow: "0 2px 8px rgba(0,0,0,0.3)",
+                }}>
+                    {([['D-pad', 'Navigate'], ['A', 'Add to dictionary'], ['B', 'Exit']] as const).map(([btn, label]) => (
+                        <span key={btn} style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                            <span style={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                justifyContent: "center",
+                                minWidth: "20px",
+                                height: "20px",
+                                padding: "0 6px",
+                                borderRadius: "6px",
+                                background: "rgba(255,255,255,0.16)",
+                                border: "1px solid rgba(255,255,255,0.4)",
+                                fontSize: "11px",
+                                fontWeight: 600,
+                            }}>{btn}</span>
+                            <span style={{ opacity: 0.85 }}>{label}</span>
+                        </span>
+                    ))}
+                </div>
+            )}
+
+            {/* Screenshot with Translations. Live mode has no image: the container is sized from the frame dimensions instead. */}
+            {(imageData || liveBox) && (
                 <div style={{
                     position: "relative",
-                    maxHeight: "100vh",
-                    maxWidth: "100vw",
+                    ...(liveBox
+                        ? { width: `${liveBox.width}px`, height: `${liveBox.height}px` }
+                        : { maxHeight: "100vh", maxWidth: "100vw" }),
                 }}>
-                    {/* Base screenshot image */}
+                    {/* Same red frame screenshot mode shows, to signal the game is frozen for selection. */}
+                    {selectionActive && (
+                        <div style={{
+                            position: "absolute",
+                            inset: 0,
+                            border: "3px solid #f44336",
+                            boxSizing: "border-box",
+                            pointerEvents: "none",
+                        }} />
+                    )}
+                    {imageData && (
                     <img
                         ref={imgRef}
                         src={formattedImageData}
@@ -570,19 +960,21 @@ export const TranslatedTextOverlay: VFC<{
                             maxHeight: "calc(100vh - 2px)",
                             maxWidth: "calc(100vw - 2px)",
                             objectFit: "contain",
-                            backgroundColor: "rgba(0, 0, 0, 0.15)",
-                            border: translationsVisible ? "1px solid #f44336" : "1px solid #ffc107",
-                            imageRendering: "pixelated"
+                            backgroundColor: liveMode ? "transparent" : "rgba(0, 0, 0, 0.15)",
+                            border: liveMode ? "none" : (translationsVisible ? "1px solid #f44336" : "1px solid #ffc107"),
+                            imageRendering: "pixelated",
+                            opacity: liveMode ? 0 : 1
                         }}
                         alt="Screenshot"
                     />
+                    )}
 
                     {/* Overlay translated text boxes with adaptive font sizing */}
                     {translationsVisible && (() => {
                         const { widthFactor, heightFactor, generalFactor } = getScalingFactor();
                         const pad = 4;
                         const gap = 2;
-                        const imgWidth = imageDimensions.width || window.innerWidth;
+                        const imgWidth = (liveBox ? liveBox.width : imageDimensions.width) || getViewport().vw;
 
                         // Pre-compute scaled rects for collision detection
                         const scaled = regions.map(region => ({
@@ -626,7 +1018,7 @@ export const TranslatedTextOverlay: VFC<{
                             let displayText = region.translatedText || region.text;
 
                             // Redistribute text to fill original block height, minimising width
-                            if (allowLabelGrowth) {
+                            if (allowLabelGrowth && !region.pending) {
                                 const lineHeight = fontSize * 1.15;
                                 const availableHeight = scaled[index].height - 4;
                                 const maxLines = Math.max(1, Math.floor(availableHeight / lineHeight));
@@ -660,7 +1052,7 @@ export const TranslatedTextOverlay: VFC<{
                                 left: `${scaled[index].left}px`,
                             };
 
-                            if (allowLabelGrowth) {
+                            if (allowLabelGrowth && !region.pending) {
                                 const { maxExpandRight, maxExpandLeft } = expansionLimits[index];
 
                                 if (translatedTextAlignment === 'left') {
@@ -685,7 +1077,8 @@ export const TranslatedTextOverlay: VFC<{
                             return (
                                 <div
                                     key={index}
-                                    onClick={onAddToDictionary ? (ev) => {
+                                    ref={(el) => { labelRefs.current[index] = el; }}
+                                    onClick={(onAddToDictionary && !region.pending) ? (ev) => {
                                         ev.stopPropagation();
                                         toggleDictionary(index, region);
                                     } : undefined}
@@ -718,9 +1111,23 @@ export const TranslatedTextOverlay: VFC<{
                                         wordWrap: "break-word",
                                         whiteSpace: "pre-wrap",
 
+                                        opacity: labelsStale ? 0.55 : 1,
+                                        transition: "opacity 0.15s ease",
+
                                         animation: "fadeInTranslation 0.2s ease-out forwards"
                                     }}
                                 >
+                                    {region.pending ? (
+                                        <div style={{
+                                            position: 'absolute',
+                                            top: '2px', left: '2px', right: '2px', bottom: '2px',
+                                            borderRadius: 'inherit',
+                                            background: 'linear-gradient(90deg, rgba(255,255,255,0.07) 25%, rgba(255,255,255,0.22) 50%, rgba(255,255,255,0.07) 75%)',
+                                            backgroundSize: '200% 100%',
+                                            animation: 'dtSkeletonSweep 1.1s linear infinite',
+                                            pointerEvents: 'none',
+                                        }} />
+                                    ) : (
                                     <div style={{
                                         width: '100%',
                                         textAlign: alignmentStyles.textAlign,
@@ -728,7 +1135,8 @@ export const TranslatedTextOverlay: VFC<{
                                     }}>
                                         {displayText}
                                     </div>
-                                    {savedRegions[index] && (
+                                    )}
+                                    {savedRegions[index] && !region.pending && (
                                         <div style={{
                                             position: 'absolute',
                                             top: '50%',
@@ -738,6 +1146,16 @@ export const TranslatedTextOverlay: VFC<{
                                             height: '4px',
                                             borderRadius: '50%',
                                             background: '#f2c94c',
+                                            pointerEvents: 'none',
+                                        }} />
+                                    )}
+                                    {selectionActive && highlightedIndex === index && !region.pending && (
+                                        <div style={{
+                                            position: 'absolute',
+                                            top: '-3px', left: '-3px', right: '-3px', bottom: '-3px',
+                                            border: '2px solid #f2c94c',
+                                            borderRadius: 'inherit',
+                                            boxShadow: '0 0 0 2px rgba(0,0,0,0.55)',
                                             pointerEvents: 'none',
                                         }} />
                                     )}
@@ -774,8 +1192,8 @@ export const TranslatedTextOverlay: VFC<{
                         });
                     })()}
 
-                    {/* Indicator when translations are hidden - eye closed icon */}
-                    {!translationsVisible && !loading && (
+                    {/* Indicator when translations are hidden - eye closed icon (live mode uses the status pill instead) */}
+                    {!translationsVisible && !loading && !liveMode && (
                         <div style={{
                             position: "absolute",
                             bottom: "20px",
@@ -874,7 +1292,7 @@ export const TranslatedTextOverlay: VFC<{
 
 
 // Main image overlay component
-export const ImageOverlay: VFC<{ state: ImageState, onDismiss: () => void, onAddToDictionary?: (region: TranslatedRegion) => Promise<boolean> | void, onRemoveFromDictionary?: (region: TranslatedRegion) => Promise<boolean>, onGetSavedFlags?: (regions: TranslatedRegion[]) => Promise<boolean[]> }> = ({ state, onDismiss, onAddToDictionary, onRemoveFromDictionary, onGetSavedFlags }) => {
+export const ImageOverlay: VFC<{ state: ImageState, onDismiss: () => void, onAddToDictionary?: (region: TranslatedRegion) => Promise<boolean> | void, onRemoveFromDictionary?: (region: TranslatedRegion) => Promise<boolean>, onGetSavedFlags?: (regions: TranslatedRegion[]) => Promise<boolean[]>, subscribeSelectionMode?: (cb: (active: boolean) => void) => void, unsubscribeSelectionMode?: (cb: (active: boolean) => void) => void, subscribeNavButton?: (cb: (name: string) => void) => void, unsubscribeNavButton?: (cb: (name: string) => void) => void, onExitSelection?: () => void, subscribeLiveHoldProgress?: (cb: (p: number | null) => void) => void, unsubscribeLiveHoldProgress?: (cb: (p: number | null) => void) => void }> = ({ state, onDismiss, onAddToDictionary, onRemoveFromDictionary, onGetSavedFlags, subscribeSelectionMode, unsubscribeSelectionMode, subscribeNavButton, unsubscribeNavButton, onExitSelection, subscribeLiveHoldProgress, unsubscribeLiveHoldProgress }) => {
     const [visible, setVisible] = useState<boolean>(false);
     const [imageData, setImageData] = useState<string>("");
     const [regions, setRegions] = useState<TranslatedRegion[]>([]);
@@ -888,6 +1306,11 @@ export const ImageOverlay: VFC<{ state: ImageState, onDismiss: () => void, onAdd
     const [translatedTextAlignment, setTranslatedTextAlignment] = useState<HorizontalTextAlignment>('center');
     const [translatedTextFontFamily, setTranslatedTextFontFamily] = useState<string>("");
     const [translatedTextFontStyle, setTranslatedTextFontStyle] = useState<FontStyleOption>('normal');
+    const [liveMode, setLiveMode] = useState<boolean>(false);
+    const [liveFrameDims, setLiveFrameDims] = useState<{ width: number; height: number } | null>(null);
+    const [labelsStale, setLabelsStale] = useState<boolean>(false);
+    const [liveStatus, setLiveStatus] = useState<'starting' | 'on' | null>(null);
+    const [userHidden, setUserHidden] = useState<boolean>(false);
 
     useEffect(() => {
         logger.debug('ImageOverlay', 'useEffect mounting, registering state listener');
@@ -905,7 +1328,12 @@ export const ImageOverlay: VFC<{ state: ImageState, onDismiss: () => void, onAdd
             currentAllowLabelGrowth: boolean,
             currentTranslatedTextAlignment: HorizontalTextAlignment,
             currentTranslatedTextFontFamily: string,
-            currentTranslatedTextFontStyle: FontStyleOption
+            currentTranslatedTextFontStyle: FontStyleOption,
+            currentLiveMode: boolean,
+            currentLiveFrameDims: { width: number; height: number } | null,
+            currentLabelsStale: boolean,
+            currentLiveStatus: 'starting' | 'on' | null,
+            currentUserHidden: boolean
         ) => {
             logger.debug('ImageOverlay', `State changed - visible=${isVisible}, imgData.length=${imgData?.length || 0}, regions=${textRegions?.length || 0}`);
             setVisible(isVisible);
@@ -921,6 +1349,11 @@ export const ImageOverlay: VFC<{ state: ImageState, onDismiss: () => void, onAdd
             setTranslatedTextAlignment(currentTranslatedTextAlignment);
             setTranslatedTextFontFamily(currentTranslatedTextFontFamily);
             setTranslatedTextFontStyle(currentTranslatedTextFontStyle);
+            setLiveMode(currentLiveMode);
+            setLiveFrameDims(currentLiveFrameDims);
+            setLabelsStale(currentLabelsStale);
+            setLiveStatus(currentLiveStatus);
+            setUserHidden(currentUserHidden);
         };
 
         state.onStateChanged(handleStateChanged);
@@ -950,9 +1383,21 @@ export const ImageOverlay: VFC<{ state: ImageState, onDismiss: () => void, onAdd
             translatedTextAlignment={translatedTextAlignment}
             translatedTextFontFamily={translatedTextFontFamily}
             translatedTextFontStyle={translatedTextFontStyle}
+            liveMode={liveMode}
+            liveFrameDims={liveFrameDims}
+            labelsStale={labelsStale}
+            liveStatus={liveStatus}
+            userHidden={userHidden}
             onAddToDictionary={onAddToDictionary}
             onRemoveFromDictionary={onRemoveFromDictionary}
             onGetSavedFlags={onGetSavedFlags}
+            subscribeSelectionMode={subscribeSelectionMode}
+            unsubscribeSelectionMode={unsubscribeSelectionMode}
+            subscribeNavButton={subscribeNavButton}
+            unsubscribeNavButton={unsubscribeNavButton}
+            onExitSelection={onExitSelection}
+            subscribeLiveHoldProgress={subscribeLiveHoldProgress}
+            unsubscribeLiveHoldProgress={unsubscribeLiveHoldProgress}
         />
     );
 };

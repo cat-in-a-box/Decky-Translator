@@ -238,6 +238,12 @@ const HoldActivationIndicator: VFC<{ logic: GameTranslatorLogic }> = ({logic}) =
         let hideTimeout: ReturnType<typeof setTimeout> | null = null;
 
         const handleProgress = (info: ProgressInfo) => {
+            // Live-hold progress drives the overlay's live bar, not this circle.
+            if (info.forLive) {
+                if (hideTimeout) { clearTimeout(hideTimeout); hideTimeout = null; }
+                setProgressInfo({ active: false, progress: 0, forDismiss: info.forDismiss });
+                return;
+            }
             // Clear any pending hide timeout
             if (hideTimeout) {
                 clearTimeout(hideTimeout);
@@ -353,6 +359,13 @@ export default definePlugin(() => {
                     return regions.map(() => false);
                 }
             }}
+            subscribeSelectionMode={(cb) => logic.onSelectionModeChanged(cb)}
+            unsubscribeSelectionMode={(cb) => logic.offSelectionModeChanged(cb)}
+            subscribeNavButton={(cb) => logic.onNavButton(cb)}
+            unsubscribeNavButton={(cb) => logic.offNavButton(cb)}
+            onExitSelection={() => logic.exitSelectionMode()}
+            subscribeLiveHoldProgress={(cb) => logic.onLiveHoldProgress(cb)}
+            unsubscribeLiveHoldProgress={(cb) => logic.offLiveHoldProgress(cb)}
         />
     ));
 

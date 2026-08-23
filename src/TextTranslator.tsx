@@ -12,6 +12,8 @@ function isErrorResponse(value: unknown): value is ErrorResponse {
 // Include translated text with the original region info
 export interface TranslatedRegion extends TextRegion {
     translatedText: string;
+    // Live mode: box detected by OCR, translation still in flight -- rendered as a skeleton.
+    pending?: boolean;
 }
 
 export class TextTranslator {
@@ -37,6 +39,23 @@ export class TextTranslator {
 
     getInputLanguage(): string {
         return this.inputLanguage;
+    }
+
+    // Cache-only probe: instant answers for cached regions, translatedText stays null on misses.
+    async translateCachedOnly(textRegions: TextRegion[]): Promise<TranslatedRegion[] | null> {
+        try {
+            if (!textRegions.length) return [];
+            const response = await call<[TextRegion[], string, string], TranslatedRegion[] | null>(
+                'translate_cached_only',
+                textRegions,
+                this.targetLanguage,
+                this.inputLanguage
+            );
+            return Array.isArray(response) ? response : null;
+        } catch (error) {
+            logger.warn('TextTranslator', 'Cache-only translate failed', error);
+            return null;
+        }
     }
 
     async translateText(textRegions: TextRegion[]): Promise<TranslatedRegion[]> {

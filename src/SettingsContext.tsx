@@ -41,6 +41,7 @@ export interface Settings {
     customRecognitionSettings: boolean;
     translationCacheEnabled: boolean;
     customBinding: CustomBinding | null;
+    translationMode: 'screenshot' | 'live';
 }
 
 // Define action types
@@ -85,6 +86,7 @@ const initialSettings: Settings = {
     customRecognitionSettings: false,
     translationCacheEnabled: true,
     customBinding: null,
+    translationMode: 'screenshot',
 };
 
 // Create the reducer
@@ -164,6 +166,7 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                     customRecognitionSettings: serverSettings.custom_recognition_settings ?? false,
                     translationCacheEnabled: serverSettings.translation_cache_enabled ?? true,
                     customBinding: serverSettings.custom_binding ?? null,
+                    translationMode: serverSettings.translation_mode ?? 'screenshot',
                 };
 
                 // Update settings in context
@@ -173,6 +176,7 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                 logic.setInputLanguage(serverSettings.input_language);
                 logic.setTargetLanguage(serverSettings.target_language);
                 logic.setInputMode(serverSettings.input_mode);
+                logic.setTranslationMode(serverSettings.translation_mode ?? 'screenshot');
                 logic.setEnabled(serverSettings.enabled);
                 logic.setHoldTimeTranslate(serverSettings.hold_time_translate);
                 logic.setHoldTimeDismiss(serverSettings.hold_time_dismiss);
@@ -249,7 +253,8 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                 allowLabelGrowth: 'allow_label_growth',
                 customRecognitionSettings: 'custom_recognition_settings',
                 translationCacheEnabled: 'translation_cache_enabled',
-                customBinding: 'custom_binding'
+                customBinding: 'custom_binding',
+                translationMode: 'translation_mode'
             };
 
             // Skip settings that don't need to be saved to backend
@@ -267,6 +272,9 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                     break;
                 case 'inputMode':
                     logic.setInputMode(value);
+                    break;
+                case 'translationMode':
+                    logic.setTranslationMode(value);
                     break;
                 case 'enabled':
                     logic.setEnabled(value);
