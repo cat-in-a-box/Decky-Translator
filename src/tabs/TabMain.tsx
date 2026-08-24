@@ -3,7 +3,6 @@
 import {
     PanelSection,
     PanelSectionRow,
-    ToggleField,
     Router,
     Navigation,
     DialogButton,
@@ -11,8 +10,8 @@ import {
     showModal
 } from "@decky/ui";
 
-import { VFC, useRef, useEffect } from "react";
-import { BsTranslate, BsXLg, BsEye, BsStars, BsBook } from "react-icons/bs";
+import { VFC, useRef, useEffect, useState } from "react";
+import { BsTranslate, BsXLg, BsEye, BsStars, BsBook, BsPower, BsCamera, BsBroadcast } from "react-icons/bs";
 import { SiKofi } from "react-icons/si";
 import { HiQrCode, HiInboxArrowDown } from "react-icons/hi2";
 import showQrModal from "../showQrModal";
@@ -108,6 +107,15 @@ interface TabMainProps {
 
 export const TabMain: VFC<TabMainProps> = ({ logic, overlayVisible, providerStatus, webReachability, onNavigateToTab }) => {
     const { settings, updateSetting } = useSettings();
+    const [liveActive, setLiveActive] = useState<boolean>(logic.isLiveLoopActive());
+    const [focusedSeg, setFocusedSeg] = useState<number | null>(null);
+
+    useEffect(() => {
+        const cb = (active: boolean) => setLiveActive(active);
+        logic.onLiveModeChanged(cb);
+        setLiveActive(logic.isLiveLoopActive());
+        return () => logic.offLiveModeChanged(cb);
+    }, [logic]);
 
     const ocrNeedsDownload =
         !!providerStatus
@@ -121,6 +129,10 @@ export const TabMain: VFC<TabMainProps> = ({ logic, overlayVisible, providerStat
         && !(settings.ct2Model === 'sugoi' ? providerStatus.sugoi_downloaded : providerStatus.nllb_downloaded);
 
     const handleButtonClick = () => {
+        if (settings.translationMode === 'live' && liveActive) {
+            logic.stopLiveLoop();
+            return;
+        }
         if (overlayVisible) {
             logic.dismiss();
             Router.CloseSideMenus();
@@ -135,19 +147,50 @@ export const TabMain: VFC<TabMainProps> = ({ logic, overlayVisible, providerStat
             onNavigateToTab('translation', 'ct2-action');
             return;
         }
-        // Close menu first, then wait for UI to fully close before taking screenshot
+        // Close menu first, then wait for UI to fully close before acting
         Router.CloseSideMenus();
+        if (settings.translationMode === 'live') {
+            setTimeout(() => {
+                logic.startLiveLoop().catch(err => logger.error('TabMain', 'startLiveLoop failed', err));
+            }, 200);
+            return;
+        }
         setTimeout(() => {
             logic.takeScreenshotAndTranslate().catch(err => logger.error('TabMain', 'Screenshot failed', err));
         }, 200);
     };
 
+    // The selector sets the mode; sessions start from the action button or the shortcut.
+    const handleModeChange = async (value: number) => {
+        if (value === 0) {
+            await updateSetting('enabled', false, 'Decky Translator');
+            return;
+        }
+        if (!settings.enabled) {
+            await updateSetting('enabled', true, 'Decky Translator');
+        }
+        const mode = value === 2 ? 'live' : 'screenshot';
+        if (settings.translationMode !== mode) {
+            // Live mode only supports Chrome Screen AI and Google Cloud OCR.
+            if (mode === 'live' && settings.ocrProvider !== 'chromescreenai' && settings.ocrProvider !== 'googlecloud') {
+                await updateSetting('ocrProvider', 'chromescreenai', 'OCR provider');
+            }
+            await updateSetting('translationMode', mode, 'Translation mode');
+        }
+    };
+
     const renderButtonContent = () => {
+        if (settings.translationMode === 'live' && liveActive) {
+            return <span style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}><BsXLg /> Stop Live</span>;
+        }
         if (overlayVisible) {
             return <span style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}><BsXLg /> Close Overlay</span>;
         }
         if (ocrNeedsDownload || translationNeedsDownload) {
             return <span style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}><HiInboxArrowDown size={20} /> Download required</span>;
+        }
+        if (settings.translationMode === 'live') {
+            return <span style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}><BsBroadcast /> Live Translation</span>;
         }
         return <span style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}><BsTranslate /> Translate</span>;
     };
@@ -156,13 +199,56 @@ export const TabMain: VFC<TabMainProps> = ({ logic, overlayVisible, providerStat
         <div>
             <PanelSection>
                 <PanelSectionRow>
-                    <ToggleField
-                        label={settings.enabled ? "Plugin is enabled" : "Plugin is disabled"}
-                        description="Toggle the functionality on or off"
-                        bottomSeparator="none"
-                        checked={settings.enabled}
-                        onChange={(value) => updateSetting('enabled', value, 'Decky Translator')}
-                    />
+                    <Focusable
+                        flow-children="horizontal"
+                        style={{
+                            display: "flex",
+                            gap: "3px",
+                        }}
+                    >
+                        {[
+                            { value: 0, label: "Off", icon: <BsPower size={14} /> },
+                            { value: 1, label: "Screenshot", icon: <BsCamera size={14} /> },
+                            { value: 2, label: "Live", icon: <BsBroadcast size={14} /> },
+                        ].map((seg, idx) => {
+                            const current = !settings.enabled ? 0 : (settings.translationMode === 'live' ? 2 : 1);
+                            const active = current === seg.value;
+                            const focused = focusedSeg === idx;
+                            return (
+                                <Focusable
+                                    key={seg.value}
+                                    noFocusRing={true}
+                                    onActivate={() => handleModeChange(seg.value)}
+                                    onClick={() => handleModeChange(seg.value)}
+                                    onFocus={() => setFocusedSeg(idx)}
+                                    onBlur={() => setFocusedSeg(s => (s === idx ? null : s))}
+                                    style={{
+                                        flex: 1,
+                                        display: "flex",
+                                        flexDirection: "column",
+                                        alignItems: "center",
+                                        justifyContent: "center",
+                                        gap: "3px",
+                                        padding: "5px 0 4px 0",
+                                        borderRadius: "3px",
+                                        // Focused active segment mirrors the native focused DialogButton: white fill, dark text
+                                        background: active
+                                            ? (focused ? "#ffffff" : "rgba(255, 255, 255, 0.16)")
+                                            : focused ? "rgba(255, 255, 255, 0.09)" : "transparent",
+                                        color: active
+                                            ? (focused ? "#0a0a0a" : "#ffffff")
+                                            : focused ? "#e5e5e5" : "#8b929a",
+                                        outline: "none",
+                                        transition: "background 0.12s ease, color 0.12s ease",
+                                        cursor: "pointer",
+                                    }}
+                                >
+                                    {seg.icon}
+                                    <span style={{ fontSize: "11px", fontWeight: active ? 500 : 400 }}>{seg.label}</span>
+                                </Focusable>
+                            );
+                        })}
+                    </Focusable>
                 </PanelSectionRow>
 
                 {settings.enabled && (
@@ -182,6 +268,7 @@ export const TabMain: VFC<TabMainProps> = ({ logic, overlayVisible, providerStat
                                 </DialogButton>
                             </Focusable>
                         </PanelSectionRow>
+
                         <HairLine />
 
                         {/* Provider Status */}

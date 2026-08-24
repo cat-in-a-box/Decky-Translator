@@ -760,6 +760,7 @@ export const TabTranslation: VFC<TabTranslationProps> = ({ scrollTarget, onScrol
                 <PanelSectionRow>
                     <Field
                         label="Text Recognition Method"
+                        description={settings.translationMode === 'live' ? "Live mode supports On-Device (Chrome) and Google Cloud" : undefined}
                         childrenContainerWidth="max"
                         childrenLayout="below"
                         focusable={false}
@@ -774,7 +775,7 @@ export const TabTranslation: VFC<TabTranslationProps> = ({ scrollTarget, onScrol
                                     { label: <span>OCR.space</span>, data: "ocrspace" },
                                     { label: <span style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", width: "100%", height: "20px", lineHeight: "20px" }}><span>Google Cloud</span><span className="dt-recommended-tag" style={{ fontSize: "10px", color: "#9aa0a6", fontStyle: "italic" }}>★ recommended</span></span>, data: "googlecloud" },
                                     { label: <span style={{ display: "flex", alignItems: "center", gap: "6px", height: "20px", lineHeight: "20px" }}>Gemini Vision <BsStars style={{ fontSize: "12px" }} /></span>, data: "gemini_vision" }
-                                ]}
+                                ].filter(o => settings.translationMode !== 'live' || o.data === 'chromescreenai' || o.data === 'googlecloud')}
                                 selectedOption={settings.ocrProvider}
                                 onChange={(option) => {
                                     updateSetting('ocrProvider', option.data, 'OCR provider');
@@ -1258,10 +1259,13 @@ export const TabTranslation: VFC<TabTranslationProps> = ({ scrollTarget, onScrol
                             Save translated sentences to avoid translating them again and making the process faster.
                             <div style={{ display: "flex", alignItems: "center", gap: "5px", marginTop: "5px", fontSize: "11px", opacity: 0.6 }}>
                                 <HiInformationCircle style={{ fontSize: "13px", flexShrink: 0 }} />
-                                <span>A lower-quality engine can reuse results from a higher-quality one, but not the other way around</span>
+                                <span>{settings.translationMode === 'live'
+                                    ? "Always on in live mode to keep repeated text from burning API usage"
+                                    : "A lower-quality engine can reuse results from a higher-quality one, but not the other way around"}</span>
                             </div>
                         </>}
-                        checked={settings.translationCacheEnabled}
+                        checked={settings.translationMode === 'live' ? true : settings.translationCacheEnabled}
+                        disabled={settings.translationMode === 'live'}
                         onChange={(value) => {
                             updateSetting('translationCacheEnabled', value, 'Translation cache');
                             if (value) refreshCacheStats();
