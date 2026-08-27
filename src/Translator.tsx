@@ -100,6 +100,11 @@ export class GameTranslatorLogic {
 
     private selectionModeActive: boolean = false;
     private selectionModeListeners: Array<(active: boolean) => void> = [];
+
+    // Separately-bound single buttons (hidraw names like "L4"/"R5", or "none")
+    private pauseButton: string = 'none';
+    private toggleLabelsButton: string = 'none';
+
     // Provider settings for upfront validation
     private ocrProvider: string = "rapidocr";
     private translationProvider: string = "freegoogle";
@@ -185,6 +190,19 @@ export class GameTranslatorLogic {
                 this.setLiveHoldProgress(progressInfo.active ? progressInfo.progress : null);
             }
         });
+
+        // A button press may advance text hidden under a label, invisible to the motion gate -- recheck.
+        this.shortcutInput.onAnyButtonPressed(() => {
+            if (this.liveLoopActive) {
+                this.liveLastActivityAt = Date.now();
+                if (this.liveSuspectedMotionAt === null) {
+                    this.liveSuspectedMotionAt = Date.now();
+                }
+            }
+        });
+
+        // The separately-bound pause and hide-labels buttons fire on a single press.
+        this.shortcutInput.onButtonDown((name: string) => this.handleAssignedButton(name));
 
         // Load enabled state from server
         this.loadInitialState();
@@ -507,6 +525,28 @@ export class GameTranslatorLogic {
         this.selectionModeActive = false;
         this.resumeCurrentGame().catch(err => logger.error('Translator', 'Selection resume failed', err));
         this.notifySelectionModeListeners();
+    }
+
+    setPauseButton = (name: string): void => {
+        this.pauseButton = name || 'none';
+    }
+
+    setToggleLabelsButton = (name: string): void => {
+        this.toggleLabelsButton = name || 'none';
+    }
+
+    // Fires on a single press of either separately-bound button.
+    private handleAssignedButton = (name: string): void => {
+        if (!this.enabled) return;
+        if (this.pauseButton !== 'none' && name === this.pauseButton) {
+            this.toggleSelectionMode();
+            return;
+        }
+        if (this.toggleLabelsButton !== 'none' && name === this.toggleLabelsButton) {
+            if (this.imageState.isVisible() && !this.imageState.isLoading() && !this.selectionModeActive) {
+                this.imageState.toggleTranslationsVisibility();
+            }
+        }
     }
 
     startLiveLoop = async (prewarm: boolean = false): Promise<void> => {

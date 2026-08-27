@@ -106,6 +106,7 @@ const HIDRAW_BUTTON_MAP: Record<string, Button> = {
 export class Input {
     private onButtonsPressedListeners: Array<(actionType: ActionType) => void> = [];
     private onProgressListeners: Array<(progressInfo: ProgressInfo) => void> = [];
+    private anyButtonPressedListeners: Array<() => void> = [];
     private buttonDownListeners: Array<(name: string) => void> = [];
     private previousButtonNames: Set<string> = new Set();
     private touchStartTime: number | null = null;
@@ -229,6 +230,19 @@ export class Input {
                 return entry ? entry[0] : b.toString();
             }).join(',');
             logger.debug('Input', `Button state changed: [${buttonList}]`);
+
+            // Touchpad-touch is excluded: it fires from resting fingers, not deliberate input.
+            const newlyPressed: Button[] = [];
+            for (const b of newPressedButtons) {
+                if (this.currentlyPressedButtons.has(b)) continue;
+                if (b === Button.LEFT_TOUCHPAD_TOUCH || b === Button.RIGHT_TOUCHPAD_TOUCH) continue;
+                newlyPressed.push(b);
+            }
+            if (newlyPressed.length > 0) {
+                for (const cb of this.anyButtonPressedListeners) {
+                    try { cb(); } catch (err) { logger.warn('Input', 'anyButton listener failed', err); }
+                }
+            }
 
             // Update the current state
             this.currentlyPressedButtons = newPressedButtons;
@@ -734,6 +748,10 @@ export class Input {
         logger.debug('Input', 'Removing shortcut listener');
         const idx = this.onButtonsPressedListeners.indexOf(callback);
         if (idx !== -1) this.onButtonsPressedListeners.splice(idx, 1);
+    }
+
+    onAnyButtonPressed(callback: () => void): void {
+        this.anyButtonPressedListeners.push(callback);
     }
 
     onButtonDown(callback: (name: string) => void): void {

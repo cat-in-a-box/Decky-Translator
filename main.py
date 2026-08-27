@@ -1068,7 +1068,7 @@ class EvdevGamepadMonitor:
 
 
 class CustomBindingMonitor:
-    TOKEN = "CUSTOM_SHORTCUT"
+    # One monitor for all custom bindings; each reports its own token (CUSTOM_SHORTCUT / CUSTOM_PAUSE / CUSTOM_TOGGLE).
     SCAN_INTERVAL = 5.0
 
     def __init__(self, controller_state_fn=None):
@@ -1076,17 +1076,22 @@ class CustomBindingMonitor:
         self.thread = None
         self.lock = threading.Lock()
         self.current_buttons = set()
-        self._descriptor = None
-        self._descriptor_dirty = True
+        self._bindings = {}          # token -> descriptor dict
+        self._bindings_dirty = True
         self._evdev_devices = {}
         self._last_scan = 0
         self._controller_state_fn = controller_state_fn
         logger.debug("CustomBindingMonitor initialized")
 
-    def set_descriptor(self, descriptor):
+    def set_bindings(self, bindings):
+        clean = {t: d for t, d in (bindings or {}).items() if isinstance(d, dict)}
         with self.lock:
-            self._descriptor = descriptor
-            self._descriptor_dirty = True
+            self._bindings = clean
+            self._bindings_dirty = True
+
+    # Back-compat single-binding entry point (main shortcut).
+    def set_descriptor(self, descriptor):
+        self.set_bindings({"CUSTOM_SHORTCUT": descriptor} if isinstance(descriptor, dict) else {})
 
     def start(self):
         if self.running:
@@ -1118,44 +1123,49 @@ class CustomBindingMonitor:
         logger.info("CustomBindingMonitor loop started")
         while self.running:
             with self.lock:
-                if self._descriptor_dirty:
-                    self._descriptor_dirty = False
+                if self._bindings_dirty:
+                    self._bindings_dirty = False
                     self._close_all()
                     self.current_buttons = set()
-                desc = self._descriptor
+                bindings = dict(self._bindings)
+            evdev_b = {t: d for t, d in bindings.items() if d.get("kind") == "evdev"}
+            token_b = {t: d for t, d in bindings.items() if d.get("kind") == "tokens"}
             try:
-                if isinstance(desc, dict) and desc.get("kind") == "evdev":
-                    self._poll_evdev(desc)
-                elif isinstance(desc, dict) and desc.get("kind") == "tokens":
-                    self._poll_tokens(desc)
-                else:
+                matched = set()
+                if evdev_b:
+                    matched |= self._poll_evdev(evdev_b)
+                if token_b:
+                    matched |= self._poll_tokens(token_b)
+                if not evdev_b and not token_b:
                     time.sleep(0.2)
+                with self.lock:
+                    self.current_buttons = matched
             except Exception as e:
                 logger.debug(f"CustomBindingMonitor loop error: {e}")
                 time.sleep(0.2)
         self._close_all()
         logger.info("CustomBindingMonitor loop ended")
 
-    def _poll_evdev(self, desc):
-        codes = set(desc.get("codes", []))
-        if not codes or not EVDEV_AVAILABLE:
+    def _poll_evdev(self, evdev_bindings):
+        all_codes = set()
+        for d in evdev_bindings.values():
+            all_codes |= set(d.get("codes", []))
+        if not all_codes or not EVDEV_AVAILABLE:
             time.sleep(0.2)
-            return
+            return set()
         now = time.time()
         if now - self._last_scan >= self.SCAN_INTERVAL:
-            self._scan_evdev(codes)
+            self._scan_evdev(all_codes)
             self._last_scan = now
         if not self._evdev_devices:
-            with self.lock:
-                self.current_buttons = set()
             time.sleep(0.2)
-            return
+            return set()
         fds = [dev.fd for dev in self._evdev_devices.values()]
         try:
             r, _, _ = select.select(fds, [], [], 0.05)
         except (OSError, ValueError):
             self._close_all()
-            return
+            return set()
         for fd in r:
             dev = self._evdev_devices.get(fd)
             if dev is None:
@@ -1175,23 +1185,28 @@ class CustomBindingMonitor:
                 self._drop_evdev(dev.fd)
             except Exception:
                 pass
-        pressed = codes.issubset(held)
-        with self.lock:
-            self.current_buttons = {self.TOKEN} if pressed else set()
+        matched = set()
+        for token, d in evdev_bindings.items():
+            codes = set(d.get("codes", []))
+            if codes and codes.issubset(held):
+                matched.add(token)
+        return matched
 
-    def _poll_tokens(self, desc):
-        names = set(desc.get("names", []))
-        if not names or self._controller_state_fn is None:
+    def _poll_tokens(self, token_bindings):
+        if self._controller_state_fn is None:
             time.sleep(0.2)
-            return
+            return set()
         try:
             current = set(self._controller_state_fn())
         except Exception:
             current = set()
-        pressed = names.issubset(current)
-        with self.lock:
-            self.current_buttons = {self.TOKEN} if pressed else set()
+        matched = set()
+        for token, d in token_bindings.items():
+            names = set(d.get("names", []))
+            if names and names.issubset(current):
+                matched.add(token)
         time.sleep(0.03)
+        return matched
 
     def _scan_evdev(self, codes):
         open_paths = {dev.path for dev in self._evdev_devices.values()}
@@ -1233,14 +1248,11 @@ class CustomBindingMonitor:
 
     def get_status(self):
         with self.lock:
-            desc = self._descriptor
+            bindings = {t: (d.get("label") if isinstance(d, dict) else None) for t, d in self._bindings.items()}
             current = list(self.current_buttons)
-        kind = desc.get("kind") if isinstance(desc, dict) else None
-        label = desc.get("label") if isinstance(desc, dict) else None
         return {
             "running": self.running,
-            "kind": kind,
-            "label": label,
+            "bindings": bindings,
             "evdev_available": EVDEV_AVAILABLE,
             "current_buttons": current,
         }
@@ -1743,6 +1755,8 @@ class Plugin:
     _triton_monitor: TritonHidrawMonitor = None
     _custom_monitor: CustomBindingMonitor = None
     _custom_binding = None
+    _pause_custom_binding = None
+    _toggle_custom_binding = None
     _calibrator = None
 
     # Provider system
@@ -2067,7 +2081,17 @@ class Plugin:
             elif key == "custom_binding":
                 self._custom_binding = value
                 if self._custom_monitor:
-                    self._custom_monitor.set_descriptor(value)
+                    self._custom_monitor.set_bindings(self._build_custom_bindings())
+            elif key == "pause_custom_binding":
+                self._pause_custom_binding = value
+                if self._custom_monitor:
+                    self._custom_monitor.set_bindings(self._build_custom_bindings())
+            elif key == "toggle_custom_binding":
+                self._toggle_custom_binding = value
+                if self._custom_monitor:
+                    self._custom_monitor.set_bindings(self._build_custom_bindings())
+            elif key in ("pause_button", "toggle_labels_button"):
+                pass  # matched on the frontend; just needs to persist
             elif key == "translation_mode":
                 self._translation_mode = value
             else:
@@ -2106,6 +2130,10 @@ class Plugin:
                 "ct2_model": self._ct2_model,
                 "pause_game_on_overlay": self._settings.get_setting("pause_game_on_overlay", False),
                 "quick_toggle_enabled": self._settings.get_setting("quick_toggle_enabled", False),
+                "pause_button": self._settings.get_setting("pause_button", "none"),
+                "toggle_labels_button": self._settings.get_setting("toggle_labels_button", "none"),
+                "pause_custom_binding": self._settings.get_setting("pause_custom_binding", None),
+                "toggle_custom_binding": self._settings.get_setting("toggle_custom_binding", None),
                 "translation_mode": self._settings.get_setting("translation_mode", "screenshot"),
                 "debug_mode": self._settings.get_setting("debug_mode", False),
                 "font_scale": self._settings.get_setting("font_scale", 1.0),
@@ -3424,7 +3452,7 @@ class Plugin:
 
             if self._custom_monitor is None:
                 self._custom_monitor = CustomBindingMonitor(self._merged_controller_buttons)
-                self._custom_monitor.set_descriptor(self._custom_binding)
+                self._custom_monitor.set_bindings(self._build_custom_bindings())
             if not self._custom_monitor.running:
                 self._custom_monitor.start()
 
@@ -3527,6 +3555,16 @@ class Plugin:
         except Exception as e:
             logger.error(f"Error getting hidraw status: {e}")
             return {"success": False, "error": str(e)}
+
+    def _build_custom_bindings(self):
+        bindings = {}
+        if isinstance(self._custom_binding, dict):
+            bindings["CUSTOM_SHORTCUT"] = self._custom_binding
+        if isinstance(self._pause_custom_binding, dict):
+            bindings["CUSTOM_PAUSE"] = self._pause_custom_binding
+        if isinstance(self._toggle_custom_binding, dict):
+            bindings["CUSTOM_TOGGLE"] = self._toggle_custom_binding
+        return bindings
 
     def _merged_controller_buttons(self):
         buttons = set()
@@ -3795,6 +3833,8 @@ class Plugin:
                 load_setting("translation_cache_enabled", self._translation_cache_enabled)
             )
             self._custom_binding = self._settings.get_setting("custom_binding", None)
+            self._pause_custom_binding = self._settings.get_setting("pause_custom_binding", None)
+            self._toggle_custom_binding = self._settings.get_setting("toggle_custom_binding", None)
 
             os.makedirs(self._screenshotPath, exist_ok=True)
 
@@ -3964,7 +4004,7 @@ class Plugin:
                 logger.info("Triton hidraw monitor not started")
 
             self._custom_monitor = CustomBindingMonitor(self._merged_controller_buttons)
-            self._custom_monitor.set_descriptor(self._custom_binding)
+            self._custom_monitor.set_bindings(self._build_custom_bindings())
             self._custom_monitor.start()
             logger.info("Custom binding monitor started")
 

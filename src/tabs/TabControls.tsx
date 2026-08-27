@@ -16,9 +16,9 @@ import {
 
 import { VFC, useState, useEffect, useRef } from "react";
 import { FaPlus, FaCheck } from "react-icons/fa";
-import { call } from "@decky/api";
+import { call, toaster } from "@decky/api";
 import { useSettings } from "../SettingsContext";
-import { InputMode } from "../Input";
+import { InputMode, CustomBinding } from "../Input";
 import { useFontOptions, isRemoteFont, loadRemoteFont } from "../fonts";
 
 // Input mode options for dropdown
@@ -35,6 +35,20 @@ const inputModeOptions = [
     { label: "Both Touchpads Touch", data: InputMode.TOUCHPAD_COMBO }
 ];
 
+// Buttons and pads offered for the separately-bound pause / hide-labels actions.
+const secondaryButtonOptions = [
+    { label: "None", data: "none" },
+    { label: "L4", data: "L4" },
+    { label: "R4", data: "R4" },
+    { label: "L5", data: "L5" },
+    { label: "R5", data: "R5" },
+    { label: "L3 (Left Stick Click)", data: "L3" },
+    { label: "R3 (Right Stick Click)", data: "R3" },
+    { label: "Left Touchpad Touch", data: "LEFT_PAD_TOUCH" },
+    { label: "Right Touchpad Touch", data: "RIGHT_PAD_TOUCH" },
+    { label: "Both Touchpads Touch", data: "BOTH_PADS" },
+];
+
 const translatedTextAlignmentOptions = [
     { label: "Left", data: 'left' },
     { label: "Right", data: 'right' },
@@ -47,6 +61,46 @@ const fontStyleLabels: Record<string, string> = {
     bold: 'Bold',
     italic: 'Italic',
     bolditalic: 'Bold Italic'
+};
+
+// Buttons an input mode occupies; names must match the pause/hide-labels picker tokens so conflicts intersect.
+const inputModeButtons = (mode: InputMode): string[] => {
+    switch (mode) {
+        case InputMode.L4_BUTTON: return ['L4'];
+        case InputMode.R4_BUTTON: return ['R4'];
+        case InputMode.L5_BUTTON: return ['L5'];
+        case InputMode.R5_BUTTON: return ['R5'];
+        case InputMode.L3_BUTTON: return ['L3'];
+        case InputMode.R3_BUTTON: return ['R3'];
+        case InputMode.L4_R4_COMBO: return ['L4', 'R4'];
+        case InputMode.L5_R5_COMBO: return ['L5', 'R5'];
+        case InputMode.L3_R3_COMBO: return ['L3', 'R3'];
+        case InputMode.TOUCHPAD_COMBO: return ['LEFT_PAD_TOUCH', 'RIGHT_PAD_TOUCH'];
+        default: return []; // CUSTOM: resolved separately from its binding
+    }
+};
+
+// Physical tokens a secondary picker value occupies (BOTH_PADS spans both pads; custom pulls from its binding).
+const secondaryTokens = (value: string, custom: CustomBinding | null): string[] => {
+    if (value === 'none') return [];
+    if (value === 'CUSTOM_PAUSE' || value === 'CUSTOM_TOGGLE') return bindingTokens(custom);
+    if (value === 'BOTH_PADS') return ['LEFT_PAD_TOUCH', 'RIGHT_PAD_TOUCH'];
+    return [value];
+};
+
+// Tokens a custom binding occupies: controller names as-is, keyboard codes namespaced so they never collide with buttons.
+const bindingTokens = (b: CustomBinding | null): string[] => {
+    if (!b) return [];
+    if (b.kind === 'tokens') return b.names ?? [];
+    if (b.kind === 'evdev') return (b.codes ?? []).map(c => `kbd:${c}`);
+    return [];
+};
+
+const resultTokens = (matchedMode: number | null, descriptor: any): string[] => {
+    if (matchedMode !== null && matchedMode !== undefined) return inputModeButtons(matchedMode);
+    if (descriptor?.kind === 'tokens') return descriptor.names ?? [];
+    if (descriptor?.kind === 'evdev') return (descriptor.codes ?? []).map((c: number) => `kbd:${c}`);
+    return [];
 };
 
 // Helper to get button labels for current input mode
@@ -70,7 +124,8 @@ const getInputModeButtons = (mode: string): string => {
 const AddCustomButtonModal: VFC<{
     closeModal?: () => void;
     onResult: (matchedMode: number | null, descriptor: any) => void;
-}> = ({ closeModal, onResult }) => {
+    purpose?: string;
+}> = ({ closeModal, onResult, purpose = 'quick translation' }) => {
     const [phase, setPhase] = useState<string>('WAITING');
     const [pressed, setPressed] = useState<string>('');
     const [progress, setProgress] = useState<number>(0);
@@ -154,7 +209,7 @@ const AddCustomButtonModal: VFC<{
             <div style={{ padding: '20px', minWidth: '420px' }}>
                 <h2 style={{ marginTop: 0, marginBottom: '12px' }}>Add Custom Button</h2>
                 <p style={{ marginBottom: '16px', color: '#aaa', fontSize: '13px' }}>
-                    Hold the button (or a keyboard key/combo) you want to trigger quick translation
+                    Hold the button or keyboard key you want to use for {purpose}
                 </p>
                 {phaseText() && <div style={{ marginBottom: '12px', fontSize: '15px' }}>{phaseText()}</div>}
                 <div style={{ marginBottom: '12px', padding: '10px 12px', minHeight: '40px', textAlign: 'center' }}>
@@ -203,7 +258,24 @@ export const TabControls: VFC<TabControlsProps> = ({ inputDiagnostics }) => {
     );
     const [fontDropdownKey, setFontDropdownKey] = useState(0);
 
+    // Every slot's occupied tokens (controller names or kbd:codes), so each picker can hide what the other two use.
+    const mainTokens = settings.inputMode === InputMode.CUSTOM
+        ? bindingTokens(settings.customBinding)
+        : inputModeButtons(settings.inputMode);
+    const pauseTokens = secondaryTokens(settings.pauseButton, settings.pauseCustomBinding);
+    const toggleTokens = secondaryTokens(settings.toggleLabelsButton, settings.toggleCustomBinding);
+
+    // Clash only on an exact-same binding; a single button that's just part of another slot's combo is a deliberate chord.
+    const sameBinding = (a: string[], b: string[]) =>
+        a.length > 0 && a.length === b.length && a.every(t => b.includes(t));
+
     const handleAddCustomButton = async (matchedMode: number | null, descriptor: any) => {
+        // The dropdown hides conflicts, but calibration bypasses it -- reject a detected button/key already bound elsewhere.
+        const rt = resultTokens(matchedMode, descriptor);
+        if (sameBinding(rt, pauseTokens) || sameBinding(rt, toggleTokens)) {
+            toaster.toast({ title: 'Button already in use', body: 'That button or key is assigned to Pause or Hide / Show Labels. Clear it there first.', duration: 3000 });
+            return;
+        }
         if (matchedMode !== null && matchedMode !== undefined) {
             await updateSetting('customBinding', null, 'Custom binding');
             await updateSetting('inputMode', matchedMode, 'Input method');
@@ -213,22 +285,90 @@ export const TabControls: VFC<TabControlsProps> = ({ inputDiagnostics }) => {
         }
     };
 
-    const openAddCustomButton = () => {
-        showModal(<AddCustomButtonModal onResult={handleAddCustomButton} />, window);
+    // Secondary actions take a single controller button (stored by name) or a keyboard key (stored as a custom binding).
+    const handleAddCustomSecondary = async (slot: 'pause' | 'toggle', matchedMode: number | null, descriptor: any) => {
+        const buttonKey = slot === 'pause' ? 'pauseButton' : 'toggleLabelsButton';
+        const customKey = slot === 'pause' ? 'pauseCustomBinding' : 'toggleCustomBinding';
+        const token = slot === 'pause' ? 'CUSTOM_PAUSE' : 'CUSTOM_TOGGLE';
+        const label = slot === 'pause' ? 'Pause button' : 'Hide/show labels button';
+
+        let button: string | null = null;
+        let custom: any = null;
+        if (matchedMode !== null && matchedMode !== undefined) {
+            const b = inputModeButtons(matchedMode);
+            if (b.length === 1) button = b[0];
+        } else if (descriptor?.kind === 'tokens') {
+            if ((descriptor.names ?? []).length === 1) button = descriptor.names[0];
+        } else if (descriptor?.kind === 'evdev') {
+            custom = descriptor;
+        }
+        if (!button && !custom) {
+            toaster.toast({ title: 'Use a single button or key', body: 'Bind one controller button or a keyboard key here. Button combos are for the main shortcut.', duration: 3500 });
+            return;
+        }
+
+        const mine = button ? [button] : bindingTokens(custom);
+        const otherSlot = slot === 'pause' ? toggleTokens : pauseTokens;
+        if (sameBinding(mine, mainTokens) || sameBinding(mine, otherSlot)) {
+            toaster.toast({ title: 'Button already in use', body: 'That button or key is assigned to another action. Clear it there first.', duration: 3000 });
+            return;
+        }
+
+        if (button) {
+            await updateSetting(customKey, null, 'Custom binding');
+            await updateSetting(buttonKey, button, label);
+        } else {
+            // Set the button token only if the binding saved, so a failed write can't leave a dead CUSTOM_* with no descriptor.
+            const saved = await updateSetting(customKey, custom, 'Custom binding');
+            if (saved) await updateSetting(buttonKey, token, label);
+        }
     };
+
+    const openAddCustomButton = () => showModal(<AddCustomButtonModal purpose="quick translation" onResult={handleAddCustomButton} />, window);
+    const openAddPauseButton = () => showModal(<AddCustomButtonModal purpose="pause live translation" onResult={(m, d) => handleAddCustomSecondary('pause', m, d)} />, window);
+    const openAddToggleButton = () => showModal(<AddCustomButtonModal purpose="hide / show labels" onResult={(m, d) => handleAddCustomSecondary('toggle', m, d)} />, window);
 
     // The custom binding appears as the first option only while it's the active one
     const shortcutOptions = settings.inputMode === InputMode.CUSTOM
         ? [{ label: settings.customBinding?.label ?? 'Custom', data: InputMode.CUSTOM }, ...inputModeOptions]
         : inputModeOptions;
 
+    const shortcutOptionsFiltered = shortcutOptions.filter(o =>
+        o.data === settings.inputMode ||
+        !(sameBinding(inputModeButtons(o.data), pauseTokens) || sameBinding(inputModeButtons(o.data), toggleTokens))
+    );
+
+    // Secondary options: base six + the current value if it's custom or a non-standard button, minus what the other two slots bind exactly.
+    const buildSecondaryOptions = (value: string, custom: CustomBinding | null, otherA: string[], otherB: string[]) => {
+        let opts: Array<{ label: any; data: string }> = [...secondaryButtonOptions];
+        if (value !== 'none' && !secondaryButtonOptions.some(o => o.data === value)) {
+            const lbl = (value === 'CUSTOM_PAUSE' || value === 'CUSTOM_TOGGLE') ? (custom?.label ?? 'Custom') : value;
+            opts = [{ label: lbl, data: value }, ...opts];
+        }
+        return opts.filter(o => {
+            if (o.data === 'none' || o.data === value) return true;
+            const t = secondaryTokens(o.data, null);
+            return !(sameBinding(t, otherA) || sameBinding(t, otherB));
+        });
+    };
+    const pauseOptions = buildSecondaryOptions(settings.pauseButton, settings.pauseCustomBinding, mainTokens, toggleTokens);
+    const toggleOptions = buildSecondaryOptions(settings.toggleLabelsButton, settings.toggleCustomBinding, mainTokens, pauseTokens);
+
+    const renderPickerValue = (label: string) => (
+        <span style={{ display: 'block', maxWidth: '160px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {label}
+        </span>
+    );
     const renderShortcutValue = () => {
         const opt = shortcutOptions.find(o => o.data === settings.inputMode);
-        return (
-            <span style={{ display: 'block', maxWidth: '160px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {opt ? opt.label : ''}
-            </span>
-        );
+        return renderPickerValue(opt ? String(opt.label) : '');
+    };
+    const renderSecondaryValue = (value: string, custom: CustomBinding | null) => {
+        let label = value;
+        if (value === 'none') label = 'None';
+        else if (value === 'CUSTOM_PAUSE' || value === 'CUSTOM_TOGGLE') label = custom?.label ?? 'Custom';
+        else label = String(secondaryButtonOptions.find(o => o.data === value)?.label ?? value);
+        return renderPickerValue(label);
     };
 
     return (
@@ -244,16 +384,73 @@ export const TabControls: VFC<TabControlsProps> = ({ inputDiagnostics }) => {
                         <Focusable style={{ display: "flex", gap: "8px", alignItems: "center" }}>
                             <div style={{ flex: 1, minWidth: 0 }}>
                                 <Dropdown
-                                    rgOptions={shortcutOptions}
+                                    rgOptions={shortcutOptionsFiltered}
                                     selectedOption={settings.inputMode}
                                     renderButtonValue={renderShortcutValue}
-                                    onChange={(option) => updateSetting('inputMode', option.data, 'Input method')}
+                                    onChange={(option) => {
+                                        updateSetting('inputMode', option.data, 'Input method');
+                                        if (option.data !== InputMode.CUSTOM && settings.customBinding) updateSetting('customBinding', null, 'Custom binding');
+                                    }}
                                 />
                             </div>
                             <DialogButton
                                 onClick={openAddCustomButton}
                                 style={{ minWidth: "40px", width: "40px", padding: "10px 0" }}
                             >
+                                <FaPlus />
+                            </DialogButton>
+                        </Focusable>
+                    </Field>
+                </PanelSectionRow>
+
+                {settings.translationMode === 'live' && (
+                <PanelSectionRow>
+                    <Field
+                        label="Pause Live Translation"
+                        description="Freezes the game so you can move a highlight with the d-pad and add words. Use a back paddle, or press + to bind any button or keyboard key. Touchpad touches can misfire if you touch the pads in-game. Buttons used by another action are hidden."
+                        childrenLayout="below"
+                        focusable={false}
+                    >
+                        <Focusable style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+                            <div style={{ flex: 1, minWidth: 0 }}>
+                                <Dropdown
+                                    rgOptions={pauseOptions}
+                                    selectedOption={settings.pauseButton}
+                                    renderButtonValue={() => renderSecondaryValue(settings.pauseButton, settings.pauseCustomBinding)}
+                                    onChange={(option) => {
+                                        updateSetting('pauseButton', option.data, 'Pause button');
+                                        if (option.data !== 'CUSTOM_PAUSE' && settings.pauseCustomBinding) updateSetting('pauseCustomBinding', null, 'Custom binding');
+                                    }}
+                                />
+                            </div>
+                            <DialogButton onClick={openAddPauseButton} style={{ minWidth: "40px", width: "40px", padding: "10px 0" }}>
+                                <FaPlus />
+                            </DialogButton>
+                        </Focusable>
+                    </Field>
+                </PanelSectionRow>
+                )}
+
+                <PanelSectionRow>
+                    <Field
+                        label="Hide / Show Labels"
+                        description="Toggles the translation labels on or off while the overlay is up. Press + to bind any button or keyboard key. Touchpad touches can misfire if you touch the pads in-game. Buttons used by another action are hidden."
+                        childrenLayout="below"
+                        focusable={false}
+                    >
+                        <Focusable style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+                            <div style={{ flex: 1, minWidth: 0 }}>
+                                <Dropdown
+                                    rgOptions={toggleOptions}
+                                    selectedOption={settings.toggleLabelsButton}
+                                    renderButtonValue={() => renderSecondaryValue(settings.toggleLabelsButton, settings.toggleCustomBinding)}
+                                    onChange={(option) => {
+                                        updateSetting('toggleLabelsButton', option.data, 'Hide/show labels button');
+                                        if (option.data !== 'CUSTOM_TOGGLE' && settings.toggleCustomBinding) updateSetting('toggleCustomBinding', null, 'Custom binding');
+                                    }}
+                                />
+                            </div>
+                            <DialogButton onClick={openAddToggleButton} style={{ minWidth: "40px", width: "40px", padding: "10px 0" }}>
                                 <FaPlus />
                             </DialogButton>
                         </Focusable>
@@ -293,6 +490,7 @@ export const TabControls: VFC<TabControlsProps> = ({ inputDiagnostics }) => {
                         }}
                     />
                 </PanelSectionRow>
+
 
                 {/* Quick toggle option - only show for combo modes */}
                 {(settings.inputMode === InputMode.L4_R4_COMBO ||

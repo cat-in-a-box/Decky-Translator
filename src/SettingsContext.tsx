@@ -24,6 +24,10 @@ export interface Settings {
     ct2Model: 'nllb' | 'sugoi';
     pauseGameOnOverlay: boolean; // Setting to control pausing game when overlay is shown
     quickToggleEnabled: boolean; // Quick toggle overlay with right button in combo modes
+    pauseButton: string; // Button to pause live translation for word selection ("none", a hidraw name, or "CUSTOM_PAUSE")
+    toggleLabelsButton: string; // Button to hide/show translation labels ("none", a hidraw name, or "CUSTOM_TOGGLE")
+    pauseCustomBinding: CustomBinding | null; // Custom keyboard/controller binding for the pause action
+    toggleCustomBinding: CustomBinding | null; // Custom keyboard/controller binding for the hide-labels action
     useFreeProviders: boolean; // Use free providers (OCR.space + free Google Translate) - deprecated, use ocrProvider
     ocrProvider: 'rapidocr' | 'ocrspace' | 'googlecloud' | 'gemini_vision' | 'chromescreenai'; // OCR provider
     translationProvider: 'freegoogle' | 'googlecloud' | 'ct2'; // Translation provider
@@ -69,6 +73,10 @@ const initialSettings: Settings = {
     ct2Model: "nllb",
     pauseGameOnOverlay: false, // Default to not pausing game
     quickToggleEnabled: false, // Default to disabled
+    pauseButton: 'none',
+    toggleLabelsButton: 'none',
+    pauseCustomBinding: null,
+    toggleCustomBinding: null,
     useFreeProviders: true, // Default to free providers (no API key needed) - deprecated
     ocrProvider: "chromescreenai", // Default to chromescreenai (Chrome Screen AI) provider
     translationProvider: "freegoogle", // Default to free Google Translate
@@ -149,6 +157,10 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                     ct2Model: serverSettings.ct2_model ?? "nllb",
                     pauseGameOnOverlay: serverSettings.pause_game_on_overlay || false, // Add default if not present
                     quickToggleEnabled: serverSettings.quick_toggle_enabled || false, // Add default if not present
+                    pauseButton: serverSettings.pause_button ?? 'none',
+                    toggleLabelsButton: serverSettings.toggle_labels_button ?? 'none',
+                    pauseCustomBinding: serverSettings.pause_custom_binding ?? null,
+                    toggleCustomBinding: serverSettings.toggle_custom_binding ?? null,
                     useFreeProviders: serverSettings.use_free_providers !== false, // Default to true (deprecated)
                     ocrProvider: serverSettings.ocr_provider || "chromescreenai", // OCR provider setting
                     translationProvider: serverSettings.translation_provider || "freegoogle", // Translation provider setting
@@ -183,6 +195,8 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                 logic.setConfidenceThreshold(serverSettings.confidence_threshold || 0.6); // Set in logic
                 logic.setPauseGameOnOverlay(serverSettings.pause_game_on_overlay || false); // Set pause on overlay setting
                 logic.setQuickToggleEnabled(serverSettings.quick_toggle_enabled || false); // Set quick toggle setting
+                logic.setPauseButton(serverSettings.pause_button ?? 'none');
+                logic.setToggleLabelsButton(serverSettings.toggle_labels_button ?? 'none');
                 logger.setEnabled(serverSettings.debug_mode || false); // Set debug mode for logger
 
                 // Set provider settings for upfront API key validation
@@ -237,6 +251,10 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                 ct2Model: 'ct2_model',
                 pauseGameOnOverlay: 'pause_game_on_overlay',
                 quickToggleEnabled: 'quick_toggle_enabled',
+                pauseButton: 'pause_button',
+                toggleLabelsButton: 'toggle_labels_button',
+                pauseCustomBinding: 'pause_custom_binding',
+                toggleCustomBinding: 'toggle_custom_binding',
                 useFreeProviders: 'use_free_providers',
                 ocrProvider: 'ocr_provider',
                 translationProvider: 'translation_provider',
@@ -293,6 +311,12 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                     break;
                 case 'quickToggleEnabled':
                     logic.setQuickToggleEnabled(value);
+                    break;
+                case 'pauseButton':
+                    logic.setPauseButton(value);
+                    break;
+                case 'toggleLabelsButton':
+                    logic.setToggleLabelsButton(value);
                     break;
                 case 'debugMode':
                     logger.setEnabled(value);
