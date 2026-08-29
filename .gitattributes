@@ -1,0 +1,2 @@
+# never eol-convert the capture helper; autocrlf is on in this repo
+bin/dt-pw-capture binary

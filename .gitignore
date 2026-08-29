@@ -40,7 +40,8 @@ yalc.lock
 
 # Ignore output folder
 backend/out
-bin
+/bin/*
+!/bin/dt-pw-capture
 /.pnpm-store
 
 # Deploy Folder
