@@ -58,7 +58,18 @@ export class TextTranslator {
         }
     }
 
-    async translateText(textRegions: TextRegion[]): Promise<TranslatedRegion[]> {
+    // Drops cached translations the user rejected with a retry, so they can't come back later either.
+    async evictCached(texts: string[]): Promise<void> {
+        if (!texts.length) return;
+        try {
+            await call<[string[], string, string], any>('evict_translation_cache', texts, this.targetLanguage, this.inputLanguage);
+        } catch (error) {
+            logger.warn('TextTranslator', 'Cache eviction failed', error);
+        }
+    }
+
+    // fresh: retry pass that skips the cache and replaces its entries with the new result
+    async translateText(textRegions: TextRegion[], fresh: boolean = false): Promise<TranslatedRegion[]> {
         try {
             // Skip translation if there's nothing to translate
             if (!textRegions.length) {
@@ -66,11 +77,12 @@ export class TextTranslator {
             }
 
             // Call the Python backend method for translation, now including input language
-            const response = await call<[TextRegion[], string, string], TranslatedRegion[] | ErrorResponse>(
+            const response = await call<[TextRegion[], string, string, boolean], TranslatedRegion[] | ErrorResponse>(
                 'translate_text',
                 textRegions,
                 this.targetLanguage,
-                this.inputLanguage
+                this.inputLanguage,
+                fresh
             );
 
             if (response) {

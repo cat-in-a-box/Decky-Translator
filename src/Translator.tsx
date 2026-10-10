@@ -2,10 +2,10 @@
 
 import { call, toaster } from "@decky/api";
 import { Router } from "@decky/ui";
-import { TextRecognizer, NetworkError, ApiKeyError, RateLimitError, ModelNotAvailableError } from "./TextRecognizer";
+import { TextRecognizer, TextRegion, NetworkError, ApiKeyError, RateLimitError, ModelNotAvailableError } from "./TextRecognizer";
 import { TextTranslator } from "./TextTranslator";
 import { Input, InputMode, ActionType, ProgressInfo } from "./Input";
-import { ImageState, rectTouchesBlocks } from "./Overlay";
+import { ImageState, ControlHint, rectTouchesBlocks } from "./Overlay";
 import { logger } from "./Logger";
 
 // Screenshot response interface
@@ -58,6 +58,8 @@ function textSimilarity(a: string, b: string): number {
     return 1 - prev[lb] / Math.max(la, lb);
 }
 
+const RETRY_NOTICE_MS = 1000;
+
 // Main app logic
 export class GameTranslatorLogic {
     private isProcessing = false;
@@ -71,6 +73,8 @@ export class GameTranslatorLogic {
     private pauseGameOnOverlay: boolean = false;
     private hideIdenticalTranslations: boolean = false;
     private currentRunId: number = 0;
+    // Last screenshot-mode result, so a retry can redo it on the same frame without a new capture.
+    private lastShot: { image: string; regions: TextRegion[] } | null = null;
 
     private liveLoopActive: boolean = false;
     private liveLoopRunId: number = 0;
@@ -104,6 +108,7 @@ export class GameTranslatorLogic {
     // Separately-bound single buttons (hidraw names like "L4"/"R5", or "none")
     private pauseButton: string = 'none';
     private toggleLabelsButton: string = 'none';
+    private retryButton: string = 'none';
 
     // Provider settings for upfront validation
     private ocrProvider: string = "rapidocr";
@@ -445,6 +450,7 @@ export class GameTranslatorLogic {
         }
         this.currentRunId++;
         this.isProcessing = false;
+        this.lastShot = null;
         if (this.imageState.isVisible()) {
             this.imageState.hideImage();
             this.shortcutInput.setOverlayVisible(false);
@@ -552,12 +558,20 @@ export class GameTranslatorLogic {
         this.toggleLabelsButton = name || 'none';
     }
 
+    setRetryButton = (name: string): void => {
+        this.retryButton = name || 'none';
+    }
+
     // Fires on a single press of either separately-bound button.
     private handleAssignedButton = (name: string): void => {
         if (!this.enabled) return;
         // While the dictionary is hidden a leftover Pick Words binding must fall through to Hide / Show Labels.
         if (this.pauseButton !== 'none' && name === this.pauseButton && this.imageState.isDictionaryEnabled()) {
             this.toggleSelectionMode();
+            return;
+        }
+        if (this.retryButton !== 'none' && name === this.retryButton) {
+            this.retryTranslation().catch(err => logger.error('Translator', 'Retry failed', err));
             return;
         }
         if (this.toggleLabelsButton !== 'none' && name === this.toggleLabelsButton) {
@@ -1046,6 +1060,7 @@ export class GameTranslatorLogic {
 
         const runId = ++this.currentRunId;
         const isCancelled = (): boolean => runId !== this.currentRunId;
+        this.lastShot = null;
 
         try {
             this.isProcessing = true;
@@ -1107,6 +1122,7 @@ export class GameTranslatorLogic {
                 }
 
                 this.imageState.showTranslatedImage(result.base64, translatedRegions);
+                this.lastShot = { image: result.base64, regions: textRegions };
             } else {
                 // No text found, show message
                 this.imageState.updateProcessingStep("No text found");
@@ -1154,6 +1170,67 @@ export class GameTranslatorLogic {
             }
         }
         finally {
+            if (!isCancelled()) {
+                this.isProcessing = false;
+            }
+        }
+    }
+
+    // Redoes the shown translation on the same frame; the overlay stays up, so a paused game stays paused.
+    retryTranslation = async (): Promise<void> => {
+        if (!this.enabled) return;
+        if (this.translationMode === 'live' || this.liveLoopActive) {
+            this.notify('Retry works in screenshot mode', 2000);
+            return;
+        }
+        const shot = this.lastShot;
+        if (!shot || this.isProcessing || this.selectionModeActive) return;
+        if (!this.imageState.isVisible() || this.imageState.isLoading()) return;
+
+        const runId = ++this.currentRunId;
+        const isCancelled = (): boolean => runId !== this.currentRunId;
+        const previous = this.imageState.getRegions();
+
+        try {
+            this.isProcessing = true;
+            // Gemini reads and translates in one call, so only a new call can change its answer.
+            const viaOcr = this.ocrProvider === 'gemini_vision';
+            this.imageState.updateProcessingStep(
+                "Translating again without cache",
+                false,
+                viaOcr ? this.ocrMethodHint() : this.translationMethodHint(),
+                RETRY_NOTICE_MS
+            );
+            // Old labels would read as the result, so the screenshot stays bare until the new ones are ready.
+            this.imageState.showImage(shot.image);
+            // A retry often finishes in a fraction of a second; start only once the bar (which begins a frame late) is full.
+            await new Promise(resolve => setTimeout(resolve, RETRY_NOTICE_MS + 100));
+            if (isCancelled()) return;
+
+            await this.textTranslator.evictCached(shot.regions.map(r => r.text));
+            const regions = viaOcr ? await this.textRecognizer.recognizeText(shot.image) : shot.regions;
+            if (isCancelled()) return;
+            if (!regions.length) {
+                this.notify('Retry found no text', 2000);
+                this.imageState.showTranslatedImage(shot.image, previous);
+                return;
+            }
+
+            let translated = await this.textTranslator.translateText(regions, true);
+            if (isCancelled()) return;
+            if (this.hideIdenticalTranslations) {
+                translated = translated.filter(r =>
+                    r.translatedText.trim().toLowerCase() !== r.text.trim().toLowerCase()
+                );
+            }
+            this.lastShot = { image: shot.image, regions };
+            this.imageState.showTranslatedImage(shot.image, translated);
+        } catch (error) {
+            if (isCancelled()) return;
+            logger.error('Translator', 'Retry failed', error);
+            this.notify('Retry failed', 2500, error instanceof Error ? error.message : undefined);
+            this.imageState.showTranslatedImage(shot.image, previous);
+        } finally {
             if (!isCancelled()) {
                 this.isProcessing = false;
             }
@@ -1241,6 +1318,10 @@ export class GameTranslatorLogic {
 
     setDictionaryEnabled = (enabled: boolean): void => {
         this.imageState.setDictionaryEnabled(enabled);
+    }
+
+    setControlHints = (hints: ControlHint[]): void => {
+        this.imageState.setControlHints(hints);
     }
 
     setTranslatedTextAlignment = (alignment: 'left' | 'right' | 'center' | 'justify'): void => {

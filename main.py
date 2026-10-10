@@ -1093,7 +1093,7 @@ class EvdevGamepadMonitor:
 
 
 class CustomBindingMonitor:
-    # One monitor for all custom bindings; each reports its own token (CUSTOM_SHORTCUT / CUSTOM_PAUSE / CUSTOM_TOGGLE).
+    # One monitor for all custom bindings; each reports its own token (CUSTOM_SHORTCUT / CUSTOM_PAUSE / CUSTOM_TOGGLE / CUSTOM_RETRY).
     SCAN_INTERVAL = 5.0
 
     def __init__(self, controller_state_fn=None):
@@ -1782,6 +1782,7 @@ class Plugin:
     _custom_binding = None
     _pause_custom_binding = None
     _toggle_custom_binding = None
+    _retry_custom_binding = None
     _calibrator = None
 
     # Provider system
@@ -2115,7 +2116,11 @@ class Plugin:
                 self._toggle_custom_binding = value
                 if self._custom_monitor:
                     self._custom_monitor.set_bindings(self._build_custom_bindings())
-            elif key in ("pause_button", "toggle_labels_button"):
+            elif key == "retry_custom_binding":
+                self._retry_custom_binding = value
+                if self._custom_monitor:
+                    self._custom_monitor.set_bindings(self._build_custom_bindings())
+            elif key in ("pause_button", "toggle_labels_button", "retry_button"):
                 pass  # matched on the frontend; just needs to persist
             elif key == "translation_mode":
                 self._translation_mode = value
@@ -2159,6 +2164,8 @@ class Plugin:
                 "toggle_labels_button": self._settings.get_setting("toggle_labels_button", "none"),
                 "pause_custom_binding": self._settings.get_setting("pause_custom_binding", None),
                 "toggle_custom_binding": self._settings.get_setting("toggle_custom_binding", None),
+                "retry_button": self._settings.get_setting("retry_button", "none"),
+                "retry_custom_binding": self._settings.get_setting("retry_custom_binding", None),
                 "translation_mode": self._settings.get_setting("translation_mode", "screenshot"),
                 "debug_mode": self._settings.get_setting("debug_mode", False),
                 "font_scale": self._settings.get_setting("font_scale", 1.0),
@@ -3194,7 +3201,8 @@ class Plugin:
             logger.error(f"translate_cached_only error: {e}")
             return None
 
-    async def translate_text(self, text_regions, target_language=None, input_language=None):
+    # fresh: a user retry, which skips cached answers and replaces them with the new result
+    async def translate_text(self, text_regions, target_language=None, input_language=None, fresh=False):
         try:
             if not text_regions:
                 return []
@@ -3218,6 +3226,7 @@ class Plugin:
                             self._translation_cache.put_many,
                             pairs, input_lang, target_lang,
                             PROVIDER_TIERS.get("gemini_vision", 0), "gemini_vision",
+                            replace=fresh,
                         )
                 return text_regions
 
@@ -3242,7 +3251,7 @@ class Plugin:
             cache_provider, provider_tier = self._cache_provider_tier()
 
             cached = {}
-            if cache_on and texts_to_translate:
+            if cache_on and texts_to_translate and not fresh:
                 cached = await asyncio.to_thread(
                     self._translation_cache.get_many,
                     texts_to_translate, input_lang, target_lang, provider_tier,
@@ -3272,6 +3281,7 @@ class Plugin:
                 await asyncio.to_thread(
                     self._translation_cache.put_many,
                     translated, input_lang, target_lang, provider_tier, cache_provider,
+                    replace=fresh,
                 )
 
             # A failed item shows its original text.
@@ -3378,6 +3388,20 @@ class Plugin:
             return {"success": True, "removed": removed}
         except Exception as e:
             logger.error(f"Error deleting translation cache entry: {e}")
+            return {"success": False, "error": str(e)}
+
+    async def evict_translation_cache(self, source_texts, target_language=None, input_language=None):
+        try:
+            if not self._translation_cache or not source_texts:
+                return {"success": True, "removed": 0}
+            removed = await asyncio.to_thread(
+                self._translation_cache.delete_many,
+                input_language or self._input_language, target_language or self._target_language, source_texts,
+            )
+            logger.info(f"Retry evicted {removed} cached translation(s)")
+            return {"success": True, "removed": removed}
+        except Exception as e:
+            logger.error(f"Error evicting translation cache entries: {e}")
             return {"success": False, "error": str(e)}
 
     async def add_dictionary_entry(self, source_lang, target_lang, source_text, translation, provider="", note="",
@@ -3656,6 +3680,8 @@ class Plugin:
             bindings["CUSTOM_PAUSE"] = self._pause_custom_binding
         if isinstance(self._toggle_custom_binding, dict):
             bindings["CUSTOM_TOGGLE"] = self._toggle_custom_binding
+        if isinstance(self._retry_custom_binding, dict):
+            bindings["CUSTOM_RETRY"] = self._retry_custom_binding
         return bindings
 
     def _merged_controller_buttons(self):
@@ -3927,6 +3953,7 @@ class Plugin:
             self._custom_binding = self._settings.get_setting("custom_binding", None)
             self._pause_custom_binding = self._settings.get_setting("pause_custom_binding", None)
             self._toggle_custom_binding = self._settings.get_setting("toggle_custom_binding", None)
+            self._retry_custom_binding = self._settings.get_setting("retry_custom_binding", None)
 
             os.makedirs(self._screenshotPath, exist_ok=True)
 

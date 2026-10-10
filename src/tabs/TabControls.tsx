@@ -35,7 +35,7 @@ const inputModeOptions = [
     { label: "Both Touchpads Touch", data: InputMode.TOUCHPAD_COMBO }
 ];
 
-// Buttons and pads offered for the separately-bound pause / hide-labels actions.
+// Buttons and pads offered for the separately-bound pick-words / hide-labels / retry actions.
 const secondaryButtonOptions = [
     { label: "None", data: "none" },
     { label: "L4", data: "L4" },
@@ -80,10 +80,20 @@ const inputModeButtons = (mode: InputMode): string[] => {
     }
 };
 
+// Picker values that point at the slot's stored custom binding rather than a controller button.
+const customSecondaryValues = ['CUSTOM_PAUSE', 'CUSTOM_TOGGLE', 'CUSTOM_RETRY'];
+
+// Settings each separately-bound action writes to.
+const secondarySlotKeys = {
+    pause: { buttonKey: 'pauseButton', customKey: 'pauseCustomBinding', token: 'CUSTOM_PAUSE', label: 'Pick words button' },
+    toggle: { buttonKey: 'toggleLabelsButton', customKey: 'toggleCustomBinding', token: 'CUSTOM_TOGGLE', label: 'Hide/show labels button' },
+    retry: { buttonKey: 'retryButton', customKey: 'retryCustomBinding', token: 'CUSTOM_RETRY', label: 'Retry translation button' },
+} as const;
+
 // Physical tokens a secondary picker value occupies (BOTH_PADS spans both pads; custom pulls from its binding).
 const secondaryTokens = (value: string, custom: CustomBinding | null): string[] => {
     if (value === 'none') return [];
-    if (value === 'CUSTOM_PAUSE' || value === 'CUSTOM_TOGGLE') return bindingTokens(custom);
+    if (customSecondaryValues.includes(value)) return bindingTokens(custom);
     if (value === 'BOTH_PADS') return ['LEFT_PAD_TOUCH', 'RIGHT_PAD_TOUCH'];
     return [value];
 };
@@ -258,13 +268,19 @@ export const TabControls: VFC<TabControlsProps> = ({ inputDiagnostics }) => {
     );
     const [fontDropdownKey, setFontDropdownKey] = useState(0);
 
-    // Every slot's occupied tokens (controller names or kbd:codes), so each picker can hide what the other two use.
+    // Every slot's occupied tokens (controller names or kbd:codes), so each picker can hide what the others use.
     const mainTokens = settings.inputMode === InputMode.CUSTOM
         ? bindingTokens(settings.customBinding)
         : inputModeButtons(settings.inputMode);
     // A Pick Words binding left over while the dictionary is hidden must not block buttons the user can see.
     const pauseTokens = settings.dictionaryEnabled ? secondaryTokens(settings.pauseButton, settings.pauseCustomBinding) : [];
     const toggleTokens = secondaryTokens(settings.toggleLabelsButton, settings.toggleCustomBinding);
+    const retryTokens = secondaryTokens(settings.retryButton, settings.retryCustomBinding);
+    const secondarySlots = [
+        { name: 'Pick Words', tokens: pauseTokens },
+        { name: 'Hide / Show Labels', tokens: toggleTokens },
+        { name: 'Retry Translation', tokens: retryTokens },
+    ];
 
     // Clash only on an exact-same binding; a single button that's just part of another slot's combo is a deliberate chord.
     const sameBinding = (a: string[], b: string[]) =>
@@ -273,9 +289,9 @@ export const TabControls: VFC<TabControlsProps> = ({ inputDiagnostics }) => {
     const handleAddCustomButton = async (matchedMode: number | null, descriptor: any) => {
         // The dropdown hides conflicts, but calibration bypasses it -- reject a detected button/key already bound elsewhere.
         const rt = resultTokens(matchedMode, descriptor);
-        if (sameBinding(rt, pauseTokens) || sameBinding(rt, toggleTokens)) {
-            const usedBy = settings.dictionaryEnabled ? 'Pick Words or Hide / Show Labels' : 'Hide / Show Labels';
-            toaster.toast({ title: 'Button already in use', body: `That button or key is assigned to ${usedBy}. Clear it there first.`, duration: 3000 });
+        const clash = secondarySlots.find(s => sameBinding(rt, s.tokens));
+        if (clash) {
+            toaster.toast({ title: 'Button already in use', body: `That button or key is assigned to ${clash.name}. Clear it there first.`, duration: 3000 });
             return;
         }
         if (matchedMode !== null && matchedMode !== undefined) {
@@ -288,11 +304,8 @@ export const TabControls: VFC<TabControlsProps> = ({ inputDiagnostics }) => {
     };
 
     // Secondary actions take a single controller button (stored by name) or a keyboard key (stored as a custom binding).
-    const handleAddCustomSecondary = async (slot: 'pause' | 'toggle', matchedMode: number | null, descriptor: any) => {
-        const buttonKey = slot === 'pause' ? 'pauseButton' : 'toggleLabelsButton';
-        const customKey = slot === 'pause' ? 'pauseCustomBinding' : 'toggleCustomBinding';
-        const token = slot === 'pause' ? 'CUSTOM_PAUSE' : 'CUSTOM_TOGGLE';
-        const label = slot === 'pause' ? 'Pick words button' : 'Hide/show labels button';
+    const handleAddCustomSecondary = async (slot: keyof typeof secondarySlotKeys, matchedMode: number | null, descriptor: any) => {
+        const { buttonKey, customKey, token, label } = secondarySlotKeys[slot];
 
         let button: string | null = null;
         let custom: any = null;
@@ -315,8 +328,8 @@ export const TabControls: VFC<TabControlsProps> = ({ inputDiagnostics }) => {
         }
 
         const mine = button ? [button] : bindingTokens(custom);
-        const otherSlot = slot === 'pause' ? toggleTokens : pauseTokens;
-        if (sameBinding(mine, mainTokens) || sameBinding(mine, otherSlot)) {
+        const otherSlots = { pause: [toggleTokens, retryTokens], toggle: [pauseTokens, retryTokens], retry: [pauseTokens, toggleTokens] }[slot];
+        if (sameBinding(mine, mainTokens) || otherSlots.some(t => sameBinding(mine, t))) {
             toaster.toast({ title: 'Button already in use', body: 'That button or key is assigned to another action. Clear it there first.', duration: 3000 });
             return;
         }
@@ -334,6 +347,7 @@ export const TabControls: VFC<TabControlsProps> = ({ inputDiagnostics }) => {
     const openAddCustomButton = () => showModal(<AddCustomButtonModal purpose="quick translation" onResult={handleAddCustomButton} />, window);
     const openAddPauseButton = () => showModal(<AddCustomButtonModal purpose="pick words" onResult={(m, d) => handleAddCustomSecondary('pause', m, d)} />, window);
     const openAddToggleButton = () => showModal(<AddCustomButtonModal purpose="hide / show labels" onResult={(m, d) => handleAddCustomSecondary('toggle', m, d)} />, window);
+    const openAddRetryButton = () => showModal(<AddCustomButtonModal purpose="retry translation" onResult={(m, d) => handleAddCustomSecondary('retry', m, d)} />, window);
 
     // The custom binding appears as the first option only while it's the active one
     const shortcutOptions = settings.inputMode === InputMode.CUSTOM
@@ -342,24 +356,25 @@ export const TabControls: VFC<TabControlsProps> = ({ inputDiagnostics }) => {
 
     const shortcutOptionsFiltered = shortcutOptions.filter(o =>
         o.data === settings.inputMode ||
-        !(sameBinding(inputModeButtons(o.data), pauseTokens) || sameBinding(inputModeButtons(o.data), toggleTokens))
+        !secondarySlots.some(s => sameBinding(inputModeButtons(o.data), s.tokens))
     );
 
-    // Secondary options: base six + the current value if it's custom or a non-standard button, minus what the other two slots bind exactly.
-    const buildSecondaryOptions = (value: string, custom: CustomBinding | null, otherA: string[], otherB: string[]) => {
+    // Secondary options: base six + the current value if it's custom or a non-standard button, minus what the other slots bind exactly.
+    const buildSecondaryOptions = (value: string, custom: CustomBinding | null, others: string[][]) => {
         let opts: Array<{ label: any; data: string }> = [...secondaryButtonOptions];
         if (value !== 'none' && !secondaryButtonOptions.some(o => o.data === value)) {
-            const lbl = (value === 'CUSTOM_PAUSE' || value === 'CUSTOM_TOGGLE') ? (custom?.label ?? 'Custom') : value;
+            const lbl = customSecondaryValues.includes(value) ? (custom?.label ?? 'Custom') : value;
             opts = [{ label: lbl, data: value }, ...opts];
         }
         return opts.filter(o => {
             if (o.data === 'none' || o.data === value) return true;
             const t = secondaryTokens(o.data, null);
-            return !(sameBinding(t, otherA) || sameBinding(t, otherB));
+            return !others.some(other => sameBinding(t, other));
         });
     };
-    const pauseOptions = buildSecondaryOptions(settings.pauseButton, settings.pauseCustomBinding, mainTokens, toggleTokens);
-    const toggleOptions = buildSecondaryOptions(settings.toggleLabelsButton, settings.toggleCustomBinding, mainTokens, pauseTokens);
+    const pauseOptions = buildSecondaryOptions(settings.pauseButton, settings.pauseCustomBinding, [mainTokens, toggleTokens, retryTokens]);
+    const toggleOptions = buildSecondaryOptions(settings.toggleLabelsButton, settings.toggleCustomBinding, [mainTokens, pauseTokens, retryTokens]);
+    const retryOptions = buildSecondaryOptions(settings.retryButton, settings.retryCustomBinding, [mainTokens, pauseTokens, toggleTokens]);
 
     const renderPickerValue = (label: string) => (
         <span style={{ display: 'block', maxWidth: '160px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
@@ -373,7 +388,7 @@ export const TabControls: VFC<TabControlsProps> = ({ inputDiagnostics }) => {
     const renderSecondaryValue = (value: string, custom: CustomBinding | null) => {
         let label = value;
         if (value === 'none') label = 'None';
-        else if (value === 'CUSTOM_PAUSE' || value === 'CUSTOM_TOGGLE') label = custom?.label ?? 'Custom';
+        else if (customSecondaryValues.includes(value)) label = custom?.label ?? 'Custom';
         else label = String(secondaryButtonOptions.find(o => o.data === value)?.label ?? value);
         return renderPickerValue(label);
     };
@@ -458,6 +473,32 @@ export const TabControls: VFC<TabControlsProps> = ({ inputDiagnostics }) => {
                                 />
                             </div>
                             <DialogButton onClick={openAddToggleButton} style={{ minWidth: "40px", width: "40px", padding: "10px 0" }}>
+                                <FaPlus />
+                            </DialogButton>
+                        </Focusable>
+                    </Field>
+                </PanelSectionRow>
+
+                <PanelSectionRow>
+                    <Field
+                        label="Retry Translation"
+                        description="Translates the current screenshot again while the overlay is up, ignoring any cached translation for it. Screenshot mode only. Press + to bind any button or keyboard key. Touchpad touches can misfire if you touch the pads in-game. Buttons used by another action are hidden."
+                        childrenLayout="below"
+                        focusable={false}
+                    >
+                        <Focusable style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+                            <div style={{ flex: 1, minWidth: 0 }}>
+                                <Dropdown
+                                    rgOptions={retryOptions}
+                                    selectedOption={settings.retryButton}
+                                    renderButtonValue={() => renderSecondaryValue(settings.retryButton, settings.retryCustomBinding)}
+                                    onChange={(option) => {
+                                        updateSetting('retryButton', option.data, 'Retry translation button');
+                                        if (option.data !== 'CUSTOM_RETRY' && settings.retryCustomBinding) updateSetting('retryCustomBinding', null, 'Custom binding');
+                                    }}
+                                />
+                            </div>
+                            <DialogButton onClick={openAddRetryButton} style={{ minWidth: "40px", width: "40px", padding: "10px 0" }}>
                                 <FaPlus />
                             </DialogButton>
                         </Focusable>

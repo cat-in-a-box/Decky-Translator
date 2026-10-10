@@ -2,7 +2,8 @@
 import React, { createContext, useContext, useEffect, useReducer } from 'react';
 import { call } from '@decky/api';
 import { GameTranslatorLogic } from './Translator';
-import { InputMode, CustomBinding } from './Input';
+import { InputMode, CustomBinding, buttonLabel, shortcutLabel, quickToggleLabel } from './Input';
+import type { ControlHint } from './Overlay';
 import { logger } from './Logger';
 
 // Define the settings interface
@@ -28,6 +29,8 @@ export interface Settings {
     toggleLabelsButton: string; // Button to hide/show translation labels ("none", a hidraw name, or "CUSTOM_TOGGLE")
     pauseCustomBinding: CustomBinding | null; // Custom keyboard/controller binding for the pause action
     toggleCustomBinding: CustomBinding | null; // Custom keyboard/controller binding for the hide-labels action
+    retryButton: string; // Button to redo the shown translation ("none", a hidraw name, or "CUSTOM_RETRY")
+    retryCustomBinding: CustomBinding | null;
     useFreeProviders: boolean; // Use free providers (OCR.space + free Google Translate) - deprecated, use ocrProvider
     ocrProvider: 'rapidocr' | 'ocrspace' | 'googlecloud' | 'gemini_vision' | 'chromescreenai'; // OCR provider
     translationProvider: 'freegoogle' | 'googlecloud' | 'ct2'; // Translation provider
@@ -78,6 +81,8 @@ const initialSettings: Settings = {
     toggleLabelsButton: 'none',
     pauseCustomBinding: null,
     toggleCustomBinding: null,
+    retryButton: 'none',
+    retryCustomBinding: null,
     useFreeProviders: true, // Default to free providers (no API key needed) - deprecated
     ocrProvider: "chromescreenai", // Default to chromescreenai (Chrome Screen AI) provider
     translationProvider: "freegoogle", // Default to free Google Translate
@@ -97,6 +102,22 @@ const initialSettings: Settings = {
     customBinding: null,
     translationMode: 'screenshot',
     dictionaryEnabled: false,
+};
+
+// Rows for the reminder shown while labels are hidden, so users don't have to remember their bindings.
+const buildControlHints = (s: Settings): ControlHint[] => {
+    const showKeys: string[] = [];
+    if (s.toggleLabelsButton !== 'none') showKeys.push(buttonLabel(s.toggleLabelsButton, s.toggleCustomBinding));
+    const quick = s.quickToggleEnabled ? quickToggleLabel(s.inputMode) : null;
+    if (quick && !showKeys.includes(quick)) showKeys.push(quick);
+
+    const hints: ControlHint[] = [];
+    if (showKeys.length) hints.push({ key: showKeys.join(' / '), action: 'Toggle translations' });
+    if (s.retryButton !== 'none') hints.push({ key: buttonLabel(s.retryButton, s.retryCustomBinding), action: 'Translate again without cache' });
+    const shortcut = shortcutLabel(s.inputMode, s.customBinding);
+    const holdSeconds = s.holdTimeDismiss / 1000;
+    if (shortcut) hints.push({ key: shortcut, holdSeconds: holdSeconds > 0 ? holdSeconds : undefined, action: 'Close overlay' });
+    return hints;
 };
 
 // Create the reducer
@@ -163,6 +184,8 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                     toggleLabelsButton: serverSettings.toggle_labels_button ?? 'none',
                     pauseCustomBinding: serverSettings.pause_custom_binding ?? null,
                     toggleCustomBinding: serverSettings.toggle_custom_binding ?? null,
+                    retryButton: serverSettings.retry_button ?? 'none',
+                    retryCustomBinding: serverSettings.retry_custom_binding ?? null,
                     useFreeProviders: serverSettings.use_free_providers !== false, // Default to true (deprecated)
                     ocrProvider: serverSettings.ocr_provider || "chromescreenai", // OCR provider setting
                     translationProvider: serverSettings.translation_provider || "freegoogle", // Translation provider setting
@@ -200,6 +223,7 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                 logic.setQuickToggleEnabled(serverSettings.quick_toggle_enabled || false); // Set quick toggle setting
                 logic.setPauseButton(serverSettings.pause_button ?? 'none');
                 logic.setToggleLabelsButton(serverSettings.toggle_labels_button ?? 'none');
+                logic.setRetryButton(serverSettings.retry_button ?? 'none');
                 logger.setEnabled(serverSettings.debug_mode || false); // Set debug mode for logger
 
                 // Set provider settings for upfront API key validation
@@ -259,6 +283,8 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                 toggleLabelsButton: 'toggle_labels_button',
                 pauseCustomBinding: 'pause_custom_binding',
                 toggleCustomBinding: 'toggle_custom_binding',
+                retryButton: 'retry_button',
+                retryCustomBinding: 'retry_custom_binding',
                 useFreeProviders: 'use_free_providers',
                 ocrProvider: 'ocr_provider',
                 translationProvider: 'translation_provider',
@@ -322,6 +348,9 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                     break;
                 case 'toggleLabelsButton':
                     logic.setToggleLabelsButton(value);
+                    break;
+                case 'retryButton':
+                    logic.setRetryButton(value);
                     break;
                 case 'debugMode':
                     logger.setEnabled(value);
@@ -388,6 +417,11 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
     useEffect(() => {
         loadAllSettings();
     }, []);
+
+    useEffect(() => {
+        logic.setControlHints(buildControlHints(settings));
+    }, [settings.inputMode, settings.customBinding, settings.quickToggleEnabled, settings.holdTimeDismiss,
+        settings.toggleLabelsButton, settings.toggleCustomBinding, settings.retryButton, settings.retryCustomBinding]);
 
     return (
         <SettingsContext.Provider value={{

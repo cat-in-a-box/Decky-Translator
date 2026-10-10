@@ -11,7 +11,7 @@ import {
 } from "@decky/ui";
 
 import { VFC, useRef, useEffect, useState } from "react";
-import { BsTranslate, BsXLg, BsEye, BsStars, BsBook, BsPower, BsCamera, BsBroadcast } from "react-icons/bs";
+import { BsTranslate, BsXLg, BsEye, BsStars, BsBook, BsPower, BsCamera, BsBroadcast, BsArrowRepeat } from "react-icons/bs";
 import { SiKofi } from "react-icons/si";
 import { HiQrCode, HiInboxArrowDown } from "react-icons/hi2";
 import showQrModal from "../showQrModal";
@@ -265,6 +265,13 @@ export const TabMain: VFC<TabMainProps> = ({ logic, overlayVisible, providerStat
                                     style={{ flex: "1", minWidth: 0, display: "flex", alignItems: "center", justifyContent: "center" }}>
                                     {renderButtonContent()}
                                 </DialogButton>
+                                {overlayVisible && settings.translationMode !== 'live' && (
+                                    <DialogButton
+                                        onClick={() => logic.retryTranslation()}
+                                        style={{ flex: "0 0 auto", width: "40px", minWidth: "40px", padding: "0", display: "flex", alignItems: "center", justifyContent: "center" }}>
+                                        <BsArrowRepeat />
+                                    </DialogButton>
+                                )}
                                 {settings.dictionaryEnabled && (
                                     <DialogButton
                                         onClick={() => showModal(<DictionaryModal />, window, { fnOnClose: refreshDictDue })}

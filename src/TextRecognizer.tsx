@@ -693,31 +693,16 @@ export class TextRecognizer {
     }
 
     async recognizeText(imageData: string): Promise<TextRegion[]> {
-        try {
-            const response = await call<[string], TextRegion[]>('recognize_text', imageData);
-
-            if (response) {
-                const regions = response;
-                logger.info('TextRecognizer', `Got ${regions.length} raw text regions from OCR`);
-
-                const mergedRegions = this.applyAutoGlue(regions);
-                const filteredRegions = this.filterUntranslatableText(mergedRegions);
-                logger.info('TextRecognizer', `After filtering, ${filteredRegions.length} regions remain`);
-
-                return filteredRegions;
-            }
-
-            logger.error('TextRecognizer', 'Failed to recognize text');
-            return [];
-        } catch (error) {
-            logger.error('TextRecognizer', 'Text recognition error', error);
-            return [];
-        }
+        return this.runRecognition('recognize_text', imageData, 'base64');
     }
 
     async recognizeTextFile(imagePath: string): Promise<TextRegion[]> {
+        return this.runRecognition('recognize_text_file', imagePath, 'file-based');
+    }
+
+    private async runRecognition(method: string, arg: string, source: string): Promise<TextRegion[]> {
         try {
-            const response = await call<[string], TextRegion[] | ErrorResponse>('recognize_text_file', imagePath);
+            const response = await call<[string], TextRegion[] | ErrorResponse>(method, arg);
             if (response) {
                 if (isErrorResponse(response)) {
                     const errorResponse = response as ErrorResponse;
@@ -738,7 +723,7 @@ export class TextRecognizer {
                 }
 
                 const regions = response as TextRegion[];
-                logger.info('TextRecognizer', `Got ${regions.length} regions from file-based OCR`);
+                logger.info('TextRecognizer', `Got ${regions.length} regions from ${source} OCR`);
 
                 const mergedRegions = this.applyAutoGlue(regions);
                 const filteredRegions = this.filterUntranslatableText(mergedRegions);
@@ -746,13 +731,13 @@ export class TextRecognizer {
 
                 return filteredRegions;
             }
-            logger.error('TextRecognizer', 'Failed to recognize text (file-based)');
+            logger.error('TextRecognizer', `Failed to recognize text (${source})`);
             return [];
         } catch (error) {
             if (error instanceof NetworkError || error instanceof ApiKeyError || error instanceof RateLimitError || error instanceof ModelNotAvailableError) {
                 throw error;
             }
-            logger.error('TextRecognizer', 'Text recognition error (file-based)', error);
+            logger.error('TextRecognizer', `Text recognition error (${source})`, error);
             return [];
         }
     }

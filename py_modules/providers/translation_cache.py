@@ -96,7 +96,7 @@ class TranslationCache:
             if norm in translation_by_norm
         }
 
-    def put_many(self, pairs, source_lang, target_lang, tier, provider):
+    def put_many(self, pairs, source_lang, target_lang, tier, provider, replace=False):
         now = int(time.time())
         rows = []
         for text, translation in pairs:
@@ -107,10 +107,11 @@ class TranslationCache:
         if not rows:
             return
 
+        # Only a higher tier may overwrite, except a user retry, which replaces whatever they rejected
+        tier_guard = "" if replace else "WHERE excluded.tier > translations.tier"
         with self._lock:
-            # Only a higher tier may overwrite
             self._conn.executemany(
-                """
+                f"""
                 INSERT INTO translations
                     (source_lang, target_lang, norm_text, source_text, translation,
                      tier, provider, created_at, last_used_at)
@@ -121,7 +122,7 @@ class TranslationCache:
                     tier = excluded.tier,
                     provider = excluded.provider,
                     last_used_at = excluded.last_used_at
-                WHERE excluded.tier > translations.tier
+                {tier_guard}
                 """,
                 rows,
             )
@@ -183,6 +184,19 @@ class TranslationCache:
             cur = self._conn.execute(
                 "DELETE FROM translations WHERE source_lang=? AND target_lang=? AND norm_text=?",
                 [source_lang, target_lang, normalize(source_text)],
+            )
+            self._conn.commit()
+        return cur.rowcount
+
+    def delete_many(self, source_lang, target_lang, source_texts):
+        norms = list({normalize(t) for t in source_texts if t and t.strip()})
+        if not norms:
+            return 0
+        placeholders = ",".join("?" for _ in norms)
+        with self._lock:
+            cur = self._conn.execute(
+                f"DELETE FROM translations WHERE source_lang=? AND target_lang=? AND norm_text IN ({placeholders})",
+                [source_lang, target_lang, *norms],
             )
             self._conn.commit()
         return cur.rowcount

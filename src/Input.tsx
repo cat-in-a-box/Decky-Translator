@@ -57,6 +57,49 @@ export interface CustomBinding {
     names?: string[];
 }
 
+// Short on-screen names, as printed on the controller.
+const BUTTON_LABELS: Record<string, string> = {
+    LEFT_PAD_TOUCH: 'Left Pad Touch',
+    RIGHT_PAD_TOUCH: 'Right Pad Touch',
+    BOTH_PADS: 'Both Pads Touch',
+    DPAD_UP: 'D-pad Up',
+    DPAD_DOWN: 'D-pad Down',
+    DPAD_LEFT: 'D-pad Left',
+    DPAD_RIGHT: 'D-pad Right',
+};
+
+// A separately-bound action's value is a button name or a CUSTOM_* token backed by its stored binding.
+export const buttonLabel = (value: string, custom: CustomBinding | null): string =>
+    value.startsWith('CUSTOM_') ? (custom?.label ?? 'Custom') : (BUTTON_LABELS[value] ?? value);
+
+export const shortcutLabel = (mode: InputMode, custom: CustomBinding | null): string => {
+    switch (mode) {
+        case InputMode.L4_BUTTON: return 'L4';
+        case InputMode.R4_BUTTON: return 'R4';
+        case InputMode.L5_BUTTON: return 'L5';
+        case InputMode.R5_BUTTON: return 'R5';
+        case InputMode.L3_BUTTON: return 'L3';
+        case InputMode.R3_BUTTON: return 'R3';
+        case InputMode.L4_R4_COMBO: return 'L4 + R4';
+        case InputMode.L5_R5_COMBO: return 'L5 + R5';
+        case InputMode.L3_R3_COMBO: return 'L3 + R3';
+        case InputMode.TOUCHPAD_COMBO: return 'Both Pads Touch';
+        case InputMode.CUSTOM: return custom?.label ?? 'Custom';
+        default: return '';
+    }
+};
+
+// With quick toggle on, the right half of a combo shortcut shows/hides labels by itself.
+export const quickToggleLabel = (mode: InputMode): string | null => {
+    switch (mode) {
+        case InputMode.L4_R4_COMBO: return 'R4';
+        case InputMode.L5_R5_COMBO: return 'R5';
+        case InputMode.L3_R3_COMBO: return 'R3';
+        case InputMode.TOUCHPAD_COMBO: return 'Right Pad Touch';
+        default: return null;
+    }
+};
+
 export enum ActionType {
     TRANSLATE = 0,
     DISMISS = 1,
