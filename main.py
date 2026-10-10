@@ -641,10 +641,15 @@ class HidrawButtonMonitor:
 
 class TritonHidrawMonitor:
     VALVE_VID = 0x28DE
-    PROTEUS_PID = 0x1304
-    NEREID_PID = 0x1305
-    REPORT_ID_INPUT = 0x45
+    # Same devices SDL drives: Triton wired, Triton BLE, Proteus dongle (the Puck), Nereid dongle.
+    PRODUCT_IDS = (0x1302, 0x1303, 0x1304, 0x1305)
+    # State reports all start with seq + u32 buttons
+    INPUT_REPORT_IDS = (0x42, 0x45, 0x47)
+    # Keeps short keyboard/mouse reports from lizard-mode interfaces from passing as state reports.
+    MIN_INPUT_LEN = 32
     PACKET_SIZE = 64
+    SCAN_INTERVAL = 2.0
+    NO_INPUT_LOG_SEC = 10.0
 
     BUTTONS = {
         0x00000020: 'R3',
@@ -664,166 +669,185 @@ class TritonHidrawMonitor:
     def __init__(self):
         self.device_fds = []
         self.device_paths = []
+        self._fd_paths = {}
         self.running = False
         self.thread = None
-        self.event_queue = queue.Queue(maxsize=100)
+        self._stop_event = threading.Event()
         self.current_buttons = set()
+        self._fd_masks = {}
+        self._fd_buttons = {}
         self.last_buttons = 0
         self.error_count = 0
         self.initialized = False
         self.lock = threading.Lock()
+        self._open_warned = set()
+        self._input_seen = set()
+        self._other_ids = {}
+        self._opened_at = 0.0
+        self._no_input_logged = False
         logger.debug("TritonHidrawMonitor initialized")
 
     def find_devices(self):
         found = []
-        for i in range(16):
-            path = f'/dev/hidraw{i}'
-            if not os.path.exists(path):
-                continue
+        try:
+            names = os.listdir('/sys/class/hidraw')
+        except OSError:
+            return found
+        for name in names:
             try:
-                with open(f'/sys/class/hidraw/hidraw{i}/device/uevent') as f:
-                    content = f.read().upper()
-                if '28DE' not in content:
-                    continue
-                if '1304' in content or '1305' in content:
-                    found.append(path)
-                    logger.debug(f"Found Triton hidraw candidate at {path}")
+                with open(f'/sys/class/hidraw/{name}/device/uevent') as f:
+                    fields = dict(line.split('=', 1) for line in f.read().splitlines() if '=' in line)
+                _bus, vid, pid = fields.get('HID_ID', '').split(':')
+                if int(vid, 16) == self.VALVE_VID and int(pid, 16) in self.PRODUCT_IDS:
+                    found.append(f'/dev/{name}')
             except Exception as e:
-                logger.debug(f"Cannot read uevent for hidraw{i}: {e}")
+                logger.debug(f"Cannot read uevent for {name}: {e}")
         return found
 
+    # Opens nodes that aren't open yet, so a second dongle or a cable/Bluetooth link joins while others are in use.
     def initialize_device(self):
-        self.device_paths = self.find_devices()
-        if not self.device_paths:
-            return False
-        for path in self.device_paths:
+        had_devices = bool(self.device_fds)
+        for path in self.find_devices():
+            if path in self.device_paths:
+                continue
             try:
                 fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
-                self.device_fds.append(fd)
-                logger.info(f"Opened {path} for Triton hidraw monitoring (read-only)")
-            except Exception as e:
-                logger.debug(f"Could not open {path}: {e}")
+            except OSError as e:
+                # The plugin runs as the desktop user, so access depends on the distro's Steam udev rules.
+                if path not in self._open_warned:
+                    self._open_warned.add(path)
+                    logger.warning(f"Cannot open {path} for Steam Controller input: {e}")
+                continue
+            self.device_fds.append(fd)
+            self.device_paths.append(path)
+            self._fd_paths[fd] = path
+            logger.info(f"Opened {path} for Triton hidraw monitoring (read-only)")
         if not self.device_fds:
-            self.device_paths = []
             return False
         self.initialized = True
+        if not had_devices:
+            self._opened_at = time.monotonic()
+            self._other_ids = {}
+            self._no_input_logged = False
         return True
 
     def start(self):
         if self.running:
             return True
-        if not self.initialize_device():
-            logger.info("No Triton dongle present; TritonHidrawMonitor not started")
-            return False
+        # A fresh event per run, so a thread left over from a quick stop/start can't come back to life.
+        self._stop_event = threading.Event()
         self.running = True
-        self.thread = threading.Thread(target=self._monitor_loop, daemon=True)
+        self.thread = threading.Thread(target=self._monitor_loop, args=(self._stop_event,), daemon=True)
         self.thread.start()
         logger.info("TritonHidrawMonitor started")
         return True
 
     def stop(self):
         self.running = False
+        self._stop_event.set()
         if self.thread is not None:
             self.thread.join(timeout=2.0)
             self.thread = None
         self._close_devices()
-        self.initialized = False
         logger.info("TritonHidrawMonitor stopped")
 
+    def _drop_fd(self, fd):
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        path = self._fd_paths.pop(fd, None)
+        if fd in self.device_fds:
+            self.device_fds.remove(fd)
+        if path in self.device_paths:
+            self.device_paths.remove(path)
+        self._fd_masks.pop(fd, None)
+        self._input_seen.discard(fd)
+        if not self.device_fds:
+            self.initialized = False
+        with self.lock:
+            self._fd_buttons.pop(fd, None)
+            self.current_buttons = set().union(*self._fd_buttons.values())
+
     def _close_devices(self):
-        for fd in self.device_fds:
-            try:
-                os.close(fd)
-            except Exception:
-                pass
-        self.device_fds = []
-        self.device_paths = []
+        for fd in list(self.device_fds):
+            self._drop_fd(fd)
 
-    def _monitor_loop(self):
+    def _monitor_loop(self, stop_event):
         logger.info("TritonHidrawMonitor loop started")
-        reconnect_delay = 2.0
-        max_errors = 10
+        waiting_logged = False
+        last_scan = 0.0
 
-        while self.running:
+        while not stop_event.is_set():
             try:
-                if not self.initialized or not self.device_fds:
-                    if not self.initialize_device():
-                        time.sleep(reconnect_delay)
-                        continue
+                # Keep scanning: the Puck often shows up after the plugin starts (docking, hubs, Bluetooth pairing).
+                if time.monotonic() - last_scan >= self.SCAN_INTERVAL:
+                    last_scan = time.monotonic()
+                    self.initialize_device()
+                if not self.device_fds:
+                    if not waiting_logged:
+                        logger.info("No Steam Controller (2026) hidraw device yet, will pick it up when connected")
+                        waiting_logged = True
+                    stop_event.wait(self.SCAN_INTERVAL)
+                    continue
+                waiting_logged = False
 
                 r, _, _ = select.select(self.device_fds, [], [], 0.1)
-                if not r:
-                    continue
-
                 for fd in r:
                     try:
                         data = os.read(fd, self.PACKET_SIZE)
+                    except BlockingIOError:
+                        continue
                     except OSError as e:
+                        # Unplugged devices fail reads; close just this node, the next scan picks up any replacement.
                         self.error_count += 1
-                        logger.warning(f"Triton hidraw read error ({self.error_count}): {e}")
-                        if self.error_count >= max_errors:
-                            logger.error("Too many Triton read errors, reconnecting")
-                            self._close_devices()
-                            self.initialized = False
-                            time.sleep(reconnect_delay)
-                        break
-
-                    if len(data) >= 6 and data[0] == self.REPORT_ID_INPUT:
-                        self._process_packet(data)
-                        self.error_count = 0
+                        logger.info(f"Closing {self._fd_paths.get(fd)} after read error: {e}")
+                        self._drop_fd(fd)
+                        continue
+                    if not data:
+                        self._drop_fd(fd)
+                        continue
+                    self._handle_report(fd, data)
+                self._log_if_no_input()
 
             except Exception as e:
                 logger.error(f"Unexpected error in Triton monitor loop: {e}")
                 self.error_count += 1
-                time.sleep(0.1)
+                stop_event.wait(0.1)
 
         logger.info("TritonHidrawMonitor loop ended")
 
-    def _process_packet(self, data):
-        buttons = struct.unpack('<I', data[2:6])[0]
-        if buttons == self.last_buttons:
+    def _handle_report(self, fd, data):
+        report_id = data[0]
+        if report_id in self.INPUT_REPORT_IDS and len(data) >= self.MIN_INPUT_LEN:
+            if fd not in self._input_seen:
+                self._input_seen.add(fd)
+                logger.info(f"Steam Controller input on {self._fd_paths.get(fd)}: report 0x{report_id:02x}, {len(data)} bytes")
+            self._process_packet(fd, data)
+        elif not self._input_seen:
+            self._other_ids[report_id] = self._other_ids.get(report_id, 0) + 1
+
+    # Leaves a trace in user logs when a firmware update moves the state report to an ID we don't know yet.
+    def _log_if_no_input(self):
+        if self._input_seen or self._no_input_logged or not self._other_ids:
             return
+        if time.monotonic() - self._opened_at < self.NO_INPUT_LOG_SEC:
+            return
+        self._no_input_logged = True
+        seen = ", ".join(f"0x{rid:02x} x{count}" for rid, count in sorted(self._other_ids.items()))
+        logger.info(f"No Steam Controller state reports in {self.NO_INPUT_LOG_SEC:.0f}s (controller off or unknown format); other report ids: {seen}")
 
-        timestamp = time.time()
-        new_buttons = set()
-        for mask, name in self.BUTTONS.items():
-            if buttons & mask:
-                new_buttons.add(name)
-
+    def _process_packet(self, fd, data):
+        buttons = struct.unpack('<I', data[2:6])[0]
+        if self._fd_masks.get(fd) == buttons:
+            return
+        self._fd_masks[fd] = buttons
+        names = {name for mask, name in self.BUTTONS.items() if buttons & mask}
         with self.lock:
-            for button in self.current_buttons - new_buttons:
-                event = {"button": button, "pressed": False, "timestamp": timestamp}
-                try:
-                    self.event_queue.put_nowait(event)
-                except queue.Full:
-                    try:
-                        self.event_queue.get_nowait()
-                        self.event_queue.put_nowait(event)
-                    except Exception:
-                        pass
-            for button in new_buttons - self.current_buttons:
-                event = {"button": button, "pressed": True, "timestamp": timestamp}
-                try:
-                    self.event_queue.put_nowait(event)
-                except queue.Full:
-                    try:
-                        self.event_queue.get_nowait()
-                        self.event_queue.put_nowait(event)
-                    except Exception:
-                        pass
-            self.current_buttons = new_buttons
-
+            # Each interface is its own controller slot, so a second controller can't overwrite the first one's buttons.
+            self._fd_buttons[fd] = names
+            self.current_buttons = set().union(*self._fd_buttons.values())
         self.last_buttons = buttons
-
-    def get_events(self, max_events=10):
-        events = []
-        with self.lock:
-            for _ in range(max_events):
-                try:
-                    events.append(self.event_queue.get_nowait())
-                except queue.Empty:
-                    break
-        return events
 
     def get_button_state(self):
         with self.lock:
@@ -835,8 +859,8 @@ class TritonHidrawMonitor:
                 "running": self.running,
                 "initialized": self.initialized,
                 "device_paths": list(self.device_paths),
+                "input_paths": [self._fd_paths.get(fd) for fd in list(self._input_seen)],
                 "error_count": self.error_count,
-                "queue_size": self.event_queue.qsize(),
                 "current_buttons": list(self.current_buttons),
                 "last_buttons": hex(self.last_buttons),
             }
