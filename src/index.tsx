@@ -9,6 +9,7 @@ import {
 import {
     PanelSection,
     PanelSectionRow,
+    Router,
     staticClasses,
     Tabs
 } from "@decky/ui";
@@ -336,17 +337,24 @@ export default definePlugin(() => {
         <ImageOverlay
             state={imageState}
             onDismiss={logic.dismiss}
-            onAddToDictionary={async (region) => {
+            onAddToDictionary={async (region, pick) => {
                 try {
-                    const res: any = await call('add_dictionary_entry', logic.getInputLanguage(), logic.getTargetLanguage(), region.text, region.translatedText || region.text, "");
+                    const app = Router.MainRunningApp;
+                    const res: any = await call('add_dictionary_entry',
+                        logic.getInputLanguage(), logic.getTargetLanguage(),
+                        pick ? pick.word : region.text,
+                        pick ? pick.translation : (region.translatedText || region.text),
+                        logic.getProviderId(!!pick), "",
+                        pick ? region.text : "",
+                        Number(app?.appid) || 0, app?.display_name || "");
                     return !!res?.success;
                 } catch {
                     return false;
                 }
             }}
-            onRemoveFromDictionary={async (region) => {
+            onRemoveFromDictionary={async (region, word) => {
                 try {
-                    const res: any = await call('remove_dictionary_entry', logic.getInputLanguage(), logic.getTargetLanguage(), region.text);
+                    const res: any = await call('remove_dictionary_entry', logic.getInputLanguage(), logic.getTargetLanguage(), word ?? region.text);
                     return !!res?.success;
                 } catch {
                     return false;
@@ -357,6 +365,24 @@ export default definePlugin(() => {
                     return await call('which_in_dictionary', logic.getInputLanguage(), logic.getTargetLanguage(), regions.map(r => r.text)) as boolean[];
                 } catch {
                     return regions.map(() => false);
+                }
+            }}
+            onCheckWordsSaved={async (words) => {
+                try {
+                    return await call('which_in_dictionary', logic.getInputLanguage(), logic.getTargetLanguage(), words) as boolean[];
+                } catch {
+                    return words.map(() => false);
+                }
+            }}
+            onTranslateWord={async (word) => {
+                try {
+                    const res: any = await call('translate_text',
+                        [{ text: word, rect: { left: 0, top: 0, right: 0, bottom: 0 }, isDialog: false }],
+                        logic.getTargetLanguage(), logic.getInputLanguage());
+                    const tr = Array.isArray(res) ? res[0]?.translatedText : null;
+                    return typeof tr === 'string' && tr.trim() ? tr : null;
+                } catch {
+                    return null;
                 }
             }}
             subscribeSelectionMode={(cb) => logic.onSelectionModeChanged(cb)}

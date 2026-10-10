@@ -419,7 +419,10 @@ export class GameTranslatorLogic {
     dismiss = (): void => {
         if (this.selectionModeActive) {
             this.selectionModeActive = false;
-            this.resumeCurrentGame().catch(() => {});
+            if (this.selectionPausedGame) {
+                this.selectionPausedGame = false;
+                this.resumeCurrentGame().catch(() => {});
+            }
             this.notifySelectionModeListeners();
         }
         if (this.liveLoopActive) {
@@ -511,19 +514,33 @@ export class GameTranslatorLogic {
         else this.enterSelectionMode();
     }
 
+    // Screenshot mode with "pause game on overlay" already holds the game under SIGSTOP; selection must not pause or resume it again.
+    private gameHeldByOverlay = (): boolean => this.translationMode !== 'live' && this.pauseGameOnOverlay;
+    // Remembered at entry so a settings change mid-selection can't leave the game frozen or resume it twice.
+    private selectionPausedGame = false;
+
     enterSelectionMode = (): void => {
         if (this.selectionModeActive) return;
-        if (this.translationMode !== 'live' || !this.liveLoopActive || !this.imageState.isVisible()) return;
+        if (!this.imageState.isVisible() || this.imageState.isLoading()) return;
+        // Hidden labels leave nothing to highlight.
+        if (!this.imageState.areTranslationsVisible()) return;
+        if (this.translationMode === 'live' && !this.liveLoopActive) return;
         this.selectionModeActive = true;
         // Freeze the game so d-pad navigation can't move it.
-        this.pauseCurrentGame().catch(err => logger.error('Translator', 'Selection pause failed', err));
+        this.selectionPausedGame = !this.gameHeldByOverlay();
+        if (this.selectionPausedGame) {
+            this.pauseCurrentGame().catch(err => logger.error('Translator', 'Selection pause failed', err));
+        }
         this.notifySelectionModeListeners();
     }
 
     exitSelectionMode = (): void => {
         if (!this.selectionModeActive) return;
         this.selectionModeActive = false;
-        this.resumeCurrentGame().catch(err => logger.error('Translator', 'Selection resume failed', err));
+        if (this.selectionPausedGame) {
+            this.selectionPausedGame = false;
+            this.resumeCurrentGame().catch(err => logger.error('Translator', 'Selection resume failed', err));
+        }
         this.notifySelectionModeListeners();
     }
 
@@ -660,6 +677,8 @@ export class GameTranslatorLogic {
             this.livePendingRender = { regions, frameDims };
             return;
         }
+        // A tick that was already in flight when selection started must not move the labels under the highlight.
+        if (this.selectionModeActive) return;
         this.imageState.showTranslatedImage("", regions, true, frameDims);
     }
 
@@ -719,6 +738,8 @@ export class GameTranslatorLogic {
             this.liveNextGap = 100;
             return await this.runPhase2Tick(runId);
         }
+        // Selection may have started while the probe was in flight; leave the labels exactly as they are.
+        if (this.selectionModeActive) return true;
         if (motion === 'motion') {
             // Visible motion supersedes the button hint; the settle path will fire phase 2.
             this.liveSuspectedMotionAt = null;
@@ -1255,6 +1276,13 @@ export class GameTranslatorLogic {
             googlecloud: "Google Cloud",
         };
         return labels[this.translationProvider] || this.translationProvider;
+    }
+
+    // Same id the backend writes into the cache; single words go through the translation provider even when Gemini Vision did the line.
+    getProviderId = (viaTranslator: boolean = false): string => {
+        if (!viaTranslator && this.ocrProvider === 'gemini_vision') return 'gemini_vision';
+        if (this.translationProvider === 'ct2' && this.ct2Model === 'sugoi') return 'ct2_sugoi';
+        return this.translationProvider;
     }
 
     private ocrMethodHint(): string {

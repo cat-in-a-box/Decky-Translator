@@ -18,7 +18,7 @@ import showQrModal from "../showQrModal";
 import { useSettings } from "../SettingsContext";
 import { GameTranslatorLogic } from "../Translator";
 import { logger } from "../Logger";
-import { DictionaryModal } from "./DictionaryModal";
+import { DictionaryModal, useDictionaryDue } from "./DictionaryModal";
 
 const HairLine: VFC = () => {
     const ref = useRef<HTMLDivElement>(null);
@@ -109,6 +109,10 @@ export const TabMain: VFC<TabMainProps> = ({ logic, overlayVisible, providerStat
     const { settings, updateSetting } = useSettings();
     const [liveActive, setLiveActive] = useState<boolean>(logic.isLiveLoopActive());
     const [focusedSeg, setFocusedSeg] = useState<number | null>(null);
+    const { due: dictDue, refresh: refreshDictDue } = useDictionaryDue();
+
+    // Words picked in-game are due right away; recount when the overlay goes down.
+    useEffect(() => { if (!overlayVisible) refreshDictDue(); }, [overlayVisible]);
 
     useEffect(() => {
         const cb = (active: boolean) => setLiveActive(active);
@@ -262,9 +266,14 @@ export const TabMain: VFC<TabMainProps> = ({ logic, overlayVisible, providerStat
                                     {renderButtonContent()}
                                 </DialogButton>
                                 <DialogButton
-                                    onClick={() => showModal(<DictionaryModal />)}
-                                    style={{ flex: "0 0 auto", width: "40px", minWidth: "40px", padding: "0", display: "flex", alignItems: "center", justifyContent: "center" }}>
+                                    onClick={() => showModal(<DictionaryModal />, window, { fnOnClose: refreshDictDue })}
+                                    style={{ flex: "0 0 auto", width: "40px", minWidth: "40px", padding: "0", display: "flex", alignItems: "center", justifyContent: "center", position: "relative" }}>
                                     <BsBook />
+                                    {dictDue > 0 && (
+                                        <span style={{ position: "absolute", top: "3px", right: "3px", minWidth: "15px", height: "15px", padding: "0 3px", borderRadius: "8px", background: "#f2c94c", color: "#0a0a0a", fontSize: "9px", fontWeight: 700, lineHeight: "15px", textAlign: "center" }}>
+                                            {dictDue > 99 ? "99+" : dictDue}
+                                        </span>
+                                    )}
                                 </DialogButton>
                             </Focusable>
                         </PanelSectionRow>

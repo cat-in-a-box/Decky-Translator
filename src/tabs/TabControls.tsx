@@ -273,7 +273,7 @@ export const TabControls: VFC<TabControlsProps> = ({ inputDiagnostics }) => {
         // The dropdown hides conflicts, but calibration bypasses it -- reject a detected button/key already bound elsewhere.
         const rt = resultTokens(matchedMode, descriptor);
         if (sameBinding(rt, pauseTokens) || sameBinding(rt, toggleTokens)) {
-            toaster.toast({ title: 'Button already in use', body: 'That button or key is assigned to Pause or Hide / Show Labels. Clear it there first.', duration: 3000 });
+            toaster.toast({ title: 'Button already in use', body: 'That button or key is assigned to Pick Words or Hide / Show Labels. Clear it there first.', duration: 3000 });
             return;
         }
         if (matchedMode !== null && matchedMode !== undefined) {
@@ -290,7 +290,7 @@ export const TabControls: VFC<TabControlsProps> = ({ inputDiagnostics }) => {
         const buttonKey = slot === 'pause' ? 'pauseButton' : 'toggleLabelsButton';
         const customKey = slot === 'pause' ? 'pauseCustomBinding' : 'toggleCustomBinding';
         const token = slot === 'pause' ? 'CUSTOM_PAUSE' : 'CUSTOM_TOGGLE';
-        const label = slot === 'pause' ? 'Pause button' : 'Hide/show labels button';
+        const label = slot === 'pause' ? 'Pick words button' : 'Hide/show labels button';
 
         let button: string | null = null;
         let custom: any = null;
@@ -304,6 +304,11 @@ export const TabControls: VFC<TabControlsProps> = ({ inputDiagnostics }) => {
         }
         if (!button && !custom) {
             toaster.toast({ title: 'Use a single button or key', body: 'Bind one controller button or a keyboard key here. Button combos are for the main shortcut.', duration: 3500 });
+            return;
+        }
+        // Face buttons and the d-pad drive the highlight inside Pick Words, so they can't also open it.
+        if (slot === 'pause' && button && /^(A|B|X|Y|DPAD_UP|DPAD_DOWN|DPAD_LEFT|DPAD_RIGHT)$/.test(button)) {
+            toaster.toast({ title: 'Pick a different button', body: 'A, B, X, Y and the d-pad are used for navigation while picking words. Use a back paddle or stick click.', duration: 3500 });
             return;
         }
 
@@ -325,7 +330,7 @@ export const TabControls: VFC<TabControlsProps> = ({ inputDiagnostics }) => {
     };
 
     const openAddCustomButton = () => showModal(<AddCustomButtonModal purpose="quick translation" onResult={handleAddCustomButton} />, window);
-    const openAddPauseButton = () => showModal(<AddCustomButtonModal purpose="pause live translation" onResult={(m, d) => handleAddCustomSecondary('pause', m, d)} />, window);
+    const openAddPauseButton = () => showModal(<AddCustomButtonModal purpose="pick words" onResult={(m, d) => handleAddCustomSecondary('pause', m, d)} />, window);
     const openAddToggleButton = () => showModal(<AddCustomButtonModal purpose="hide / show labels" onResult={(m, d) => handleAddCustomSecondary('toggle', m, d)} />, window);
 
     // The custom binding appears as the first option only while it's the active one
@@ -403,11 +408,10 @@ export const TabControls: VFC<TabControlsProps> = ({ inputDiagnostics }) => {
                     </Field>
                 </PanelSectionRow>
 
-                {settings.translationMode === 'live' && (
                 <PanelSectionRow>
                     <Field
-                        label="Pause Live Translation"
-                        description="Freezes the game so you can move a highlight with the d-pad and add words. Use a back paddle, or press + to bind any button or keyboard key. Touchpad touches can misfire if you touch the pads in-game. Buttons used by another action are hidden."
+                        label="Pick Words"
+                        description="Freezes the game and lets you move a highlight with the d-pad to save words from the translated text. Works in both modes. Use a back paddle, or press + to bind any button or keyboard key. Touchpad touches can misfire if you touch the pads in-game. Buttons used by another action are hidden."
                         childrenLayout="below"
                         focusable={false}
                     >
@@ -418,7 +422,7 @@ export const TabControls: VFC<TabControlsProps> = ({ inputDiagnostics }) => {
                                     selectedOption={settings.pauseButton}
                                     renderButtonValue={() => renderSecondaryValue(settings.pauseButton, settings.pauseCustomBinding)}
                                     onChange={(option) => {
-                                        updateSetting('pauseButton', option.data, 'Pause button');
+                                        updateSetting('pauseButton', option.data, 'Pick words button');
                                         if (option.data !== 'CUSTOM_PAUSE' && settings.pauseCustomBinding) updateSetting('pauseCustomBinding', null, 'Custom binding');
                                     }}
                                 />
@@ -429,7 +433,6 @@ export const TabControls: VFC<TabControlsProps> = ({ inputDiagnostics }) => {
                         </Focusable>
                     </Field>
                 </PanelSectionRow>
-                )}
 
                 <PanelSectionRow>
                     <Field

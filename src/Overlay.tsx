@@ -1,7 +1,7 @@
 // Overlay.tsx - Handles overlay components and UI
 
 import { findModuleChild } from "@decky/ui";
-import { BsCheckLg, BsPauseFill } from "react-icons/bs";
+import { BsBook, BsCheckLg, BsPauseFill } from "react-icons/bs";
 
 
 import { VFC, useEffect, useState, useRef, useCallback, useMemo } from "react";
@@ -11,6 +11,12 @@ import { buildTranslatedFontFamily, ensureFontLoaded, resolveFontStyleCSS } from
 import type { FontStyleOption } from "./fonts";
 
 export type HorizontalTextAlignment = 'left' | 'right' | 'center' | 'justify';
+
+export type WordPick = { word: string; translation: string };
+
+// Words a learner would look up: letters and digits, with inner apostrophes and hyphens kept and surrounding punctuation dropped.
+export const tokenizeWords = (text: string): string[] =>
+    (text.match(/[\p{L}\p{N}]+(?:['’\-][\p{L}\p{N}]+)*/gu) || []).filter(t => /\p{L}/u.test(t));
 
 export function rectTouchesBlocks(rect: TranslatedRegion['rect'], blocks: number[], dims: { width: number; height: number }): boolean {
     const G = 16;
@@ -467,9 +473,11 @@ export const TranslatedTextOverlay: VFC<{
     labelsStale: boolean,
     liveStatus: 'starting' | 'on' | null,
     userHidden: boolean,
-    onAddToDictionary?: (region: TranslatedRegion) => Promise<boolean> | void,
-    onRemoveFromDictionary?: (region: TranslatedRegion) => Promise<boolean>,
+    onAddToDictionary?: (region: TranslatedRegion, pick?: WordPick) => Promise<boolean> | void,
+    onRemoveFromDictionary?: (region: TranslatedRegion, word?: string) => Promise<boolean>,
     onGetSavedFlags?: (regions: TranslatedRegion[]) => Promise<boolean[]>,
+    onCheckWordsSaved?: (words: string[]) => Promise<boolean[]>,
+    onTranslateWord?: (word: string) => Promise<string | null>,
     subscribeSelectionMode?: (cb: (active: boolean) => void) => void,
     unsubscribeSelectionMode?: (cb: (active: boolean) => void) => void,
     subscribeNavButton?: (cb: (name: string) => void) => void,
@@ -477,7 +485,7 @@ export const TranslatedTextOverlay: VFC<{
     onExitSelection?: () => void,
     subscribeLiveHoldProgress?: (cb: (p: number | null) => void) => void,
     unsubscribeLiveHoldProgress?: (cb: (p: number | null) => void) => void
-}> = ({ visible, imageData, regions, loading, processingStep, processingDetail, processingIsError, translationsVisible, fontScale, allowLabelGrowth, translatedTextAlignment, translatedTextFontFamily, translatedTextFontStyle, liveMode, liveFrameDims, labelsStale, liveStatus, userHidden, onAddToDictionary, onRemoveFromDictionary, onGetSavedFlags, subscribeSelectionMode, unsubscribeSelectionMode, subscribeNavButton, unsubscribeNavButton, onExitSelection, subscribeLiveHoldProgress, unsubscribeLiveHoldProgress }) => {
+}> = ({ visible, imageData, regions, loading, processingStep, processingDetail, processingIsError, translationsVisible, fontScale, allowLabelGrowth, translatedTextAlignment, translatedTextFontFamily, translatedTextFontStyle, liveMode, liveFrameDims, labelsStale, liveStatus, userHidden, onAddToDictionary, onRemoveFromDictionary, onGetSavedFlags, onCheckWordsSaved, onTranslateWord, subscribeSelectionMode, unsubscribeSelectionMode, subscribeNavButton, unsubscribeNavButton, onExitSelection, subscribeLiveHoldProgress, unsubscribeLiveHoldProgress }) => {
     // Composition layer is handled by CompositionRequest below -- only mounted when visible
 
     // Ref to the screenshot image element
@@ -502,6 +510,10 @@ export const TranslatedTextOverlay: VFC<{
     const [selectionActive, setSelectionActive] = useState<boolean>(false);
     const [liveHoldProgress, setLiveHoldProgress] = useState<number | null>(null);
     const [highlightedIndex, setHighlightedIndex] = useState<number | null>(null);
+    const [peek, setPeek] = useState<boolean>(false);
+    // Word strip under the highlighted line; translation is undefined while loading and null when it failed.
+    const [wordPick, setWordPick] = useState<{ openId: number; index: number; tokens: string[]; wordIdx: number; saved: boolean[]; translation: string | null | undefined } | null>(null);
+    const wordOpenId = useRef(0);
     const confirmTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
     const labelRefs = useRef<Array<HTMLDivElement | null>>([]);
@@ -514,6 +526,7 @@ export const TranslatedTextOverlay: VFC<{
     useEffect(() => {
         clearConfirm();
         setSavedRegions([]);
+        setWordPick(null);
         if (!onGetSavedFlags || regions.length === 0 || regions.every(r => r.pending)) return;
         let cancelled = false;
         onGetSavedFlags(regions).then(flags => { if (!cancelled) setSavedRegions(flags || []); }).catch(() => {});
@@ -546,6 +559,56 @@ export const TranslatedTextOverlay: VFC<{
         if (savedRegions[index]) handleRemoveFromDictionary(index, region);
         else handleAddToDictionary(index, region);
     };
+
+    const openWordPick = (index: number, tokens: string[]) => {
+        const openId = ++wordOpenId.current;
+        setWordPick({ openId, index, tokens, wordIdx: 0, saved: tokens.map(() => false), translation: undefined });
+        onCheckWordsSaved?.(tokens)
+            .then(flags => setWordPick(p => (p && p.openId === openId) ? { ...p, saved: flags || p.saved } : p))
+            .catch(() => {});
+    };
+
+    const toggleWord = async () => {
+        if (!wordPick) return;
+        const { openId, index, tokens, wordIdx, saved, translation } = wordPick;
+        const region = regions[index];
+        if (!region) return;
+        const word = tokens[wordIdx];
+        const mark = (val: boolean) => setWordPick(p => (p && p.openId === openId)
+            ? { ...p, saved: p.saved.map((s, i) => i === wordIdx ? val : s) }
+            : p);
+        if (saved[wordIdx]) {
+            const ok = onRemoveFromDictionary ? await onRemoveFromDictionary(region, word) : false;
+            if (ok) {
+                mark(false);
+                confirmInPlace(index, `Removed "${word}"`);
+            }
+            return;
+        }
+        if (!translation) return;
+        const ok = onAddToDictionary ? await onAddToDictionary(region, { word, translation }) : false;
+        if (ok !== false) {
+            mark(true);
+            confirmInPlace(index, `Saved "${word}"`);
+        }
+    };
+
+    // Fetch the highlighted word's translation after a short pause so d-pad scrubbing doesn't fire a request per step.
+    useEffect(() => {
+        if (!wordPick) return;
+        const { openId, wordIdx } = wordPick;
+        const word = wordPick.tokens[wordIdx];
+        setWordPick(p => (p && p.openId === openId) ? { ...p, translation: undefined } : p);
+        const timer = setTimeout(() => {
+            const apply = (tr: string | null) => setWordPick(p => (p && p.openId === openId && p.wordIdx === wordIdx) ? { ...p, translation: tr } : p);
+            if (!onTranslateWord) {
+                apply(null);
+                return;
+            }
+            onTranslateWord(word).then(apply).catch(() => apply(null));
+        }, 300);
+        return () => clearTimeout(timer);
+    }, [wordPick?.openId, wordPick?.wordIdx]);
 
     // Center of a rendered label, or null if it isn't on screen (pending/unmounted).
     const labelCenter = (index: number): { x: number; y: number } | null => {
@@ -595,6 +658,33 @@ export const TranslatedTextOverlay: VFC<{
     // Latest-state handler for controller events, refreshed each render to avoid stale closures.
     const navHandler = (name: string) => {
         if (!selectionActive) return;
+        if (name === 'Y') {
+            setPeek(p => !p);
+            return;
+        }
+        if (wordPick) {
+            if (name === 'B') {
+                setWordPick(null);
+                return;
+            }
+            if (name === 'A') {
+                toggleWord();
+                return;
+            }
+            if (name === 'X') {
+                const line = regions[wordPick.index];
+                if (line && !line.pending) toggleDictionary(wordPick.index, line);
+                return;
+            }
+            if (name === 'DPAD_LEFT' || name === 'DPAD_RIGHT') {
+                const step = name === 'DPAD_LEFT' ? -1 : 1;
+                setWordPick(p => p ? { ...p, wordIdx: Math.min(p.tokens.length - 1, Math.max(0, p.wordIdx + step)) } : p);
+                return;
+            }
+            // Up and down leave the word strip and move between lines as usual.
+            if (name !== 'DPAD_UP' && name !== 'DPAD_DOWN') return;
+            setWordPick(null);
+        }
         if (name === 'B') {
             onExitSelection?.();
             return;
@@ -604,7 +694,16 @@ export const TranslatedTextOverlay: VFC<{
             if (idx === null) return;
             const region = regions[idx];
             if (!region || region.pending) return;
-            toggleDictionary(idx, region);
+            const tokens = tokenizeWords(region.text);
+            if (tokens.length > 1) openWordPick(idx, tokens);
+            else toggleDictionary(idx, region);
+            return;
+        }
+        if (name === 'X') {
+            const idx = highlightedIndex;
+            if (idx === null) return;
+            const region = regions[idx];
+            if (region && !region.pending) toggleDictionary(idx, region);
             return;
         }
         const dir = name === 'DPAD_UP' ? 'up' : name === 'DPAD_DOWN' ? 'down'
@@ -637,6 +736,8 @@ export const TranslatedTextOverlay: VFC<{
     useEffect(() => {
         if (!selectionActive) {
             setHighlightedIndex(null);
+            setWordPick(null);
+            setPeek(false);
             clearConfirm();
             return;
         }
@@ -893,45 +994,88 @@ export const TranslatedTextOverlay: VFC<{
                 </div>
             )}
 
-            {selectionActive && (
+            {selectionActive && !liveStatus && (
                 <div style={{
                     position: "absolute",
-                    top: "16px",
-                    left: "50%",
-                    transform: "translateX(-50%)",
+                    left: "16px",
+                    bottom: "16px",
                     display: "flex",
                     alignItems: "center",
-                    gap: "16px",
-                    background: "rgba(0, 0, 0, 0.8)",
-                    padding: "7px 16px",
-                    borderRadius: "16px",
+                    gap: "6px",
+                    background: "rgba(0, 0, 0, 0.7)",
+                    padding: "5px 10px",
+                    borderRadius: "14px",
                     color: "#ffffff",
-                    fontSize: "12px",
-                    fontFamily: '"Motiva Sans", system-ui, sans-serif',
+                    fontSize: "11px",
                     zIndex: 7004,
                     pointerEvents: "none",
-                    boxShadow: "0 2px 8px rgba(0,0,0,0.3)",
+                    boxShadow: "0 2px 8px rgba(0,0,0,0.2)",
                 }}>
-                    {([['D-pad', 'Navigate'], ['A', 'Add to dictionary'], ['B', 'Exit']] as const).map(([btn, label]) => (
-                        <span key={btn} style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                            <span style={{
-                                display: "inline-flex",
-                                alignItems: "center",
-                                justifyContent: "center",
-                                minWidth: "20px",
-                                height: "20px",
-                                padding: "0 6px",
-                                borderRadius: "6px",
-                                background: "rgba(255,255,255,0.16)",
-                                border: "1px solid rgba(255,255,255,0.4)",
-                                fontSize: "11px",
-                                fontWeight: 600,
-                            }}>{btn}</span>
-                            <span style={{ opacity: 0.85 }}>{label}</span>
-                        </span>
-                    ))}
+                    <BsBook style={{ fontSize: "12px", color: "#6fcf97", flexShrink: 0 }} />
+                    <span>Pick words</span>
                 </div>
             )}
+
+            {selectionActive && (() => {
+                const hi = highlightedIndex !== null ? regions[highlightedIndex] : null;
+                const hiSaved = highlightedIndex !== null && !!savedRegions[highlightedIndex];
+                const multiWord = !!hi && !hi.pending && tokenizeWords(hi.text).length > 1;
+                const peekLabel = peek ? 'Show labels' : 'Peek';
+                const lineLabel = (saved: boolean) => saved ? 'Remove line' : 'Save line';
+                const keys: Array<[string, string]> = wordPick
+                    ? [['D-pad', 'Word'], ['A', wordPick.saved[wordPick.wordIdx] ? 'Remove word' : (wordPick.translation === undefined ? 'Translating...' : wordPick.translation === null ? 'No translation' : 'Save word')], ['X', lineLabel(!!savedRegions[wordPick.index])], ['Y', peekLabel], ['B', 'Back']]
+                    : [['D-pad', 'Navigate'], ['A', multiWord ? 'Pick word' : (hiSaved ? 'Remove' : 'Save')], ...(multiWord ? [['X', lineLabel(hiSaved)] as [string, string]] : []), ['Y', peekLabel], ['B', 'Exit']];
+                const flat = (s: string) => s.replace(/\s+/g, ' ').trim();
+                return (
+                    <div style={{
+                        position: "absolute",
+                        top: "16px",
+                        left: "50%",
+                        transform: "translateX(-50%)",
+                        display: "flex",
+                        flexDirection: "column",
+                        alignItems: "center",
+                        gap: "6px",
+                        background: "rgba(0, 0, 0, 0.8)",
+                        padding: "8px 16px",
+                        borderRadius: "12px",
+                        color: "#ffffff",
+                        fontSize: "12px",
+                        fontFamily: '"Motiva Sans", system-ui, sans-serif',
+                        zIndex: 7004,
+                        pointerEvents: "none",
+                        boxShadow: "0 2px 8px rgba(0,0,0,0.3)",
+                    }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: "16px" }}>
+                            {keys.map(([btn, label]) => (
+                                <span key={btn} style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                                    <span style={{
+                                        display: "inline-flex",
+                                        alignItems: "center",
+                                        justifyContent: "center",
+                                        minWidth: "20px",
+                                        height: "20px",
+                                        padding: "0 6px",
+                                        borderRadius: "6px",
+                                        background: "rgba(255,255,255,0.16)",
+                                        border: "1px solid rgba(255,255,255,0.4)",
+                                        fontSize: "11px",
+                                        fontWeight: 600,
+                                    }}>{btn}</span>
+                                    <span style={{ opacity: 0.85 }}>{label}</span>
+                                </span>
+                            ))}
+                        </div>
+                        {hi && !hi.pending && (
+                            <div style={{ maxWidth: "70vw", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                                <span style={{ color: "#f2c94c", fontWeight: 600 }}>{flat(hi.text)}</span>
+                                <span style={{ opacity: 0.6 }}> → </span>
+                                <span style={{ color: "#6fcf97" }}>{flat(hi.translatedText || '')}</span>
+                            </div>
+                        )}
+                    </div>
+                );
+            })()}
 
             {/* Screenshot with Translations. Live mode has no image: the container is sized from the frame dimensions instead. */}
             {(imageData || liveBox) && (
@@ -975,6 +1119,8 @@ export const TranslatedTextOverlay: VFC<{
                         const pad = 4;
                         const gap = 2;
                         const imgWidth = (liveBox ? liveBox.width : imageDimensions.width) || getViewport().vw;
+                        const imgHeight = (liveBox ? liveBox.height : imageDimensions.height) || getViewport().vh;
+                        const markerSize = Math.max(10, Math.round(11 * generalFactor));
 
                         // Pre-compute scaled rects for collision detection
                         const scaled = regions.map(region => ({
@@ -1016,6 +1162,8 @@ export const TranslatedTextOverlay: VFC<{
                         return regions.map((region, index) => {
                             const fontSize = calculateFontSize(region, generalFactor, fontScale);
                             let displayText = region.translatedText || region.text;
+                            // Labels in the bottom quarter get the word strip above them, and the confirm bubble moves below.
+                            const stripAbove = scaled[index].top + scaled[index].height > imgHeight * 0.75;
 
                             // Redistribute text to fill original block height, minimising width
                             if (allowLabelGrowth && !region.pending) {
@@ -1112,6 +1260,8 @@ export const TranslatedTextOverlay: VFC<{
                                         whiteSpace: "pre-wrap",
 
                                         opacity: labelsStale ? 0.55 : 1,
+                                        // Not opacity: the fade-in animation's forwards fill would override an inline opacity.
+                                        visibility: peek ? 'hidden' : 'visible',
                                         transition: "opacity 0.15s ease",
 
                                         animation: "fadeInTranslation 0.2s ease-out forwards"
@@ -1139,15 +1289,20 @@ export const TranslatedTextOverlay: VFC<{
                                     {savedRegions[index] && !region.pending && (
                                         <div style={{
                                             position: 'absolute',
-                                            top: '50%',
-                                            left: '5px',
-                                            transform: 'translateY(-50%)',
-                                            width: '4px',
-                                            height: '4px',
+                                            top: `${-Math.round(markerSize * 0.4)}px`,
+                                            right: `${-Math.round(markerSize * 0.4)}px`,
+                                            width: `${markerSize}px`,
+                                            height: `${markerSize}px`,
                                             borderRadius: '50%',
                                             background: '#f2c94c',
+                                            boxShadow: '0 0 0 2px rgba(0,0,0,0.7)',
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            justifyContent: 'center',
                                             pointerEvents: 'none',
-                                        }} />
+                                        }}>
+                                            <BsCheckLg style={{ fontSize: `${Math.round(markerSize * 0.65)}px`, color: '#0a0a0a' }} />
+                                        </div>
                                     )}
                                     {selectionActive && highlightedIndex === index && !region.pending && (
                                         <div style={{
@@ -1162,7 +1317,9 @@ export const TranslatedTextOverlay: VFC<{
                                     {confirm && confirm.index === index && (
                                         <div style={{
                                             position: 'absolute',
-                                            bottom: 'calc(100% + 4px)',
+                                            ...(wordPick && wordPick.index === index && stripAbove
+                                                ? { top: 'calc(100% + 4px)' }
+                                                : { bottom: 'calc(100% + 4px)' }),
                                             left: '50%',
                                             transform: 'translateX(-50%)',
                                             zIndex: 10,
@@ -1185,6 +1342,57 @@ export const TranslatedTextOverlay: VFC<{
                                             pointerEvents: 'none',
                                         }}>
                                             <BsCheckLg /> {confirm.text}
+                                        </div>
+                                    )}
+                                    {wordPick && wordPick.index === index && (
+                                        <div style={{
+                                            position: 'absolute',
+                                            ...(stripAbove ? { bottom: 'calc(100% + 6px)' } : { top: 'calc(100% + 6px)' }),
+                                            ...(scaled[index].left + scaled[index].width / 2 > imgWidth / 2 ? { right: 0 } : { left: 0 }),
+                                            zIndex: 11,
+                                            display: 'flex',
+                                            flexWrap: 'wrap',
+                                            alignItems: 'center',
+                                            gap: '4px',
+                                            width: 'max-content',
+                                            minWidth: '100%',
+                                            maxWidth: '60vw',
+                                            background: 'rgba(20,20,20,0.96)',
+                                            border: '1px solid rgba(255,255,255,0.18)',
+                                            borderRadius: '6px',
+                                            boxShadow: '0 2px 10px rgba(0,0,0,0.5)',
+                                            padding: '5px 6px',
+                                            fontFamily: '"Motiva Sans", system-ui, sans-serif',
+                                            fontStyle: 'normal',
+                                            fontWeight: 400,
+                                            lineHeight: 'normal',
+                                            letterSpacing: 'normal',
+                                            textAlign: 'left',
+                                            pointerEvents: 'none',
+                                        }}>
+                                            {wordPick.tokens.map((w, i) => {
+                                                const current = i === wordPick.wordIdx;
+                                                return (
+                                                    <span key={i} style={{
+                                                        fontSize: '13px',
+                                                        padding: '1px 6px',
+                                                        borderRadius: '3px',
+                                                        background: current ? '#f2c94c' : 'transparent',
+                                                        color: current ? '#0a0a0a' : (wordPick.saved[i] ? '#f2c94c' : 'rgba(255,255,255,0.85)'),
+                                                        fontWeight: current ? 600 : 400,
+                                                    }}>{w}</span>
+                                                );
+                                            })}
+                                            <span style={{
+                                                fontSize: '13px',
+                                                color: wordPick.translation === null ? 'rgba(255,255,255,0.45)' : '#6fcf97',
+                                                marginLeft: '4px',
+                                                paddingLeft: '8px',
+                                                borderLeft: '1px solid rgba(255,255,255,0.18)',
+                                                whiteSpace: 'nowrap',
+                                            }}>
+                                                {wordPick.translation === undefined ? '...' : (wordPick.translation ?? 'no translation')}
+                                            </span>
                                         </div>
                                     )}
                                 </div>
@@ -1292,7 +1500,7 @@ export const TranslatedTextOverlay: VFC<{
 
 
 // Main image overlay component
-export const ImageOverlay: VFC<{ state: ImageState, onDismiss: () => void, onAddToDictionary?: (region: TranslatedRegion) => Promise<boolean> | void, onRemoveFromDictionary?: (region: TranslatedRegion) => Promise<boolean>, onGetSavedFlags?: (regions: TranslatedRegion[]) => Promise<boolean[]>, subscribeSelectionMode?: (cb: (active: boolean) => void) => void, unsubscribeSelectionMode?: (cb: (active: boolean) => void) => void, subscribeNavButton?: (cb: (name: string) => void) => void, unsubscribeNavButton?: (cb: (name: string) => void) => void, onExitSelection?: () => void, subscribeLiveHoldProgress?: (cb: (p: number | null) => void) => void, unsubscribeLiveHoldProgress?: (cb: (p: number | null) => void) => void }> = ({ state, onDismiss, onAddToDictionary, onRemoveFromDictionary, onGetSavedFlags, subscribeSelectionMode, unsubscribeSelectionMode, subscribeNavButton, unsubscribeNavButton, onExitSelection, subscribeLiveHoldProgress, unsubscribeLiveHoldProgress }) => {
+export const ImageOverlay: VFC<{ state: ImageState, onDismiss: () => void, onAddToDictionary?: (region: TranslatedRegion, pick?: WordPick) => Promise<boolean> | void, onRemoveFromDictionary?: (region: TranslatedRegion, word?: string) => Promise<boolean>, onGetSavedFlags?: (regions: TranslatedRegion[]) => Promise<boolean[]>, onCheckWordsSaved?: (words: string[]) => Promise<boolean[]>, onTranslateWord?: (word: string) => Promise<string | null>, subscribeSelectionMode?: (cb: (active: boolean) => void) => void, unsubscribeSelectionMode?: (cb: (active: boolean) => void) => void, subscribeNavButton?: (cb: (name: string) => void) => void, unsubscribeNavButton?: (cb: (name: string) => void) => void, onExitSelection?: () => void, subscribeLiveHoldProgress?: (cb: (p: number | null) => void) => void, unsubscribeLiveHoldProgress?: (cb: (p: number | null) => void) => void }> = ({ state, onDismiss, onAddToDictionary, onRemoveFromDictionary, onGetSavedFlags, onCheckWordsSaved, onTranslateWord, subscribeSelectionMode, unsubscribeSelectionMode, subscribeNavButton, unsubscribeNavButton, onExitSelection, subscribeLiveHoldProgress, unsubscribeLiveHoldProgress }) => {
     const [visible, setVisible] = useState<boolean>(false);
     const [imageData, setImageData] = useState<string>("");
     const [regions, setRegions] = useState<TranslatedRegion[]>([]);
@@ -1391,6 +1599,8 @@ export const ImageOverlay: VFC<{ state: ImageState, onDismiss: () => void, onAdd
             onAddToDictionary={onAddToDictionary}
             onRemoveFromDictionary={onRemoveFromDictionary}
             onGetSavedFlags={onGetSavedFlags}
+            onCheckWordsSaved={onCheckWordsSaved}
+            onTranslateWord={onTranslateWord}
             subscribeSelectionMode={subscribeSelectionMode}
             unsubscribeSelectionMode={unsubscribeSelectionMode}
             subscribeNavButton={subscribeNavButton}

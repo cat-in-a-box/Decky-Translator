@@ -6,6 +6,7 @@ import sys
 import traceback
 import subprocess
 import signal
+import pwd
 import time
 from datetime import datetime
 from pathlib import Path
@@ -3353,12 +3354,14 @@ class Plugin:
             logger.error(f"Error deleting translation cache entry: {e}")
             return {"success": False, "error": str(e)}
 
-    async def add_dictionary_entry(self, source_lang, target_lang, source_text, translation, provider="", note=""):
+    async def add_dictionary_entry(self, source_lang, target_lang, source_text, translation, provider="", note="",
+                                   context="", app_id=0, app_name=""):
         try:
             if not self._dictionary:
                 return {"success": False}
             await asyncio.to_thread(
-                self._dictionary.add, source_lang, target_lang, source_text, translation, provider, note
+                self._dictionary.add, source_lang, target_lang, source_text, translation, provider, note,
+                context, app_id, app_name
             )
             return {"success": True}
         except Exception as e:
@@ -3377,16 +3380,79 @@ class Plugin:
             logger.error(f"Error removing dictionary entry: {e}")
             return {"success": False, "error": str(e)}
 
-    async def set_dictionary_note(self, source_lang, target_lang, source_text, note):
+    async def update_dictionary_entry(self, source_lang, target_lang, source_text, translation, note):
         try:
             if not self._dictionary:
                 return {"success": False}
             await asyncio.to_thread(
-                self._dictionary.set_note, source_lang, target_lang, source_text, note
+                self._dictionary.update_entry, source_lang, target_lang, source_text, translation, note
             )
             return {"success": True}
         except Exception as e:
-            logger.error(f"Error setting dictionary note: {e}")
+            logger.error(f"Error updating dictionary entry: {e}")
+            return {"success": False, "error": str(e)}
+
+    async def record_dictionary_review(self, source_lang, target_lang, source_text, knew):
+        try:
+            if not self._dictionary:
+                return {"success": False}
+            result = await asyncio.to_thread(
+                self._dictionary.record_review, source_lang, target_lang, source_text, bool(knew)
+            )
+            if result is None:
+                return {"success": False}
+            return {"success": True, **result}
+        except Exception as e:
+            logger.error(f"Error recording dictionary review: {e}")
+            return {"success": False, "error": str(e)}
+
+    async def set_dictionary_learned(self, source_lang, target_lang, source_text, learned):
+        try:
+            if not self._dictionary:
+                return {"success": False}
+            await asyncio.to_thread(
+                self._dictionary.set_learned, source_lang, target_lang, source_text, bool(learned)
+            )
+            return {"success": True}
+        except Exception as e:
+            logger.error(f"Error setting dictionary learned flag: {e}")
+            return {"success": False, "error": str(e)}
+
+    async def get_dictionary_stats(self):
+        try:
+            if not self._dictionary:
+                return None
+            return await asyncio.to_thread(self._dictionary.stats)
+        except Exception as e:
+            logger.error(f"Error getting dictionary stats: {e}")
+            return None
+
+    async def export_dictionary(self, fmt="anki", app_id=0):
+        try:
+            if not self._dictionary:
+                return {"success": False}
+            text, count = await asyncio.to_thread(self._dictionary.export_text, fmt, app_id)
+            home = os.environ.get("DECKY_USER_HOME", getattr(decky_plugin, "DECKY_USER_HOME", "") or "/home/deck")
+            docs_dir = os.path.join(home, "Documents")
+            created_docs = not os.path.isdir(docs_dir)
+            out_dir = os.path.join(docs_dir, "Decky Translator")
+            os.makedirs(out_dir, exist_ok=True)
+            ext = "txt" if fmt == "anki" else "csv"
+            suffix = f"-{int(app_id)}" if app_id else ""
+            path = os.path.join(out_dir, f"dictionary-{datetime.now().strftime('%Y-%m-%d')}{suffix}.{ext}")
+            with open(path, "w", encoding="utf-8", newline="") as f:
+                f.write(text)
+            # The plugin runs as root; hand the file to the deck user so it's editable from desktop mode.
+            try:
+                user = os.environ.get("DECKY_USER", getattr(decky_plugin, "DECKY_USER", "") or "deck")
+                pw = pwd.getpwnam(user)
+                for p in ([docs_dir] if created_docs else []) + [out_dir, path]:
+                    os.chown(p, pw.pw_uid, pw.pw_gid)
+            except Exception as e:
+                logger.warning(f"Could not chown dictionary export: {e}")
+            return {"success": True, "path": path, "count": count}
+        except Exception as e:
+            logger.error(f"Error exporting dictionary: {e}")
             return {"success": False, "error": str(e)}
 
     async def get_dictionary_entries(self, limit: int = 50000):
