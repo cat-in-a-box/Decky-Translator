@@ -1140,7 +1140,7 @@ export const TabTranslation: VFC<TabTranslationProps> = ({ scrollTarget, onScrol
                                     <Dropdown
                                         rgOptions={[
                                             { label: <span style={{ display: "flex", alignItems: "center", height: "20px", lineHeight: "20px" }}><span>NLLB-200</span><span style={{ fontSize: "10px", opacity: 0.7, marginLeft: "4px", transform: "translateY(2px)" }}>(all languages)</span></span>, data: "nllb" },
-                                            { label: <span style={{ display: "flex", alignItems: "center", height: "20px", lineHeight: "20px" }}><span>Sugoi V4</span><span style={{ fontSize: "10px", opacity: 0.7, marginLeft: "4px", transform: "translateY(2px)" }}>(Japanese -> English)</span></span>, data: "sugoi" },
+                                            { label: <span style={{ display: "flex", alignItems: "center", height: "20px", lineHeight: "20px" }}><span>Sugoi V4</span><span style={{ fontSize: "10px", opacity: 0.7, marginLeft: "4px", transform: "translateY(2px)" }}>(Japanese → English)</span></span>, data: "sugoi" },
                                         ]}
                                         selectedOption={settings.ct2Model}
                                         onChange={(option) => updateSetting('ct2Model', option.data, 'On-device model')}
