@@ -555,7 +555,8 @@ export class GameTranslatorLogic {
     // Fires on a single press of either separately-bound button.
     private handleAssignedButton = (name: string): void => {
         if (!this.enabled) return;
-        if (this.pauseButton !== 'none' && name === this.pauseButton) {
+        // While the dictionary is hidden a leftover Pick Words binding must fall through to Hide / Show Labels.
+        if (this.pauseButton !== 'none' && name === this.pauseButton && this.imageState.isDictionaryEnabled()) {
             this.toggleSelectionMode();
             return;
         }
@@ -1236,6 +1237,10 @@ export class GameTranslatorLogic {
 
     setAllowLabelGrowth = (allow: boolean): void => {
         this.imageState.setAllowLabelGrowth(allow);
+    }
+
+    setDictionaryEnabled = (enabled: boolean): void => {
+        this.imageState.setDictionaryEnabled(enabled);
     }
 
     setTranslatedTextAlignment = (alignment: 'left' | 'right' | 'center' | 'justify'): void => {

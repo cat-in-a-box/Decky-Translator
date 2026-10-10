@@ -46,6 +46,7 @@ export interface Settings {
     translationCacheEnabled: boolean;
     customBinding: CustomBinding | null;
     translationMode: 'screenshot' | 'live';
+    dictionaryEnabled: boolean;
 }
 
 // Define action types
@@ -95,6 +96,7 @@ const initialSettings: Settings = {
     translationCacheEnabled: true,
     customBinding: null,
     translationMode: 'screenshot',
+    dictionaryEnabled: false,
 };
 
 // Create the reducer
@@ -179,6 +181,7 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                     translationCacheEnabled: serverSettings.translation_cache_enabled ?? true,
                     customBinding: serverSettings.custom_binding ?? null,
                     translationMode: serverSettings.translation_mode ?? 'screenshot',
+                    dictionaryEnabled: serverSettings.dictionary_enabled ?? false,
                 };
 
                 // Update settings in context
@@ -213,6 +216,7 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                 logic.setTranslatedTextFontStyle(serverSettings.translated_text_font_style ?? 'normal');
                 logic.setHideIdenticalTranslations(serverSettings.hide_identical_translations ?? false);
                 logic.setAllowLabelGrowth(serverSettings.allow_label_growth ?? false);
+                logic.setDictionaryEnabled(serverSettings.dictionary_enabled ?? false);
 
                 logger.info('SettingsContext', 'All settings loaded successfully');
                 logger.logObject('SettingsContext', 'Settings', mappedSettings);
@@ -272,7 +276,8 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                 customRecognitionSettings: 'custom_recognition_settings',
                 translationCacheEnabled: 'translation_cache_enabled',
                 customBinding: 'custom_binding',
-                translationMode: 'translation_mode'
+                translationMode: 'translation_mode',
+                dictionaryEnabled: 'dictionary_enabled'
             };
 
             // Skip settings that don't need to be saved to backend
@@ -341,6 +346,9 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                     break;
                 case 'allowLabelGrowth':
                     logic.setAllowLabelGrowth(value);
+                    break;
+                case 'dictionaryEnabled':
+                    logic.setDictionaryEnabled(value);
                     break;
                 case 'ocrProvider':
                     logic.setOcrProvider(value);

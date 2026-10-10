@@ -2147,6 +2147,8 @@ class Plugin:
                 "custom_recognition_settings": self._settings.get_setting("custom_recognition_settings", False),
                 "translation_cache_enabled": self._translation_cache_enabled,
                 "custom_binding": self._settings.get_setting("custom_binding", None),
+                # No UI toggle and no default written to the file: the dictionary stays hidden unless set by hand.
+                "dictionary_enabled": self._settings.get_setting("dictionary_enabled", False),
             }
             return settings
         except Exception as e:

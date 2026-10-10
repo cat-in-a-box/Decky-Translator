@@ -262,7 +262,8 @@ export const TabControls: VFC<TabControlsProps> = ({ inputDiagnostics }) => {
     const mainTokens = settings.inputMode === InputMode.CUSTOM
         ? bindingTokens(settings.customBinding)
         : inputModeButtons(settings.inputMode);
-    const pauseTokens = secondaryTokens(settings.pauseButton, settings.pauseCustomBinding);
+    // A Pick Words binding left over while the dictionary is hidden must not block buttons the user can see.
+    const pauseTokens = settings.dictionaryEnabled ? secondaryTokens(settings.pauseButton, settings.pauseCustomBinding) : [];
     const toggleTokens = secondaryTokens(settings.toggleLabelsButton, settings.toggleCustomBinding);
 
     // Clash only on an exact-same binding; a single button that's just part of another slot's combo is a deliberate chord.
@@ -273,7 +274,8 @@ export const TabControls: VFC<TabControlsProps> = ({ inputDiagnostics }) => {
         // The dropdown hides conflicts, but calibration bypasses it -- reject a detected button/key already bound elsewhere.
         const rt = resultTokens(matchedMode, descriptor);
         if (sameBinding(rt, pauseTokens) || sameBinding(rt, toggleTokens)) {
-            toaster.toast({ title: 'Button already in use', body: 'That button or key is assigned to Pick Words or Hide / Show Labels. Clear it there first.', duration: 3000 });
+            const usedBy = settings.dictionaryEnabled ? 'Pick Words or Hide / Show Labels' : 'Hide / Show Labels';
+            toaster.toast({ title: 'Button already in use', body: `That button or key is assigned to ${usedBy}. Clear it there first.`, duration: 3000 });
             return;
         }
         if (matchedMode !== null && matchedMode !== undefined) {
@@ -408,6 +410,7 @@ export const TabControls: VFC<TabControlsProps> = ({ inputDiagnostics }) => {
                     </Field>
                 </PanelSectionRow>
 
+                {settings.dictionaryEnabled && (
                 <PanelSectionRow>
                     <Field
                         label="Pick Words"
@@ -433,6 +436,7 @@ export const TabControls: VFC<TabControlsProps> = ({ inputDiagnostics }) => {
                         </Focusable>
                     </Field>
                 </PanelSectionRow>
+                )}
 
                 <PanelSectionRow>
                     <Field

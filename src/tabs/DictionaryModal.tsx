@@ -764,16 +764,17 @@ export const DictionaryModal: VFC<{ closeModal?: () => void }> = ({ closeModal }
     );
 };
 
-export const useDictionaryDue = () => {
+export const useDictionaryDue = (enabled: boolean) => {
     const [due, setDue] = useState(0);
     const mounted = useRef(true);
     const refresh = () => {
+        if (!enabled) return;
         call<[], Stats | null>('get_dictionary_stats').then((s) => { if (mounted.current) setDue(s?.due ?? 0); }).catch(() => {});
     };
     useEffect(() => {
         mounted.current = true;
         refresh();
         return () => { mounted.current = false; };
-    }, []);
+    }, [enabled]);
     return { due, refresh };
 };

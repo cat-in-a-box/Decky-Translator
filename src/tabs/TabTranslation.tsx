@@ -101,7 +101,7 @@ const ApiKeyModal: VFC<{
 const CACHE_ENTRY_LIMIT = 50000;
 const CACHE_PAGE_SIZE = 100;
 
-const CacheEntriesModal: VFC<{ closeModal?: () => void; onCleared?: () => void }> = ({ closeModal, onCleared }) => {
+const CacheEntriesModal: VFC<{ closeModal?: () => void; onCleared?: () => void; dictionaryEnabled: boolean }> = ({ closeModal, onCleared, dictionaryEnabled }) => {
     const [entries, setEntries] = useState<any[] | null>(null);
     const [filter, setFilter] = useState<"all" | "unique" | "identical">("all");
     const [page, setPage] = useState(0);
@@ -122,6 +122,7 @@ const CacheEntriesModal: VFC<{ closeModal?: () => void; onCleared?: () => void }
         call<[number], any[]>('get_translation_cache_entries', CACHE_ENTRY_LIMIT)
             .then((rows) => setEntries(rows || []))
             .catch(() => setEntries([]));
+        if (!dictionaryEnabled) return;
         call<[], any[]>('get_dictionary_keys')
             .then((keys) => setSavedSet(new Set((keys || []).map(k => dictKey(k)))))
             .catch(() => {});
@@ -280,12 +281,14 @@ const CacheEntriesModal: VFC<{ closeModal?: () => void; onCleared?: () => void }
                                             <span style={{ color: "#6fcf97", fontStyle: "italic", fontSize: "11px", flex: "1 1 auto", minWidth: 0 }}>{e.translation}</span>
                                         </div>
                                     </Focusable>
-                                    <DialogButton
-                                        onClick={() => toggleSaved(e)}
-                                        style={{ minWidth: "32px", width: "32px", height: "32px", padding: "0", flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center" }}
-                                    >
-                                        {savedSet.has(dictKey(e)) ? <BsStarFill style={{ color: "#f2c94c" }} /> : <BsStar />}
-                                    </DialogButton>
+                                    {dictionaryEnabled && (
+                                        <DialogButton
+                                            onClick={() => toggleSaved(e)}
+                                            style={{ minWidth: "32px", width: "32px", height: "32px", padding: "0", flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center" }}
+                                        >
+                                            {savedSet.has(dictKey(e)) ? <BsStarFill style={{ color: "#f2c94c" }} /> : <BsStar />}
+                                        </DialogButton>
+                                    )}
                                     <DialogButton
                                         onClick={() => removeEntry(e)}
                                         style={{ minWidth: "32px", width: "32px", height: "32px", padding: "0", flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center" }}
@@ -1277,7 +1280,7 @@ export const TabTranslation: VFC<TabTranslationProps> = ({ scrollTarget, onScrol
                     <PanelSectionRow>
                         <ButtonItem
                             layout="below"
-                            onClick={() => showModal(<CacheEntriesModal onCleared={refreshCacheStats} />)}
+                            onClick={() => showModal(<CacheEntriesModal onCleared={refreshCacheStats} dictionaryEnabled={settings.dictionaryEnabled} />)}
                         >
                             View Cached Translations
                         </ButtonItem>

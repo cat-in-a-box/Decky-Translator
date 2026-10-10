@@ -84,13 +84,14 @@ export class ImageState {
     private labelsStale: boolean = false;
     private liveStatus: 'starting' | 'on' | null = null;
     private userHidden: boolean = false;
-    private onStateChangedListeners: Array<(visible: boolean, imageData: string, regions: TranslatedRegion[], loading: boolean, processingStep: string, processingDetail: string, processingIsError: boolean, translationsVisible: boolean, fontScale: number, allowLabelGrowth: boolean, translatedTextAlignment: HorizontalTextAlignment, translatedTextFontFamily: string, translatedTextFontStyle: FontStyleOption, liveMode: boolean, liveFrameDims: { width: number; height: number } | null, labelsStale: boolean, liveStatus: 'starting' | 'on' | null, userHidden: boolean) => void> = [];
+    private dictionaryEnabled: boolean = false;
+    private onStateChangedListeners: Array<(visible: boolean, imageData: string, regions: TranslatedRegion[], loading: boolean, processingStep: string, processingDetail: string, processingIsError: boolean, translationsVisible: boolean, fontScale: number, allowLabelGrowth: boolean, translatedTextAlignment: HorizontalTextAlignment, translatedTextFontFamily: string, translatedTextFontStyle: FontStyleOption, liveMode: boolean, liveFrameDims: { width: number; height: number } | null, labelsStale: boolean, liveStatus: 'starting' | 'on' | null, userHidden: boolean, dictionaryEnabled: boolean) => void> = [];
 
-    onStateChanged(callback: (visible: boolean, imageData: string, regions: TranslatedRegion[], loading: boolean, processingStep: string, processingDetail: string, processingIsError: boolean, translationsVisible: boolean, fontScale: number, allowLabelGrowth: boolean, translatedTextAlignment: HorizontalTextAlignment, translatedTextFontFamily: string, translatedTextFontStyle: FontStyleOption, liveMode: boolean, liveFrameDims: { width: number; height: number } | null, labelsStale: boolean, liveStatus: 'starting' | 'on' | null, userHidden: boolean) => void): void {
+    onStateChanged(callback: (visible: boolean, imageData: string, regions: TranslatedRegion[], loading: boolean, processingStep: string, processingDetail: string, processingIsError: boolean, translationsVisible: boolean, fontScale: number, allowLabelGrowth: boolean, translatedTextAlignment: HorizontalTextAlignment, translatedTextFontFamily: string, translatedTextFontStyle: FontStyleOption, liveMode: boolean, liveFrameDims: { width: number; height: number } | null, labelsStale: boolean, liveStatus: 'starting' | 'on' | null, userHidden: boolean, dictionaryEnabled: boolean) => void): void {
         this.onStateChangedListeners.push(callback);
     }
 
-    offStateChanged(callback: (visible: boolean, imageData: string, regions: TranslatedRegion[], loading: boolean, processingStep: string, processingDetail: string, processingIsError: boolean, translationsVisible: boolean, fontScale: number, allowLabelGrowth: boolean, translatedTextAlignment: HorizontalTextAlignment, translatedTextFontFamily: string, translatedTextFontStyle: FontStyleOption, liveMode: boolean, liveFrameDims: { width: number; height: number } | null, labelsStale: boolean, liveStatus: 'starting' | 'on' | null, userHidden: boolean) => void): void {
+    offStateChanged(callback: (visible: boolean, imageData: string, regions: TranslatedRegion[], loading: boolean, processingStep: string, processingDetail: string, processingIsError: boolean, translationsVisible: boolean, fontScale: number, allowLabelGrowth: boolean, translatedTextAlignment: HorizontalTextAlignment, translatedTextFontFamily: string, translatedTextFontStyle: FontStyleOption, liveMode: boolean, liveFrameDims: { width: number; height: number } | null, labelsStale: boolean, liveStatus: 'starting' | 'on' | null, userHidden: boolean, dictionaryEnabled: boolean) => void): void {
         const index = this.onStateChangedListeners.indexOf(callback);
         if (index !== -1) {
             this.onStateChangedListeners.splice(index, 1);
@@ -202,6 +203,15 @@ export class ImageState {
 
     getAllowLabelGrowth(): boolean {
         return this.allowLabelGrowth;
+    }
+
+    setDictionaryEnabled(enabled: boolean): void {
+        this.dictionaryEnabled = enabled;
+        this.notifyListeners();
+    }
+
+    isDictionaryEnabled(): boolean {
+        return this.dictionaryEnabled;
     }
 
     setTranslatedTextAlignment(alignment: HorizontalTextAlignment): void {
@@ -336,7 +346,7 @@ export class ImageState {
 
     private notifyListeners(): void {
         for (const callback of this.onStateChangedListeners) {
-            callback(this.visible, this.imageData, this.translatedRegions, this.loading, this.processingStep, this.processingDetail, this.processingIsError, this.translationsVisible, this.fontScale, this.allowLabelGrowth, this.translatedTextAlignment, this.translatedTextFontFamily, this.translatedTextFontStyle, this.liveMode, this.liveFrameDims, this.labelsStale, this.liveStatus, this.userHidden);
+            callback(this.visible, this.imageData, this.translatedRegions, this.loading, this.processingStep, this.processingDetail, this.processingIsError, this.translationsVisible, this.fontScale, this.allowLabelGrowth, this.translatedTextAlignment, this.translatedTextFontFamily, this.translatedTextFontStyle, this.liveMode, this.liveFrameDims, this.labelsStale, this.liveStatus, this.userHidden, this.dictionaryEnabled);
         }
     }
 
@@ -1519,6 +1529,7 @@ export const ImageOverlay: VFC<{ state: ImageState, onDismiss: () => void, onAdd
     const [labelsStale, setLabelsStale] = useState<boolean>(false);
     const [liveStatus, setLiveStatus] = useState<'starting' | 'on' | null>(null);
     const [userHidden, setUserHidden] = useState<boolean>(false);
+    const [dictionaryEnabled, setDictionaryEnabled] = useState<boolean>(false);
 
     useEffect(() => {
         logger.debug('ImageOverlay', 'useEffect mounting, registering state listener');
@@ -1541,7 +1552,8 @@ export const ImageOverlay: VFC<{ state: ImageState, onDismiss: () => void, onAdd
             currentLiveFrameDims: { width: number; height: number } | null,
             currentLabelsStale: boolean,
             currentLiveStatus: 'starting' | 'on' | null,
-            currentUserHidden: boolean
+            currentUserHidden: boolean,
+            currentDictionaryEnabled: boolean
         ) => {
             logger.debug('ImageOverlay', `State changed - visible=${isVisible}, imgData.length=${imgData?.length || 0}, regions=${textRegions?.length || 0}`);
             setVisible(isVisible);
@@ -1562,6 +1574,7 @@ export const ImageOverlay: VFC<{ state: ImageState, onDismiss: () => void, onAdd
             setLabelsStale(currentLabelsStale);
             setLiveStatus(currentLiveStatus);
             setUserHidden(currentUserHidden);
+            setDictionaryEnabled(currentDictionaryEnabled);
         };
 
         state.onStateChanged(handleStateChanged);
@@ -1596,11 +1609,11 @@ export const ImageOverlay: VFC<{ state: ImageState, onDismiss: () => void, onAdd
             labelsStale={labelsStale}
             liveStatus={liveStatus}
             userHidden={userHidden}
-            onAddToDictionary={onAddToDictionary}
-            onRemoveFromDictionary={onRemoveFromDictionary}
-            onGetSavedFlags={onGetSavedFlags}
-            onCheckWordsSaved={onCheckWordsSaved}
-            onTranslateWord={onTranslateWord}
+            onAddToDictionary={dictionaryEnabled ? onAddToDictionary : undefined}
+            onRemoveFromDictionary={dictionaryEnabled ? onRemoveFromDictionary : undefined}
+            onGetSavedFlags={dictionaryEnabled ? onGetSavedFlags : undefined}
+            onCheckWordsSaved={dictionaryEnabled ? onCheckWordsSaved : undefined}
+            onTranslateWord={dictionaryEnabled ? onTranslateWord : undefined}
             subscribeSelectionMode={subscribeSelectionMode}
             unsubscribeSelectionMode={unsubscribeSelectionMode}
             subscribeNavButton={subscribeNavButton}
