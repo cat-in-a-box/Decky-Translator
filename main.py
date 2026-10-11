@@ -222,7 +222,6 @@ logger.info(f"Decky Translator v{_plugin_version} starting")
 
 
 import threading
-import queue
 import fcntl
 import struct
 import select
@@ -291,7 +290,6 @@ class HidrawButtonMonitor:
         self.device_pid = None  # Track which product we connected to
         self.running = False
         self.thread = None
-        self.event_queue = queue.Queue(maxsize=100)
         self.current_buttons = set()
         self.last_buttons_l = 0
         self.last_buttons_h = 0
@@ -313,41 +311,46 @@ class HidrawButtonMonitor:
         steamdeck_candidates = []
         other_valve_candidates = []
 
-        for i in range(10):
-            path = f'/dev/hidraw{i}'
+        try:
+            # Numeric order, so hidraw10 sorts after hidraw9 and "last candidate" stays the newest node.
+            names = sorted(os.listdir('/sys/class/hidraw'), key=lambda n: (len(n), n))
+        except OSError:
+            names = []
+        for name in names:
+            path = f'/dev/{name}'
             if os.path.exists(path):
-                uevent_path = f'/sys/class/hidraw/hidraw{i}/device/uevent'
+                uevent_path = f'/sys/class/hidraw/{name}/device/uevent'
                 try:
                     with open(uevent_path, 'r') as f:
                         content = f.read().upper()
                         if '28DE' not in content:
                             continue
                         if '1205' in content:
-                            steamdeck_candidates.append((i, path))
+                            steamdeck_candidates.append((name, path))
                             logger.debug(f"Found Steam Deck controller candidate at {path}")
                         elif '12FB' in content:
-                            other_valve_candidates.append((i, path))
+                            other_valve_candidates.append((name, path))
                             logger.debug(f"Found InputPlumber virtual controller candidate at {path}")
                         else:
                             # Valve devices use non-standard HID protocols - let evdev handle them
                             logger.debug(f"Skipping unsupported Valve hidraw at {path}")
                 except Exception as e:
-                    logger.debug(f"Cannot read uevent for hidraw{i}: {e}")
+                    logger.debug(f"Cannot read uevent for {name}: {e}")
 
         # Prefer real Steam Deck controller (interface :1.2)
         if steamdeck_candidates:
-            for i, path in steamdeck_candidates:
+            for name, path in steamdeck_candidates:
                 try:
-                    link_target = os.readlink(f'/sys/class/hidraw/hidraw{i}')
+                    link_target = os.readlink(f'/sys/class/hidraw/{name}')
                     if ':1.2/' in link_target:
                         logger.info(f"Found Steam Deck gamepad interface at {path} (interface 1.2)")
                         self.device_pid = self.STEAMDECK_PID
                         return path
                 except Exception as e:
-                    logger.debug(f"Cannot read symlink for hidraw{i}: {e}")
+                    logger.debug(f"Cannot read symlink for {name}: {e}")
 
             # Fallback: try data availability
-            for i, path in steamdeck_candidates:
+            for _name, path in steamdeck_candidates:
                 try:
                     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
                     try:
@@ -372,7 +375,7 @@ class HidrawButtonMonitor:
 
         # Try InputPlumber / other Valve virtual devices
         if other_valve_candidates:
-            for i, path in other_valve_candidates:
+            for _name, path in other_valve_candidates:
                 try:
                     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
                     try:
@@ -395,7 +398,7 @@ class HidrawButtonMonitor:
             self.device_pid = self.INPUTPLUMBER_PID
             return path
 
-        logger.info("No supported Valve hidraw device found; relying on evdev only")
+        logger.info("No built-in Steam Deck controller found, using external controller input only")
         return None
 
     def send_feature_report(self, data):
@@ -464,7 +467,8 @@ class HidrawButtonMonitor:
             return True
 
         if not self.initialize_device():
-            logger.error("Failed to initialize device, cannot start monitor")
+            if self.device_path is not None:
+                logger.error("Failed to initialize device, cannot start monitor")
             return False
 
         self.running = True
@@ -545,7 +549,7 @@ class HidrawButtonMonitor:
         self.device_pid = None
 
     def _process_packet(self, data):
-        """Parse HID packet and generate button events."""
+        """Parse a HID packet and update the held button set."""
         # Parse button states from packet
         buttons_l = struct.unpack('<I', data[8:12])[0]
         buttons_h = struct.unpack('<I', data[12:16])[0]
@@ -554,7 +558,6 @@ class HidrawButtonMonitor:
         if buttons_l == self.last_buttons_l and buttons_h == self.last_buttons_h:
             return
 
-        timestamp = time.time()
         new_buttons = set()
 
         # Check ButtonsL
@@ -567,57 +570,11 @@ class HidrawButtonMonitor:
             if buttons_h & mask:
                 new_buttons.add(name)
 
-        # Generate events for changed buttons
         with self.lock:
-            # Buttons that were released
-            for button in self.current_buttons - new_buttons:
-                event = {
-                    "button": button,
-                    "pressed": False,
-                    "timestamp": timestamp
-                }
-                try:
-                    self.event_queue.put_nowait(event)
-                except queue.Full:
-                    # Queue full, discard oldest
-                    try:
-                        self.event_queue.get_nowait()
-                        self.event_queue.put_nowait(event)
-                    except:
-                        pass
-
-            # Buttons that were pressed
-            for button in new_buttons - self.current_buttons:
-                event = {
-                    "button": button,
-                    "pressed": True,
-                    "timestamp": timestamp
-                }
-                try:
-                    self.event_queue.put_nowait(event)
-                except queue.Full:
-                    try:
-                        self.event_queue.get_nowait()
-                        self.event_queue.put_nowait(event)
-                    except:
-                        pass
-
             self.current_buttons = new_buttons
 
         self.last_buttons_l = buttons_l
         self.last_buttons_h = buttons_h
-
-    def get_events(self, max_events=10):
-        """Get pending button events from the queue."""
-        events = []
-        with self.lock:
-            for _ in range(max_events):
-                try:
-                    event = self.event_queue.get_nowait()
-                    events.append(event)
-                except queue.Empty:
-                    break
-        return events
 
     def get_button_state(self):
         """Get the current complete button state (all currently pressed buttons)."""
@@ -632,7 +589,6 @@ class HidrawButtonMonitor:
                 "initialized": self.initialized,
                 "device_path": self.device_path,
                 "error_count": self.error_count,
-                "queue_size": self.event_queue.qsize(),
                 "current_buttons": list(self.current_buttons),
                 "last_buttons_l": hex(self.last_buttons_l),
                 "last_buttons_h": hex(self.last_buttons_h),
@@ -1308,6 +1264,8 @@ class ButtonCalibrator:
         frozenset(["LEFT_PAD_TOUCH", "RIGHT_PAD_TOUCH"]): 6,
     }
 
+    _PAD_TOUCH_TOKENS = frozenset(["LEFT_PAD_TOUCH", "RIGHT_PAD_TOUCH"])
+
     def __init__(self, controller_state_fn):
         self.lock = threading.Lock()
         self.thread = None
@@ -1482,6 +1440,9 @@ class ButtonCalibrator:
         except Exception:
             tokens = set()
         tokens.discard("CUSTOM_SHORTCUT")
+        # A thumb resting on a pad during calibration would otherwise end up inside the binding.
+        if tokens - self._PAD_TOUCH_TOKENS:
+            tokens -= self._PAD_TOUCH_TOKENS
         keys = {k for k in (self._held_keys() - self._baseline_keys) if k < 0x100}
 
         labels = []
@@ -1771,7 +1732,7 @@ class Plugin:
     _settings = None
     _input_language: str = "auto"  # Default to auto-detect
     _target_language: str = "en"
-    _input_mode: int = 0  # 0 = both touchpads, 1 = left touchpad, 2 = right touchpad
+    _input_mode: int = 0  # InputMode.L4_BUTTON in src/Input.tsx
     _hold_time_translate: int = 1000  # Default to 1 second
     _hold_time_dismiss: int = 500  # Default to 0.5 seconds for dismissal
     _confidence_threshold: float = 0.6  # Default confidence threshold
@@ -3653,17 +3614,6 @@ class Plugin:
             logger.error(f"Error stopping hidraw monitor: {e}")
             return {"success": False, "error": str(e)}
 
-    async def get_hidraw_events(self, max_events: int = 10):
-        """Get pending button events from the hidraw monitor."""
-        try:
-            if self._hidraw_monitor and self._hidraw_monitor.running:
-                events = self._hidraw_monitor.get_events(max_events)
-                return {"success": True, "events": events}
-            return {"success": False, "events": [], "error": "Monitor not running"}
-        except Exception as e:
-            logger.error(f"Error getting hidraw events: {e}")
-            return {"success": False, "events": [], "error": str(e)}
-
     async def get_hidraw_button_state(self):
         """Get the current complete button state from both monitors.
 
@@ -4162,7 +4112,7 @@ class Plugin:
             if self._hidraw_monitor.start():
                 logger.info("Hidraw button monitor started")
             else:
-                logger.warning("Failed to start hidraw button monitor")
+                logger.info("Hidraw button monitor not started")
 
             # Start evdev monitor for external gamepads
             if EVDEV_AVAILABLE:

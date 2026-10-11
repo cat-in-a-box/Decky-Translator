@@ -62,7 +62,7 @@ type SettingsAction =
 const initialSettings: Settings = {
     inputLanguage: "",
     targetLanguage: "",
-    inputMode: InputMode.L5_BUTTON,  // Default to L5 back button
+    inputMode: InputMode.L4_BUTTON,  // Matches the backend default
     enabled: true,
     initialized: false,
     holdTimeTranslate: 1000, // Default to 1 second (1000ms)
