@@ -2017,7 +2017,8 @@ class Plugin:
             elif key == "ct2_model":
                 self._ct2_model = value
                 if self._provider_manager:
-                    self._provider_manager.set_ct2_model(value)
+                    # Unloading waits on any translation holding the worker lock, so keep it off the event loop.
+                    await asyncio.to_thread(self._provider_manager.set_ct2_model, value)
             elif key == "pause_game_on_overlay":
                 self._pause_game_on_overlay = value
             elif key == "quick_toggle_enabled":
@@ -2420,7 +2421,8 @@ class Plugin:
             if mode == "quick":
                 if not self._provider_manager:
                     return {"path": "", "motion": "unavailable"}
-                frame = self._provider_manager.get_capture_hash()
+                # On a dead helper this stops it and can wait up to 2.5 s, so keep it off the event loop.
+                frame = await asyncio.to_thread(self._provider_manager.get_capture_hash)
                 if frame is None:
                     if self._provider_manager.get_capture_status() == "unavailable":
                         return {"path": "", "motion": "unavailable"}
@@ -2508,7 +2510,7 @@ class Plugin:
                 if digest == self._live_last_clean_md5:
                     return {"path": screenshot_path, "width": width, "height": height, "unchanged": True}
                 self._live_last_clean_md5 = digest
-                frame = self._provider_manager.get_capture_hash() if self._provider_manager else None
+                frame = await asyncio.to_thread(self._provider_manager.get_capture_hash) if self._provider_manager else None
                 self._live_sig_at_capture = frame[0] if frame else None
                 # No changed_blocks: composited signatures see our own labels, so occluded areas always look stable and labels turn immortal.
                 return {"path": screenshot_path, "width": width, "height": height}
