@@ -336,10 +336,8 @@ class ProviderManager:
         self._capture_provider.set_persistent_mode(True)
 
     def get_capture_hash(self):
+        # A silent helper means the game isn't redrawing, not a failure; only a dead helper falls back to gst.
         if self._pw_capture.running():
-            if self._pw_capture.stalled():
-                self._fallback_to_gst_capture()
-                return self._capture_provider.get_hash()
             return self._pw_capture.get_hash()
         if self._capture_persistent_mode and self._pw_capture.was_started():
             self._fallback_to_gst_capture()

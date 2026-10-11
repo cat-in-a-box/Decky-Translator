@@ -4,7 +4,6 @@ import logging
 import os
 import subprocess
 import threading
-import time
 from typing import Optional, Tuple
 
 from .capture_provider import find_runtime_dir
@@ -29,7 +28,6 @@ class PipewireCaptureProvider:
         self._capture_event = threading.Event()
         self._capture_result: Optional[Tuple[int, int, int]] = None
         self._was_started = False
-        self._started_at = 0.0
 
     def _binary_path(self) -> str:
         return os.path.join(self._plugin_dir, "bin", "dt-pw-capture")
@@ -67,7 +65,6 @@ class PipewireCaptureProvider:
                 self._proc = None
                 return False
             self._was_started = True
-            self._started_at = time.time()
             threading.Thread(target=self._read_stdout, args=(self._proc,), daemon=True).start()
             threading.Thread(target=self._read_stderr, args=(self._proc,), daemon=True).start()
             logger.info(f"[pwcap] helper started (appid={self._appid})")
@@ -140,10 +137,6 @@ class PipewireCaptureProvider:
 
     def is_locked(self) -> bool:
         return self.running() and self._ready and self._locked
-
-    # A locked stream to a wrong appid never delivers anything -- detectable only by silence.
-    def stalled(self) -> bool:
-        return self.running() and self._sig is None and time.time() - self._started_at > 5.0
 
     def capture_frame(self, path: str, timeout: float = 2.5) -> Optional[Tuple[int, int, int]]:
         """Write the newest frame to path; returns (frame_seq, width, height) or None."""

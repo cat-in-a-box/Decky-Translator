@@ -13,6 +13,7 @@ export interface ScreenshotResponse {
     path: string;
     base64?: string;
     motion?: 'motion' | 'no_motion' | 'settled' | 'pending' | 'unavailable';
+    no_frames?: boolean;
     blocks?: number[];
     changed_blocks?: number[] | null;
     unchanged?: boolean;
@@ -828,6 +829,12 @@ export class GameTranslatorLogic {
             && Date.now() - this.liveLastPhase2At > 700) {
             this.imageState.setLabelsStale(true);
             return await this.runPhase2Tick(runId);
+        }
+        // Until the first frame arrives the stream may be locked to the wrong appid, so poll through gamescopectl meanwhile.
+        const pendingPollMs = this.livePollIntervalMs();
+        if (result?.no_frames && pendingPollMs > 0 && this.livePendingTicks >= 6
+            && Date.now() - this.liveLastPhase2At > pendingPollMs) {
+            return await this.runPhase2Tick(runId, true);
         }
         this.liveNextGap = 75;
         return true;

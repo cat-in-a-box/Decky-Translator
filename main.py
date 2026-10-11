@@ -2433,8 +2433,10 @@ class Plugin:
                     return {"path": "", "motion": "unavailable"}
                 frame = self._provider_manager.get_capture_hash()
                 if frame is None:
-                    status = self._provider_manager.get_capture_status()
-                    return {"path": "", "motion": "unavailable" if status == "unavailable" else "pending"}
+                    if self._provider_manager.get_capture_status() == "unavailable":
+                        return {"path": "", "motion": "unavailable"}
+                    # Not a single frame yet: the game isn't redrawing, or the stream is locked to the wrong appid.
+                    return {"path": "", "motion": "pending", "no_frames": True}
                 cur_sig, frame_stamp = frame
                 # Same worker frame as the previous tick carries no new information.
                 if frame_stamp == self._live_last_frame_stamp:

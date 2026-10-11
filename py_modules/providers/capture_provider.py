@@ -43,11 +43,11 @@ class CaptureProvider:
         self._persistent_mode = False
         self._proc: Optional[subprocess.Popen] = None
         self._lock = threading.Lock()
-        # Sticky: once we know the worker can't start, stop trying every call.
+        # Sticky: once we know the worker can't start or keeps dying, stop trying every call.
         self._unavailable_reason: Optional[str] = None
-        # Attempts that found no frame on disk; goes sticky after N in a row.
         self._consecutive_misses = 0
-        self._max_misses = 30  # about 3 s at our 10 Hz polling
+        self._worker_exits = 0
+        self._max_worker_exits = 3
 
     def _build_env(self) -> dict:
         env = os.environ.copy()
@@ -154,6 +154,7 @@ class CaptureProvider:
             self._proc = None
             self._unavailable_reason = None
             self._consecutive_misses = 0
+            self._worker_exits = 0
             if proc is None:
                 self._purge_capture_dir()
                 return
@@ -197,19 +198,24 @@ class CaptureProvider:
             return None
         if self._unavailable_reason is not None:
             return None
-        if not self._is_alive():
+        proc = self._proc
+        if proc is None or proc.poll() is not None:
+            # A gst-launch that keeps dying would otherwise respawn on every tick.
+            if proc is not None:
+                self._worker_exits += 1
+                if self._worker_exits >= self._max_worker_exits:
+                    self._unavailable_reason = f"gst-launch exited {self._worker_exits} times"
+                    logger.warning(f"[capture] {self._unavailable_reason}")
+                    return None
+                logger.warning(f"[capture] gst-launch exited with {proc.returncode}, restarting")
             if not self.start_worker():
                 return None
 
         try:
             files = glob.glob(os.path.join(_CAPTURE_DIR, "frame_*.raw"))
             if not files:
+                # No frame yet means the game isn't redrawing, not a broken worker.
                 self._consecutive_misses += 1
-                if self._consecutive_misses >= self._max_misses:
-                    self._unavailable_reason = (
-                        f"no frames produced in {self._consecutive_misses} attempts"
-                    )
-                    logger.warning(f"[capture] {self._unavailable_reason}")
                 return None
             # Newest by mtime: multifilesink cycles through filenames, so numeric order lies.
             latest = max(files, key=os.path.getmtime)
@@ -221,6 +227,7 @@ class CaptureProvider:
                 # Likely caught mid-write; the caller retries next tick.
                 return None
             self._consecutive_misses = 0
+            self._worker_exits = 0
             return _block_means_64x64(data), stamp
         except Exception as e:
             logger.debug(f"[capture] hash failed: {e}")
