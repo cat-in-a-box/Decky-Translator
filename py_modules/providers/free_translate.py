@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import requests
 
-from .base import TranslationProvider, ProviderType, NetworkError
+from .base import TranslationProvider, ProviderType, NetworkError, RateLimitError
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +56,9 @@ class FreeTranslateProvider(TranslationProvider):
 
     # Free Google Translate endpoint (unofficial)
     TRANSLATE_URL = "https://translate.googleapis.com/translate_a/single"
+
+    # Shared so the status probe sends the same headers as real translations.
+    USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
 
     def __init__(self):
         """Initialize the free translation provider."""
@@ -107,9 +110,7 @@ class FreeTranslateProvider(TranslationProvider):
                 'q': text
             }
 
-            headers = {
-                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
-            }
+            headers = {'User-Agent': self.USER_AGENT}
 
             # Use session if provided, otherwise use requests directly
             if session:
@@ -129,6 +130,10 @@ class FreeTranslateProvider(TranslationProvider):
 
             if response.status_code != 200:
                 logger.warning(f"Translation request failed: {response.status_code}")
+                if response.status_code == 429:
+                    raise RateLimitError("Google Translate rate limit reached (429)")
+                if response.status_code == 403:
+                    raise RateLimitError("Google Translate blocked the request (403)")
                 return None
 
             # Parse response - it returns nested arrays
@@ -148,6 +153,8 @@ class FreeTranslateProvider(TranslationProvider):
 
             return None
 
+        except RateLimitError:
+            raise
         except requests.exceptions.ConnectionError as e:
             logger.error(f"Free Translate connection error: {e}")
             raise NetworkError("No internet connection") from e
@@ -209,9 +216,7 @@ class FreeTranslateProvider(TranslationProvider):
         def do_parallel_translate():
             # Use a session for connection reuse
             session = requests.Session()
-            session.headers.update({
-                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
-            })
+            session.headers.update({'User-Agent': self.USER_AGENT})
 
             # Prepare results list with same length as input
             results = [None] * len(texts)
@@ -227,14 +232,14 @@ class FreeTranslateProvider(TranslationProvider):
                     # None means this item failed - keep it None so it isn't cached as a real result
                     translated = self._translate_single(text, src, tgt, session)
                     return index, translated, None
-                except NetworkError as e:
-                    # Propagate network errors - don't silently fail
+                except (NetworkError, RateLimitError) as e:
+                    # Propagate network and rate limit errors - don't silently fail
                     return index, text, e
                 except Exception as e:
                     logger.warning(f"Failed to translate text at index {index}: {e}")
                     return index, None, None
 
-            network_error = None
+            first_error = None
             try:
                 with ThreadPoolExecutor(max_workers=max_workers) as executor:
                     # Submit all translation tasks
@@ -248,9 +253,8 @@ class FreeTranslateProvider(TranslationProvider):
                         try:
                             index, translated, error = future.result()
                             results[index] = translated
-                            # Track first network error encountered
-                            if error and isinstance(error, NetworkError) and network_error is None:
-                                network_error = error
+                            if error is not None and first_error is None:
+                                first_error = error
                         except Exception as e:
                             index = futures[future]
                             logger.warning(f"Translation future failed for index {index}: {e}")
@@ -259,9 +263,9 @@ class FreeTranslateProvider(TranslationProvider):
             finally:
                 session.close()
 
-            # If we got a network error, raise it after cleanup
-            if network_error:
-                raise network_error
+            # If a request failed in a way the user should see, raise it after cleanup
+            if first_error:
+                raise first_error
 
             return results
 
@@ -280,7 +284,8 @@ class FreeTranslateProvider(TranslationProvider):
                 "q": "ok",
             }
             try:
-                resp = requests.get(self.TRANSLATE_URL, params=params, timeout=4)
+                resp = requests.get(self.TRANSLATE_URL, params=params, timeout=4,
+                                    headers={'User-Agent': self.USER_AGENT})
             except (requests.ConnectionError, requests.Timeout):
                 return False, "Network unreachable"
             except Exception as e:
@@ -288,8 +293,10 @@ class FreeTranslateProvider(TranslationProvider):
             code = resp.status_code
             if code == 200:
                 return True, ""
-            if code in (403, 429):
+            if code == 429:
                 return False, "Rate limited"
+            if code == 403:
+                return False, "Blocked by Google, 403"
             return False, f"Service error ({code})"
 
         return await asyncio.to_thread(_probe)

@@ -128,7 +128,7 @@ const GameTranslator: VFC<{ logic: GameTranslatorLogic }> = ({ logic }) => {
 
     useEffect(() => {
         fetchProviderStatus();
-        const intervalId = setInterval(fetchProviderStatus, 10000);
+        const intervalId = setInterval(fetchProviderStatus, 30000);
 
         return () => {
             clearInterval(intervalId);

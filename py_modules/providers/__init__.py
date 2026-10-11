@@ -33,7 +33,7 @@ from .ocr_text_filter import filter_regions
 
 logger = logging.getLogger(__name__)
 
-_REACHABILITY_TTL = 4.0
+_REACHABILITY_TTL = 60.0
 
 _WEB_OCR_PROVIDERS = {"gemini_vision", "googlecloud", "ocrspace"}
 _WEB_TRANSLATION_PROVIDERS = {"googlecloud", "freegoogle"}
