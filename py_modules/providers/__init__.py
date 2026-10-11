@@ -796,6 +796,17 @@ class ProviderManager:
         if self._screenai_downloader:
             self._screenai_downloader.clear_error()
 
+    def update_chromescreenai(self) -> bool:
+        if not self._screenai_downloader:
+            return False
+        # The worker holds the library open; the caller restarts it once the new files are in place.
+        self.stop_chromescreenai_worker()
+        return self._screenai_downloader.start_download()
+
+    def schedule_chromescreenai_update_check(self) -> None:
+        if self._screenai_downloader:
+            self._screenai_downloader.schedule_update_check()
+
     def delete_chromescreenai(self) -> bool:
         if not self._screenai_downloader:
             return False

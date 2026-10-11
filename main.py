@@ -1759,6 +1759,7 @@ class Plugin:
     _live_sig_at_capture: bytes = None
     _LIVE_WARMUP_TICKS: int = 4
     _live_watchdog_task = None
+    _screenai_update_task = None
     _live_last_activity: float = 0.0
     _LIVE_SESSION_TIMEOUT_S: float = 30.0
     _live_session_lock = None
@@ -3881,6 +3882,31 @@ class Plugin:
             logger.error(f"Error deleting Chrome Screen AI files: {e}")
             return False
 
+    async def update_chromescreenai(self):
+        try:
+            if not self._provider_manager:
+                return {"ok": False, "error": "Backend is not ready"}
+            live_active = self._live_watchdog_task is not None and not self._live_watchdog_task.done()
+            if _processing_lock or live_active:
+                return {"ok": False, "error": "Finish the current translation first"}
+            if not self._provider_manager.update_chromescreenai():
+                return {"ok": False, "error": "A download is already running"}
+            self._screenai_update_task = asyncio.create_task(self._resume_screenai_after_update())
+            return {"ok": True}
+        except Exception as e:
+            logger.error(f"Error starting Chrome Screen AI update: {e}")
+            return {"ok": False, "error": str(e)}
+
+    # The download runs in its own thread and must not touch the provider; bring the worker back from the loop.
+    async def _resume_screenai_after_update(self):
+        for _ in range(14400):
+            await asyncio.sleep(0.5)
+            status = self._provider_manager.get_chromescreenai_status() if self._provider_manager else {}
+            if not status.get("downloading"):
+                break
+        if self._provider_manager:
+            await asyncio.to_thread(self._provider_manager.resume_chromescreenai_worker)
+
     # -- RapidOCR model download API --
 
     async def get_rapidocr_models_status(self):
@@ -4061,6 +4087,8 @@ class Plugin:
                 screenai_models_dir=screenai_models_dir,
                 rapidocr_models_dir=rapidocr_models_dir,
             )
+            # One pRPC call in a thread, so the Translation tab already knows about a newer build when it opens.
+            self._provider_manager.schedule_chromescreenai_update_check()
 
             # Load and apply RapidOCR-specific settings
             if self._settings.get_setting("custom_recognition_settings", False):
@@ -4149,6 +4177,9 @@ class Plugin:
             self._live_watchdog_task = None
             if task:
                 task.cancel()
+            if self._screenai_update_task:
+                self._screenai_update_task.cancel()
+                self._screenai_update_task = None
 
             if self._provider_manager:
                 self._provider_manager.shutdown()

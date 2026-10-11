@@ -7,7 +7,9 @@ import os
 import re
 import shutil
 import threading
+import time
 import zipfile
+from datetime import datetime, timezone
 from typing import Dict, Optional
 
 logger = logging.getLogger(__name__)
@@ -32,6 +34,11 @@ APPROX_SIZE_MB = 120
 RESOURCES_SUBDIR = "resources"
 REQUIRED_FILES = (os.path.join(RESOURCES_SUBDIR, "libchromescreenai.so"),)
 
+# Which CIPD instance is installed, so the update check compares digests instead of guessing from file times.
+INSTANCE_FILE = ".instance.json"
+UPDATE_CHECK_OK_S = 24 * 3600
+UPDATE_CHECK_RETRY_S = 3600
+
 
 class ScreenAIDownloader:
     """Handles fetching and managing the Chrome Screen AI library package."""
@@ -47,6 +54,10 @@ class ScreenAIDownloader:
         self._download_cancel = False
         self._download_thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
+        self._update_available = False
+        self._update_check_running = False
+        self._update_next_check = 0.0
+        self._latest_registered = ""
 
         os.makedirs(base_dir, exist_ok=True)
         self._cleanup_partial()
@@ -100,15 +111,68 @@ class ScreenAIDownloader:
         return APPROX_SIZE_MB
 
     def get_status(self) -> Dict:
+        self.schedule_update_check()
         with self._lock:
+            installed = self.is_installed()
             return {
-                "downloaded": self.is_installed(),
+                "downloaded": installed,
                 "size": self.get_install_size(),
                 "approx_size_mb": APPROX_SIZE_MB,
                 "downloading": self._downloading,
                 "progress": self._download_progress,
                 "error": self._download_error,
+                "update_available": installed and self._update_available,
+                "update_check_pending": self._update_check_running,
+                "latest_build_date": self._latest_registered[:10],
             }
+
+    def schedule_update_check(self) -> None:
+        with self._lock:
+            if self._update_check_running or self._downloading or time.time() < self._update_next_check:
+                return
+            if not self.is_installed():
+                return
+            self._update_check_running = True
+        threading.Thread(target=self._check_update, daemon=True).start()
+
+    def _check_update(self) -> None:
+        try:
+            latest = self._resolve_latest_instance()
+            installed = self._installed_instance()
+            if installed.get("hexDigest"):
+                available = installed["hexDigest"] != latest["hexDigest"]
+            else:
+                # Installs made before the record existed: zip extraction stamps files with the install time.
+                so_mtime = os.path.getmtime(os.path.join(self._target_dir, REQUIRED_FILES[0]))
+                available = self._parse_ts(latest["registeredTs"]) > so_mtime + 60
+            with self._lock:
+                self._update_available = available
+                self._latest_registered = latest["registeredTs"]
+                self._update_next_check = time.time() + UPDATE_CHECK_OK_S
+            logger.info(f"Screen AI update check: {'update available' if available else 'up to date'}, latest build {latest['registeredTs'][:10]}")
+        except Exception as e:
+            with self._lock:
+                self._update_next_check = time.time() + UPDATE_CHECK_RETRY_S
+            logger.debug(f"Screen AI update check failed: {e}")
+        finally:
+            with self._lock:
+                self._update_check_running = False
+
+    def _installed_instance(self) -> Dict:
+        try:
+            with open(os.path.join(self._target_dir, INSTANCE_FILE), "r", encoding="utf-8") as f:
+                data = json.load(f)
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    @staticmethod
+    def _parse_ts(ts: str) -> float:
+        # CIPD sends RFC 3339 with up to nine fraction digits, which fromisoformat on 3.11 rejects.
+        try:
+            return datetime.strptime(ts[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc).timestamp()
+        except (TypeError, ValueError):
+            return 0.0
 
     def start_download(self) -> bool:
         with self._lock:
@@ -167,31 +231,33 @@ class ScreenAIDownloader:
             body = body[len(PRPC_PREFIX):]
         return json.loads(body.decode("utf-8"))
 
-    def _resolve_signed_url(self) -> str:
+    def _resolve_latest_instance(self) -> Dict:
+        resolved = self._prpc_post(PRPC_RESOLVE, {
+            "package": CIPD_PACKAGE,
+            "version": CIPD_VERSION,
+        })
+        instance = dict(resolved.get("instance") or {})
+        if not instance.get("hashAlgo") or not instance.get("hexDigest"):
+            raise Exception(f"CIPD resolve returned no instance: {resolved}")
+        instance["registeredTs"] = resolved.get("registeredTs") or ""
+        return instance
+
+    def _resolve_signed_url(self):
         # ResolveVersion only takes tags/refs; if CIPD_VERSION is already
         # a 64-char hex digest, skip the resolve step.
         if re.fullmatch(r"[0-9a-f]{64}", CIPD_VERSION):
-            hash_algo = "SHA256"
-            hex_digest = CIPD_VERSION
+            instance = {"hashAlgo": "SHA256", "hexDigest": CIPD_VERSION, "registeredTs": ""}
         else:
-            resolved = self._prpc_post(PRPC_RESOLVE, {
-                "package": CIPD_PACKAGE,
-                "version": CIPD_VERSION,
-            })
-            instance = resolved.get("instance") or {}
-            hash_algo = instance.get("hashAlgo")
-            hex_digest = instance.get("hexDigest")
-            if not hash_algo or not hex_digest:
-                raise Exception(f"CIPD resolve returned no instance: {resolved}")
+            instance = self._resolve_latest_instance()
 
         url_resp = self._prpc_post(PRPC_GET_URL, {
             "package": CIPD_PACKAGE,
-            "instance": {"hashAlgo": hash_algo, "hexDigest": hex_digest},
+            "instance": {"hashAlgo": instance["hashAlgo"], "hexDigest": instance["hexDigest"]},
         })
         signed = url_resp.get("signedUrl")
         if not signed:
             raise Exception(f"CIPD GetInstanceURL returned no URL: {url_resp}")
-        return signed
+        return signed, instance
 
     def _download(self):
         import requests
@@ -202,7 +268,7 @@ class ScreenAIDownloader:
         )
 
         try:
-            signed_url = self._resolve_signed_url()
+            signed_url, instance = self._resolve_signed_url()
 
             if self._download_cancel:
                 raise Exception("Download cancelled")
@@ -264,6 +330,17 @@ class ScreenAIDownloader:
                 except OSError:
                     pass
 
+            try:
+                with open(os.path.join(staging_dir, INSTANCE_FILE), "w", encoding="utf-8") as f:
+                    json.dump({
+                        "hashAlgo": instance["hashAlgo"],
+                        "hexDigest": instance["hexDigest"],
+                        "registeredTs": instance.get("registeredTs", ""),
+                        "installedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    }, f)
+            except OSError as e:
+                logger.warning(f"ScreenAIDownloader: could not record the installed instance: {e}")
+
             if os.path.exists(self._target_dir):
                 shutil.rmtree(self._target_dir)
             os.rename(staging_dir, self._target_dir)
@@ -276,6 +353,9 @@ class ScreenAIDownloader:
             with self._lock:
                 self._download_progress = 1.0
                 self._downloading = False
+                self._update_available = False
+                self._latest_registered = instance.get("registeredTs", "")
+                self._update_next_check = time.time() + UPDATE_CHECK_OK_S
 
             logger.info("Chrome Screen AI files downloaded successfully")
 

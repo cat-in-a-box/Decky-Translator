@@ -19,7 +19,7 @@ import {
 import { VFC, useState, useEffect, useRef, useCallback, RefObject } from "react";
 import { call, toaster } from "@decky/api";
 import { useSettings } from "../SettingsContext";
-import { HiKey, HiLockClosed, HiInboxArrowDown, HiTrash, HiXMark, HiXCircle, HiExclamationTriangle, HiInformationCircle } from "react-icons/hi2";
+import { HiKey, HiLockClosed, HiInboxArrowDown, HiTrash, HiXMark, HiXCircle, HiExclamationTriangle, HiInformationCircle, HiArrowPath } from "react-icons/hi2";
 import { BsArrowRepeat, BsStars, BsStar, BsStarFill } from "react-icons/bs";
 import { languageOptions, cacheProviderLabel, cacheLangFlag, cacheSameText } from "./cacheFormat";
 
@@ -407,6 +407,8 @@ type ModelDownloadState = {
     statusText: string;
     ActionIcon: typeof HiInboxArrowDown;
     onActionClick: () => void;
+    updateAvailable: boolean;
+    onUpdateClick: () => void;
 };
 
 function formatApproxSize(mb: number): string {
@@ -423,6 +425,7 @@ function useModelDownload(opts: {
     deleteCall: string;
     clearErrorCall: string;
     defaultApproxMb: number;
+    updateCall?: string;
 }): ModelDownloadState {
     const [status, setStatus] = useState<any>({
         downloaded: false, size: 0, approx_size_mb: opts.defaultApproxMb,
@@ -438,6 +441,13 @@ function useModelDownload(opts: {
     }, [opts.getStatusCall]);
 
     useEffect(() => { refresh(); }, []);
+
+    // Right after plugin start the backend may still be asking CIPD for the newest build; poll until it answers.
+    useEffect(() => {
+        if (!status.update_check_pending) return;
+        const t = setTimeout(refresh, 3000);
+        return () => clearTimeout(t);
+    }, [status, refresh]);
 
     useEffect(() => {
         if (status.downloading) {
@@ -460,9 +470,21 @@ function useModelDownload(opts: {
     };
     const handleCancel = async () => { await call(opts.cancelCall); };
     const handleDelete = async () => { await call(opts.deleteCall); refresh(); };
+    const handleUpdate = async () => {
+        if (!opts.updateCall) return;
+        await call(opts.clearErrorCall);
+        const res = await call<[], any>(opts.updateCall);
+        if (res && res.ok) {
+            setStatus((prev: any) => ({ ...prev, downloading: true, progress: 0, error: null, update_available: false }));
+        } else {
+            toaster.toast({ title: "Update not started", body: (res && res.error) || "Unknown error", duration: 3000 });
+        }
+    };
 
     const isDownloading = status.downloading;
     const isDownloaded = status.downloaded;
+    const updateAvailable = !!opts.updateCall && !!status.update_available && isDownloaded && !isDownloading;
+    const updateNote = updateAvailable ? (status.latest_build_date ? `, update from ${status.latest_build_date} available` : ", update available") : "";
     const progressPct = Math.round((status.progress || 0) * 100);
     const statusColor = isDownloading ? "#ffa726" : isDownloaded ? "#4caf50" : "#ff6b6b";
     const installedSize = status.size ? ` (${formatBytes(status.size)})` : '';
@@ -470,12 +492,12 @@ function useModelDownload(opts: {
     const statusText = isDownloading
         ? `downloading ${progressPct}%`
         : isDownloaded
-            ? `Installed${installedSize}`
+            ? `Installed${installedSize}${updateNote}`
             : `Not installed${approxSize}`;
     const ActionIcon = isDownloading ? HiXMark : isDownloaded ? HiTrash : HiInboxArrowDown;
     const onActionClick = isDownloading ? handleCancel : isDownloaded ? handleDelete : handleDownload;
 
-    return { status, isDownloading, isDownloaded, progressPct, statusColor, statusText, ActionIcon, onActionClick };
+    return { status, isDownloading, isDownloaded, progressPct, statusColor, statusText, ActionIcon, onActionClick, updateAvailable, onUpdateClick: handleUpdate };
 }
 
 function useChromeScreenAIStatus() {
@@ -486,6 +508,7 @@ function useChromeScreenAIStatus() {
         deleteCall: 'delete_chromescreenai',
         clearErrorCall: 'clear_chromescreenai_error',
         defaultApproxMb: 120,
+        updateCall: 'update_chromescreenai',
     });
 }
 
@@ -848,6 +871,14 @@ export const TabTranslation: VFC<TabTranslationProps> = ({ scrollTarget, onScrol
                                             backgroundColor: settings.geminiApiKey ? "#4caf50" : "#ff6b6b"
                                         }} />
                                     </div>
+                                </DialogButton>
+                            )}
+                            {settings.ocrProvider === 'chromescreenai' && csai.updateAvailable && (
+                                <DialogButton
+                                    onClick={csai.onUpdateClick}
+                                    style={{ minWidth: "40px", width: "40px", padding: "10px 0" }}
+                                >
+                                    <HiArrowPath style={{ transform: "scale(1.25) translateY(1px)" }} />
                                 </DialogButton>
                             )}
                             {settings.ocrProvider === 'chromescreenai' && (
