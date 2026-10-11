@@ -9,6 +9,7 @@ import {
     Focusable,
     showModal
 } from "@decky/ui";
+import { toaster } from "@decky/api";
 
 import { VFC, useRef, useEffect, useState } from "react";
 import { BsTranslate, BsXLg, BsEye, BsStars, BsBook, BsPower, BsCamera, BsBroadcast, BsArrowRepeat } from "react-icons/bs";
@@ -178,6 +179,7 @@ export const TabMain: VFC<TabMainProps> = ({ logic, overlayVisible, providerStat
             // Live mode only supports Chrome Screen AI and Google Cloud OCR.
             if (mode === 'live' && settings.ocrProvider !== 'chromescreenai' && settings.ocrProvider !== 'googlecloud') {
                 await updateSetting('ocrProvider', 'chromescreenai', 'OCR provider');
+                toaster.toast({ title: 'OCR switched to Chrome Screen AI', body: 'Live mode works only with Chrome Screen AI or Google Cloud OCR', duration: 3500 });
             }
             await updateSetting('translationMode', mode, 'Translation mode');
         }
