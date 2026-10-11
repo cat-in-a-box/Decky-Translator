@@ -23,7 +23,16 @@ from .base import (
 logger = logging.getLogger(__name__)
 
 GEMINI_API_URL = "https://generativelanguage.googleapis.com/v1beta/models"
-DEFAULT_MODEL = "gemini-2.5-flash"
+DEFAULT_MODEL = "gemini-3.5-flash-lite"
+# Gemini 3 only knows thinking levels; the 2.x line only knows a token budget, where 0 switches thinking off.
+_BUDGET_THINKING_PREFIXES = ("gemini-2.", "gemini-1.")
+# Settings to try in order; a 400 moves one step down and the step that works sticks for the session.
+_THINKING_STEPS_BUDGET = ({"thinkingBudget": 0}, None)
+_THINKING_STEPS_LEVEL = ({"thinkingLevel": "minimal"}, {"thinkingLevel": "low"}, None)
+# 3.7 and 3.8 Flash have no minimal level, so skip the request that would fail.
+_START_AT_LOW_PREFIXES = ("gemini-3.7", "gemini-3.8")
+# Flash-named models that take no screenshot or answer with something other than text.
+_NON_VISION_MODEL_MARKERS = ("tts", "image", "live", "audio", "transcribe", "computer-use", "embedding", "robotics")
 REQUEST_TIMEOUT = 30
 
 # Language code to natural name for the prompt
@@ -151,6 +160,7 @@ class GeminiVisionProvider(OCRProvider):
         self._api_key = api_key
         self._model = model
         self._target_language = "en"
+        self._thinking_step = 1 if model.startswith(_START_AT_LOW_PREFIXES) else 0
 
     def set_api_key(self, api_key: str) -> None:
         self._api_key = api_key
@@ -199,6 +209,15 @@ class GeminiVisionProvider(OCRProvider):
         )
         return prompt
 
+    def _thinking_steps(self) -> tuple:
+        if self._model.startswith(_BUDGET_THINKING_PREFIXES):
+            return _THINKING_STEPS_BUDGET
+        return _THINKING_STEPS_LEVEL
+
+    def _thinking_config(self):
+        steps = self._thinking_steps()
+        return steps[min(self._thinking_step, len(steps) - 1)]
+
     def _call_api(self, image_data: bytes, prompt: str) -> str:
         url = f"{GEMINI_API_URL}/{self._model}:generateContent?key={self._api_key}"
 
@@ -222,9 +241,6 @@ class GeminiVisionProvider(OCRProvider):
             "generationConfig": {
                 "temperature": 0.1,
                 "maxOutputTokens": 32768,
-                "thinkingConfig": {
-                    "thinkingBudget": 0,
-                },
                 "responseMimeType": "application/json",
                 "responseSchema": {
                     "type": "ARRAY",
@@ -243,6 +259,9 @@ class GeminiVisionProvider(OCRProvider):
                 },
             }
         }
+        thinking = self._thinking_config()
+        if thinking is not None:
+            payload["generationConfig"]["thinkingConfig"] = dict(thinking)
 
         try:
             response = requests.post(
@@ -264,11 +283,17 @@ class GeminiVisionProvider(OCRProvider):
             error_msg = body.get("error", {}).get("message", response.text[:200])
             if "API_KEY_INVALID" in str(error_msg) or "API key" in str(error_msg):
                 raise ApiKeyError(f"Invalid Gemini API key: {error_msg}")
+            # The 400 text is usually generic, so walk the thinking ladder before giving up on the request.
+            steps = self._thinking_steps()
+            if self._thinking_step < len(steps) - 1:
+                self._thinking_step += 1
+                logger.info(f"{self._model} rejected the request ({error_msg}), retrying with thinking {steps[self._thinking_step] or 'left at default'}")
+                return self._call_api(image_data, prompt)
             raise NetworkError(f"Gemini API error (400): {error_msg}")
         elif response.status_code == 401 or response.status_code == 403:
             raise ApiKeyError("Invalid or unauthorized Gemini API key")
         elif response.status_code == 429:
-            raise RateLimitError("Gemini API rate limit exceeded. Free tier: 15 req/min, 1000 req/day")
+            raise RateLimitError("Gemini API rate limit exceeded. Check the quota for your key in AI Studio")
         elif response.status_code != 200:
             raise NetworkError(f"Gemini API error ({response.status_code}): {response.text[:200]}")
 
@@ -377,7 +402,7 @@ class GeminiVisionProvider(OCRProvider):
                 name = m.get("name", "").replace("models/", "")
                 methods = m.get("supportedGenerationMethods", [])
                 # Only flash models that support generateContent and have vision input
-                if "generateContent" in methods and "flash" in name and "tts" not in name and "image" not in name and "live" not in name:
+                if "generateContent" in methods and "flash" in name and not any(m in name for m in _NON_VISION_MODEL_MARKERS):
                     models.append(name)
 
             logger.info(f"Available Gemini models: {models}")

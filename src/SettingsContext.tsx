@@ -88,7 +88,7 @@ const initialSettings: Settings = {
     translationProvider: "freegoogle", // Default to free Google Translate
     googleApiKey: "", // Empty by default, only needed for Google Cloud
     geminiApiKey: "", // Empty by default, needed for Gemini Vision
-    geminiModel: "gemini-2.5-flash", // Default Gemini model
+    geminiModel: "gemini-3.5-flash-lite", // Default Gemini model
     debugMode: false, // Debug mode off by default
     fontScale: 1.0,
     groupingPower: 0.25,
@@ -191,7 +191,7 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                     translationProvider: serverSettings.translation_provider || "freegoogle", // Translation provider setting
                     googleApiKey: serverSettings.google_api_key || "", // Google API key
                     geminiApiKey: serverSettings.gemini_api_key || "", // Gemini API key
-                    geminiModel: serverSettings.gemini_model || "gemini-2.5-flash",
+                    geminiModel: serverSettings.gemini_model || "gemini-3.5-flash-lite",
                     debugMode: serverSettings.debug_mode || false,
                     fontScale: serverSettings.font_scale ?? 1.0,
                     groupingPower: serverSettings.grouping_power ?? 0.25,

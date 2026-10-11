@@ -95,6 +95,7 @@ import requests
 # Import provider system
 from providers import ProviderManager, TextRegion, NetworkError, ApiKeyError, RateLimitError
 from providers.capture_provider import find_runtime_dir
+from providers.gemini_vision import DEFAULT_MODEL as GEMINI_DEFAULT_MODEL
 from providers.translation_cache import TranslationCache, PROVIDER_TIERS, normalize
 from providers.dictionary import Dictionary
 
@@ -1793,7 +1794,7 @@ class Plugin:
     _google_vision_api_key: str = ""
     _google_translate_api_key: str = ""
     _gemini_api_key: str = ""
-    _gemini_model: str = "gemini-2.5-flash"
+    _gemini_model: str = GEMINI_DEFAULT_MODEL
 
     _has_pngenc = None
     _fallback_dims = None
@@ -4014,7 +4015,7 @@ class Plugin:
             gemini_api_key = load_api_key("gemini_api_key")
             if gemini_api_key:
                 self._gemini_api_key = gemini_api_key
-            self._gemini_model = self._settings.get_setting("gemini_model", "gemini-2.5-flash")
+            self._gemini_model = self._settings.get_setting("gemini_model", GEMINI_DEFAULT_MODEL)
 
             saved_ocr_provider = self._settings.get_setting("ocr_provider")
             if saved_ocr_provider is not None:

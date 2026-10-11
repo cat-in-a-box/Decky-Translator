@@ -21,7 +21,7 @@ from .ocrspace import OCRSpaceProvider
 from .free_translate import FreeTranslateProvider
 from .rapidocr_provider import RapidOCRProvider
 from .chromescreenai_provider import ChromeScreenAIProvider
-from .gemini_vision import GeminiVisionProvider
+from .gemini_vision import GeminiVisionProvider, DEFAULT_MODEL as GEMINI_DEFAULT_MODEL
 from .ct2_translate import CT2TranslateProvider
 from .nllb_downloader import NLLBDownloader
 from .sugoi_downloader import SugoiDownloader
@@ -76,7 +76,7 @@ class ProviderManager:
         self._use_free_providers = True  # Default to free providers
         self._google_api_key = ""
         self._gemini_api_key = ""
-        self._gemini_model = "gemini-2.5-flash"
+        self._gemini_model = GEMINI_DEFAULT_MODEL
         self._gemini_target_language = "en"
         self._ocr_provider_preference = "chromescreenai"  # "rapidocr", "ocrspace", "googlecloud", "gemini_vision", or "chromescreenai"
         self._translation_provider_preference = "freegoogle"  # "freegoogle", "googlecloud", or "ct2"

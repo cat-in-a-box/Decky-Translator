@@ -318,21 +318,51 @@ const CacheEntriesModal: VFC<{ closeModal?: () => void; onCleared?: () => void; 
     );
 };
 
-const knownGeminiModels: DropdownItem[] = [
-    { label: <span>2.5 Flash</span>, data: "gemini-2.5-flash" },
-    { label: <span>2.5 Flash Lite</span>, data: "gemini-2.5-flash-lite" },
-    { label: <span>3 Flash (Preview)</span>, data: "gemini-3-flash-preview" },
-    { label: <span>3 Flash</span>, data: "gemini-3-flash" },
-    { label: <span>3.1 Flash Lite (Preview)</span>, data: "gemini-3.1-flash-lite-preview" },
-    { label: <span>3.1 Flash Lite</span>, data: "gemini-3.1-flash-lite" },
-];
+// Shown only until the key's own model list arrives (no key yet, or the request failed).
+const fallbackGeminiModels = ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash", "gemini-2.5-flash-lite"];
+const defaultGeminiModel = "gemini-3.5-flash-lite";
+
+// "gemini-3.5-flash-lite" reads as "3.5 Flash Lite", "gemini-3-flash-preview" as "3 Flash (Preview)".
+const geminiModelLabel = (id: string): string => {
+    const words: string[] = [];
+    let preview = false;
+    for (const part of id.replace(/^gemini-/, "").split("-")) {
+        if (part === "preview") { preview = true; continue; }
+        words.push(/^[0-9.]+$/.test(part) ? part : part.charAt(0).toUpperCase() + part.slice(1));
+    }
+    return words.join(" ") + (preview ? " (Preview)" : "");
+};
+// Compared part by part, so a future 3.10 sorts above 3.9 instead of between 3.1 and 3.2.
+const geminiModelVersion = (id: string): number[] => {
+    const m = /[0-9]+([.][0-9]+)*/.exec(id);
+    return m ? m[0].split(".").map(Number) : [0];
+};
+const compareVersions = (a: number[], b: number[]): number => {
+    for (let i = 0; i < Math.max(a.length, b.length); i++) {
+        const d = (a[i] || 0) - (b[i] || 0);
+        if (d !== 0) return d;
+    }
+    return 0;
+};
+// Newest first, stable before preview.
+const sortGeminiModels = (ids: string[]): string[] => [...ids].sort((a, b) => {
+    const byVersion = compareVersions(geminiModelVersion(b), geminiModelVersion(a));
+    if (byVersion !== 0) return byVersion;
+    const previewA = a.includes("preview") ? 1 : 0;
+    const previewB = b.includes("preview") ? 1 : 0;
+    if (previewA !== previewB) return previewA - previewB;
+    return a.localeCompare(b);
+});
+const toGeminiOptions = (ids: string[]): DropdownItem[] =>
+    sortGeminiModels(ids).map(id => ({ label: <span>{geminiModelLabel(id)}</span>, data: id }));
 
 const GeminiModelSelector: VFC<{
     selectedModel: string;
     hasApiKey: boolean;
     onChange: (model: string) => void;
 }> = ({ selectedModel, hasApiKey, onChange }) => {
-    const [models, setModels] = useState<DropdownItem[]>(knownGeminiModels);
+    // The saved model stays listed even offline, otherwise the dropdown would show an empty selection.
+    const [models, setModels] = useState<DropdownItem[]>(toGeminiOptions([...new Set([selectedModel, ...fallbackGeminiModels])]));
     const [loading, setLoading] = useState(false);
     const [validated, setValidated] = useState(false);
 
@@ -342,14 +372,12 @@ const GeminiModelSelector: VFC<{
         try {
             const available = await call<[], string[]>('get_gemini_models');
             if (available && available.length > 0) {
-                const availableSet = new Set(available);
-                const filtered = knownGeminiModels.filter(m => availableSet.has(m.data));
-                if (filtered.length > 0) {
-                    setModels(filtered);
-                    // If current selection was removed, switch to first available
-                    if (!availableSet.has(selectedModel) && filtered.length > 0) {
-                        onChange(filtered[0].data);
-                    }
+                setModels(toGeminiOptions(available));
+                // The saved model may be one this key cannot use anymore; fall back to the default or the newest.
+                if (!available.includes(selectedModel)) {
+                    const next = available.includes(defaultGeminiModel) ? defaultGeminiModel : sortGeminiModels(available)[0];
+                    onChange(next);
+                    toaster.toast({ title: "Gemini model changed", body: `${geminiModelLabel(selectedModel)} is not available for this key, using ${geminiModelLabel(next)}`, duration: 4000 });
                 }
             }
             setValidated(true);
