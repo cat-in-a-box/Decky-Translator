@@ -571,14 +571,21 @@ export class GameTranslatorLogic {
 
     setPauseButton = (name: string): void => {
         this.pauseButton = name || 'none';
+        this.syncAssignedButtons();
     }
 
     setToggleLabelsButton = (name: string): void => {
         this.toggleLabelsButton = name || 'none';
+        this.syncAssignedButtons();
     }
 
     setRetryButton = (name: string): void => {
         this.retryButton = name || 'none';
+        this.syncAssignedButtons();
+    }
+
+    private syncAssignedButtons = (): void => {
+        this.shortcutInput.setAssignedButtons([this.pauseButton, this.toggleLabelsButton, this.retryButton].filter(b => b !== 'none'));
     }
 
     // Fires on a single press of either separately-bound button.

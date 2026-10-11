@@ -100,6 +100,17 @@ export const quickToggleLabel = (mode: InputMode): string | null => {
     }
 };
 
+// Backend token for the right half of a combo shortcut, the same name secondary actions are stored under.
+export const quickToggleButton = (mode: InputMode): string | null => {
+    switch (mode) {
+        case InputMode.L4_R4_COMBO: return 'R4';
+        case InputMode.L5_R5_COMBO: return 'R5';
+        case InputMode.L3_R3_COMBO: return 'R3';
+        case InputMode.TOUCHPAD_COMBO: return 'RIGHT_PAD_TOUCH';
+        default: return null;
+    }
+};
+
 export enum ActionType {
     TRANSLATE = 0,
     DISMISS = 1,
@@ -190,6 +201,7 @@ export class Input {
 
     // Quick toggle setting - allows right button to toggle overlay in combo modes
     private quickToggleEnabled: boolean = false;
+    private assignedButtons = new Set<string>();
 
     // Live mode loads during the hold: prewarm on press, commit on hold-complete, cancel on early release.
     private liveActivation: boolean = false;
@@ -505,6 +517,11 @@ export class Input {
         this.quickToggleEnabled = enabled;
     }
 
+    // Buttons bound to pick words / hide labels / retry; the quick toggle must not fire on the same press.
+    setAssignedButtons(names: string[]): void {
+        this.assignedButtons = new Set(names.flatMap(n => n === 'BOTH_PADS' ? ['LEFT_PAD_TOUCH', 'RIGHT_PAD_TOUCH'] : [n]));
+    }
+
     setLiveActivation(enabled: boolean): void {
         logger.info('Input', `Setting live activation to: ${enabled}`);
         this.liveActivation = enabled;
@@ -592,7 +609,8 @@ export class Input {
         }
 
         // Quick toggle: when overlay is visible and in combo mode, single right button toggles overlay
-        if (this.quickToggleEnabled && this.overlayVisible && !this.waitingForRelease) {
+        if (this.quickToggleEnabled && this.overlayVisible && !this.waitingForRelease
+            && !this.assignedButtons.has(quickToggleButton(this.inputMode) ?? '')) {
             let rightOnlyPressed = false;
             let rightButtonName = '';
 

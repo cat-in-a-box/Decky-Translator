@@ -18,7 +18,7 @@ import { VFC, useState, useEffect, useRef } from "react";
 import { FaPlus, FaCheck } from "react-icons/fa";
 import { call, toaster } from "@decky/api";
 import { useSettings } from "../SettingsContext";
-import { InputMode, CustomBinding } from "../Input";
+import { InputMode, CustomBinding, quickToggleButton, quickToggleLabel } from "../Input";
 import { useFontOptions, isRemoteFont, loadRemoteFont } from "../fonts";
 
 // Input mode options for dropdown
@@ -129,6 +129,21 @@ const getInputModeButtons = (mode: string): string => {
         case 'CUSTOM': return 'Custom';
         default: return mode;
     }
+};
+
+// Debug panel rows: which input sources the backend actually opened.
+const deviceRows = (status: any): [string, string][] => {
+    const triton = status.triton ?? {};
+    const tritonText = triton.device_paths?.length
+        ? `${triton.device_paths.join(', ')}, input from ${triton.input_paths?.length ? triton.input_paths.join(', ') : 'none yet'}`
+        : 'not found';
+    const bindings = Object.entries(status.custom?.bindings ?? {}) as [string, string | null][];
+    return [
+        ['Deck hidraw', status.hidraw?.running ? String(status.hidraw.device_path) : 'not found'],
+        ['Steam Controller', tritonText],
+        ['evdev gamepads', status.evdev?.devices?.length ? status.evdev.devices.join(', ') : 'none'],
+        ['Custom bindings', bindings.length ? bindings.map(([t, l]) => `${t.replace('CUSTOM_', '').toLowerCase()}: ${l ?? '?'}`).join(', ') : 'none'],
+    ];
 };
 
 const AddCustomButtonModal: VFC<{
@@ -267,6 +282,24 @@ export const TabControls: VFC<TabControlsProps> = ({ inputDiagnostics }) => {
         () => updateSetting('translatedTextFontFamily', '', 'Text font'),
     );
     const [fontDropdownKey, setFontDropdownKey] = useState(0);
+    const [hidrawStatus, setHidrawStatus] = useState<any>(null);
+
+    useEffect(() => {
+        let alive = true;
+        const refresh = async () => {
+            try {
+                const res = await call<[], any>('get_hidraw_status');
+                if (alive && res?.success) setHidrawStatus(res.status);
+            } catch {
+                // backend not up yet, the next tick retries
+            }
+        };
+        refresh();
+        const id = setInterval(refresh, 2000);
+        return () => { alive = false; clearInterval(id); };
+    }, []);
+    // Paddles and pads only come through the Deck's own controller or a Steam Controller.
+    const paddlesUnavailable = hidrawStatus !== null && !hidrawStatus.hidraw?.running && !hidrawStatus.triton?.device_paths?.length;
 
     // Every slot's occupied tokens (controller names or kbd:codes), so each picker can hide what the others use.
     const mainTokens = settings.inputMode === InputMode.CUSTOM
@@ -285,6 +318,14 @@ export const TabControls: VFC<TabControlsProps> = ({ inputDiagnostics }) => {
     // Clash only on an exact-same binding; a single button that's just part of another slot's combo is a deliberate chord.
     const sameBinding = (a: string[], b: string[]) =>
         a.length > 0 && a.length === b.length && a.every(t => b.includes(t));
+
+    // The right half of a combo can't both toggle the overlay and fire a separately-bound action.
+    const quickToggleRight = quickToggleButton(settings.inputMode);
+    const quickToggleClash = quickToggleRight === null ? null : ([
+        { name: 'Pick Words', value: settings.pauseButton },
+        { name: 'Hide / Show Labels', value: settings.toggleLabelsButton },
+        { name: 'Retry Translation', value: settings.retryButton },
+    ].find(s => secondaryTokens(s.value, null).includes(quickToggleRight)) ?? null);
 
     const handleAddCustomButton = async (matchedMode: number | null, descriptor: any) => {
         // The dropdown hides conflicts, but calibration bypasses it -- reject a detected button/key already bound elsewhere.
@@ -422,6 +463,11 @@ export const TabControls: VFC<TabControlsProps> = ({ inputDiagnostics }) => {
                                 <FaPlus />
                             </DialogButton>
                         </Focusable>
+                        {paddlesUnavailable && (
+                            <div style={{ marginTop: '6px', fontSize: '11px', color: '#f2c94c' }}>
+                                No Steam Deck or Steam Controller detected. L4, L5, R4, R5 and touchpad shortcuts will not work here; use L3, R3 or add a custom button with +.
+                            </div>
+                        )}
                     </Field>
                 </PanelSectionRow>
 
@@ -548,8 +594,11 @@ export const TabControls: VFC<TabControlsProps> = ({ inputDiagnostics }) => {
                     <PanelSectionRow>
                         <ToggleField
                             checked={settings.quickToggleEnabled}
+                            disabled={quickToggleClash !== null}
                             label="Quick toggle with Right Button"
-                            description="If double buttons combination is selected, press right button to toggle overlay visibility"
+                            description={quickToggleClash
+                                ? `Unavailable: ${quickToggleLabel(settings.inputMode)} is assigned to ${quickToggleClash.name}`
+                                : "If double buttons combination is selected, press right button to toggle overlay visibility"}
                             onChange={(value) => {
                                 updateSetting('quickToggleEnabled', value, 'Quick toggle');
                             }}
@@ -735,7 +784,7 @@ export const TabControls: VFC<TabControlsProps> = ({ inputDiagnostics }) => {
                                     </div>
 
                                     <div>
-                                        <span style={{ color: '#888' }}>Input active:</span>{' '}
+                                        <span style={{ color: '#888' }}>Shortcut held:</span>{' '}
                                         {inputDiagnostics.leftTouchpadTouched ? 'Yes' : 'No'}
                                     </div>
 
@@ -745,6 +794,13 @@ export const TabControls: VFC<TabControlsProps> = ({ inputDiagnostics }) => {
                                             ? inputDiagnostics.currentButtons.join(', ')
                                             : 'None'}
                                     </div>
+
+                                    {hidrawStatus && deviceRows(hidrawStatus).map(([name, value]) => (
+                                        <div key={name}>
+                                            <span style={{ color: '#888' }}>{name}:</span>{' '}
+                                            {value}
+                                        </div>
+                                    ))}
 
                                     <div>
                                         <span style={{ color: '#888' }}>Plugin State:</span>{' '}
