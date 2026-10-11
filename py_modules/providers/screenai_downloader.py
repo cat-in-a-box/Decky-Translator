@@ -124,7 +124,19 @@ class ScreenAIDownloader:
                 "update_available": installed and self._update_available,
                 "update_check_pending": self._update_check_running,
                 "latest_build_date": self._latest_registered[:10],
+                "installed_build_date": self._installed_build_date() if installed else "",
             }
+
+    def _installed_build_date(self) -> str:
+        recorded = self._installed_instance().get("registeredTs") or ""
+        if recorded:
+            return recorded[:10]
+        # No record on older installs; the library's mtime is the install day, the closest thing we have.
+        try:
+            mtime = os.path.getmtime(os.path.join(self._target_dir, REQUIRED_FILES[0]))
+            return datetime.fromtimestamp(mtime, timezone.utc).strftime("%Y-%m-%d")
+        except OSError:
+            return ""
 
     def schedule_update_check(self) -> None:
         with self._lock:

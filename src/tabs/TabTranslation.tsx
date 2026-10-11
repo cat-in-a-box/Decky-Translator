@@ -19,7 +19,7 @@ import {
 import { VFC, useState, useEffect, useRef, useCallback, RefObject } from "react";
 import { call, toaster } from "@decky/api";
 import { useSettings } from "../SettingsContext";
-import { HiKey, HiLockClosed, HiInboxArrowDown, HiTrash, HiXMark, HiXCircle, HiExclamationTriangle, HiInformationCircle, HiArrowPath } from "react-icons/hi2";
+import { HiKey, HiLockClosed, HiInboxArrowDown, HiTrash, HiXMark, HiXCircle, HiExclamationTriangle, HiInformationCircle, HiCloudArrowDown } from "react-icons/hi2";
 import { BsArrowRepeat, BsStars, BsStar, BsStarFill } from "react-icons/bs";
 import { languageOptions, cacheProviderLabel, cacheLangFlag, cacheSameText } from "./cacheFormat";
 
@@ -408,8 +408,16 @@ type ModelDownloadState = {
     ActionIcon: typeof HiInboxArrowDown;
     onActionClick: () => void;
     updateAvailable: boolean;
+    updateText: string | null;
     onUpdateClick: () => void;
 };
+
+// The backend sends YYYY-MM-DD; build a local date so the day does not shift with the timezone.
+function formatBuildDate(iso: string): string {
+    const parts = (iso || "").split("-").map(Number);
+    if (parts.length !== 3 || parts.some(n => !n)) return iso || "";
+    return new Date(parts[0], parts[1] - 1, parts[2]).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
+}
 
 function formatApproxSize(mb: number): string {
     if (mb >= 1000) {
@@ -484,20 +492,26 @@ function useModelDownload(opts: {
     const isDownloading = status.downloading;
     const isDownloaded = status.downloaded;
     const updateAvailable = !!opts.updateCall && !!status.update_available && isDownloaded && !isDownloading;
-    const updateNote = updateAvailable ? (status.latest_build_date ? `, update from ${status.latest_build_date} available` : ", update available") : "";
+    const updateText = updateAvailable
+        ? (status.latest_build_date ? `Update from ${formatBuildDate(status.latest_build_date)} available` : "Update available")
+        : null;
     const progressPct = Math.round((status.progress || 0) * 100);
-    const statusColor = isDownloading ? "#ffa726" : isDownloaded ? "#4caf50" : "#ff6b6b";
-    const installedSize = status.size ? ` (${formatBytes(status.size)})` : '';
+    // Grey marks an installed build that is no longer the newest one.
+    const statusColor = isDownloading ? "#ffa726" : updateAvailable ? "#888" : isDownloaded ? "#4caf50" : "#ff6b6b";
+    const installedBuild = status.installed_build_date ? formatBuildDate(status.installed_build_date) : "";
+    const installedSize = status.size
+        ? ` (${formatBytes(status.size)}${installedBuild ? `, ${installedBuild}` : ""})`
+        : (installedBuild ? ` (${installedBuild})` : "");
     const approxSize = status.approx_size_mb ? ` (${formatApproxSize(status.approx_size_mb)})` : '';
     const statusText = isDownloading
         ? `downloading ${progressPct}%`
         : isDownloaded
-            ? `Installed${installedSize}${updateNote}`
+            ? `Installed${installedSize}`
             : `Not installed${approxSize}`;
     const ActionIcon = isDownloading ? HiXMark : isDownloaded ? HiTrash : HiInboxArrowDown;
     const onActionClick = isDownloading ? handleCancel : isDownloaded ? handleDelete : handleDownload;
 
-    return { status, isDownloading, isDownloaded, progressPct, statusColor, statusText, ActionIcon, onActionClick, updateAvailable, onUpdateClick: handleUpdate };
+    return { status, isDownloading, isDownloaded, progressPct, statusColor, statusText, ActionIcon, onActionClick, updateAvailable, updateText, onUpdateClick: handleUpdate };
 }
 
 function useChromeScreenAIStatus() {
@@ -573,22 +587,11 @@ const ModelActionButton: VFC<{
 };
 
 const ModelStatusIndicator: VFC<{ state: ModelDownloadState }> = ({ state }) => (
-    <div style={{
-        display: "flex",
-        alignItems: "center",
-        gap: "6px",
-        marginBottom: "6px",
-        marginLeft: "26px",
-        fontSize: "11px",
-    }}>
-        <div style={{
-            width: "6px",
-            height: "6px",
-            borderRadius: "50%",
-            backgroundColor: state.statusColor,
-            flexShrink: 0,
-        }} />
-        <span style={{ color: state.statusColor }}>{state.statusText}</span>
+    <div style={{ marginBottom: "6px", marginLeft: "26px", fontSize: "11px" }}>
+        {state.updateText && (
+            <div style={{ color: "#4caf50", marginBottom: "2px" }}>{state.updateText}</div>
+        )}
+        <div style={{ color: state.statusColor }}>{state.statusText}</div>
     </div>
 );
 
@@ -798,7 +801,7 @@ export const TabTranslation: VFC<TabTranslationProps> = ({ scrollTarget, onScrol
                         focusable={false}
                     >
                         <Focusable style={{ display: "flex", gap: "8px", alignItems: "center" }}>
-                            <div className="dt-ocr-dropdown-wrapper" style={{ flex: 1 }}>
+                            <div className="dt-ocr-dropdown-wrapper" style={{ flex: 1, minWidth: 0 }}>
                                 <style>{`.dt-ocr-dropdown-wrapper .dt-recommended-tag { display: none !important; }`}</style>
                             <Dropdown
                                 rgOptions={[
@@ -878,7 +881,7 @@ export const TabTranslation: VFC<TabTranslationProps> = ({ scrollTarget, onScrol
                                     onClick={csai.onUpdateClick}
                                     style={{ minWidth: "40px", width: "40px", padding: "10px 0" }}
                                 >
-                                    <HiArrowPath style={{ transform: "scale(1.25) translateY(1px)" }} />
+                                    <HiCloudArrowDown style={{ transform: "scale(1.25) translateY(1px)" }} />
                                 </DialogButton>
                             )}
                             {settings.ocrProvider === 'chromescreenai' && (
