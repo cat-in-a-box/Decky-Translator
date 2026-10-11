@@ -1226,7 +1226,11 @@ export class GameTranslatorLogic {
             return;
         }
         const shot = this.lastShot;
-        if (!shot || this.isProcessing || this.selectionModeActive) return;
+        if (!shot) {
+            this.notify('Nothing to retry yet', 2000, 'Translate a screenshot first');
+            return;
+        }
+        if (this.isProcessing || this.selectionModeActive) return;
         if (!this.imageState.isVisible() || this.imageState.isLoading()) return;
 
         const runId = ++this.currentRunId;
