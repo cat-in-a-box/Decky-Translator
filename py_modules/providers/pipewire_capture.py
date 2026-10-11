@@ -4,6 +4,8 @@ import logging
 import os
 import subprocess
 import threading
+import time
+from collections import deque
 from typing import Optional, Tuple
 
 from .capture_provider import find_runtime_dir
@@ -28,6 +30,9 @@ class PipewireCaptureProvider:
         self._capture_event = threading.Event()
         self._capture_result: Optional[Tuple[int, int, int]] = None
         self._was_started = False
+        self._started_at = 0.0
+        self._stderr_tail = deque(maxlen=5)
+        self._stderr_thread = None
 
     def _binary_path(self) -> str:
         return os.path.join(self._plugin_dir, "bin", "dt-pw-capture")
@@ -65,8 +70,11 @@ class PipewireCaptureProvider:
                 self._proc = None
                 return False
             self._was_started = True
+            self._started_at = time.monotonic()
+            self._stderr_tail.clear()
             threading.Thread(target=self._read_stdout, args=(self._proc,), daemon=True).start()
-            threading.Thread(target=self._read_stderr, args=(self._proc,), daemon=True).start()
+            self._stderr_thread = threading.Thread(target=self._read_stderr, args=(self._proc,), daemon=True)
+            self._stderr_thread.start()
             logger.info(f"[pwcap] helper started (appid={self._appid})")
             return True
 
@@ -107,7 +115,21 @@ class PipewireCaptureProvider:
             # Unblock any capture waiting on a helper that just died.
             self._capture_result = None
             self._capture_event.set()
-            logger.info("[pwcap] helper exited")
+            if self._proc is proc and time.monotonic() - self._started_at < 1.0:
+                self._report_early_exit(proc)
+            else:
+                logger.info("[pwcap] helper exited")
+
+    # A helper gone within a second never streamed; its stderr (usually an ld.so error) is the only clue.
+    def _report_early_exit(self, proc: subprocess.Popen) -> None:
+        if self._stderr_thread is not None:
+            self._stderr_thread.join(timeout=0.5)
+        try:
+            code = proc.wait(timeout=1.0)
+        except Exception:
+            code = None
+        tail = " | ".join(self._stderr_tail) or "no stderr output"
+        logger.warning(f"[pwcap] helper exited right after start (code {code}): {tail}")
 
     def _read_stderr(self, proc: subprocess.Popen) -> None:
         try:
@@ -115,6 +137,7 @@ class PipewireCaptureProvider:
                 line = raw.decode("utf-8", errors="replace").rstrip()
                 if line:
                     logger.debug(f"[pwcap] helper: {line}")
+                    self._stderr_tail.append(line)
         except Exception:
             pass
 
