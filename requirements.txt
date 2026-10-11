@@ -1,13 +1,32 @@
-# Python dependencies for Decky Translator
-# Install to py_modules folder with:
+# Python dependencies for Decky Translator, installed into py_modules for the bundled Python 3.13 worker runtime:
 #   pip install -r requirements.txt -t py_modules
+# Exact pins on purpose: the release workflow rebuilds plugin-dependencies.tar.gz from this file, so a floating version would ship untested.
 
+# Direct dependencies
 Pillow==11.2.1
 requests==2.32.3
 urllib3==2.4.0
-rapidocr>=3.6.0
-onnxruntime>=1.7.0
-ctranslate2>=4.5.0
-sentencepiece>=0.2.0
-protobuf>=6.33.1
-py3langid>=0.3.0
+rapidocr==3.6.0
+onnxruntime==1.24.1
+ctranslate2==4.7.1
+sentencepiece==0.2.1
+protobuf==6.33.1
+py3langid==0.3.0
+
+# Transitive dependencies, pinned to the versions that are in py_modules today
+numpy==2.4.2
+opencv-python-headless==4.13.0.92
+pyclipper==1.4.0
+shapely==2.1.2
+PyYAML==6.0.3
+omegaconf==2.3.0
+tqdm==4.67.3
+colorlog==6.10.1
+coloredlogs==15.0.1
+humanfriendly==10.0
+six==1.17.0
+certifi==2026.1.4
+charset-normalizer==3.4.4
+idna==3.11
+packaging==26.0
+setuptools==82.0.0

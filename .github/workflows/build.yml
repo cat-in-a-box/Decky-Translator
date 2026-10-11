@@ -62,7 +62,7 @@ jobs:
 
       - name: Install cp311 packages for Decky Loader runtime
         run: |
-          pip install evdev-binary -t dependencies_build/py_modules --no-cache-dir --python-version 3.11 --only-binary=:all: --platform manylinux_2_28_x86_64 --no-deps
+          pip install evdev-binary==1.9.3 -t dependencies_build/py_modules --no-cache-dir --python-version 3.11 --only-binary=:all: --platform manylinux_2_28_x86_64 --no-deps
 
       - name: Strip unnecessary packages and test files
         run: |
@@ -76,7 +76,7 @@ jobs:
           # Remove full opencv-python (rapidocr pulls it in, but we only need headless)
           rm -rf opencv_python.libs opencv_python-*.dist-info
           # Reinstall headless to overwrite cv2/ module (full version's cv2 references wrong .libs)
-          pip install opencv-python-headless -t . --no-cache-dir --upgrade --force-reinstall --no-deps
+          pip install opencv-python-headless==4.13.0.92 -t . --no-cache-dir --upgrade --force-reinstall --no-deps
           # Remove rapidocr bundled models (we use our own)
           rm -rf rapidocr/models
           # rapidocr requires empty folder, otherwise it breaks
