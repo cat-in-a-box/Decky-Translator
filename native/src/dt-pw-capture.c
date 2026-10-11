@@ -53,6 +53,7 @@ struct state {
 
     uint8_t *frame_copy;      // BGRx copy of the newest emitted frame
     size_t frame_copy_size;
+    uint32_t frame_w, frame_h, frame_stride;  // geometry the copy was taken with
     uint64_t frame_seq;       // increments per real frame from gamescope
     uint64_t emit_seq;        // increments per SIG line (incl. heartbeats)
     uint8_t sig[SIG_BYTES];
@@ -271,8 +272,12 @@ static void on_process(void *userdata)
                 s->frame_copy = malloc(need);
                 s->frame_copy_size = s->frame_copy ? need : 0;
             }
-            if (s->frame_copy)
+            if (s->frame_copy) {
                 memcpy(s->frame_copy, data, need);
+                s->frame_w = s->width;
+                s->frame_h = s->height;
+                s->frame_stride = stride;
+            }
 
             if (!s->ready_sent) {
                 s->ready_sent = true;
@@ -390,13 +395,18 @@ static bool path_ends_with(const char *path, const char *suffix)
 
 static void do_capture(struct state *s, const char *path)
 {
-    if (!s->frame_copy || s->width == 0) {
+    if (!s->frame_copy || s->frame_w == 0) {
         printf("ERR no frame yet\n");
         fflush(stdout);
         return;
     }
-    uint32_t w = s->width, h = s->height;
-    uint32_t stride = (uint32_t)(s->frame_copy_size / h);
+    // After a format change the copy keeps the old geometry until a new frame lands; the caller falls back to gamescopectl.
+    if (s->frame_w != s->width || s->frame_h != s->height) {
+        printf("ERR no frame for current size\n");
+        fflush(stdout);
+        return;
+    }
+    uint32_t w = s->frame_w, h = s->frame_h, stride = s->frame_stride;
     int ok = path_ends_with(path, ".dtraw")
         ? write_raw_rgba(path, s->frame_copy, w, h, stride)
         : write_png_stored(path, s->frame_copy, w, h, stride);

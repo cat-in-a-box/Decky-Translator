@@ -82,6 +82,9 @@ class PipewireCaptureProvider:
         try:
             for raw in iter(proc.stdout.readline, b""):
                 line = raw.decode("utf-8", errors="replace").rstrip()
+                # Keep draining a replaced helper's pipe, but its lines must not touch the new one's state.
+                if self._proc is not proc:
+                    continue
                 if line.startswith("SIG "):
                     parts = line.split(" ", 3)
                     if len(parts) == 4:
@@ -112,10 +115,12 @@ class PipewireCaptureProvider:
         except Exception as e:
             logger.debug(f"[pwcap] stdout reader ended: {e}")
         finally:
+            current = self._proc is proc
             # Unblock any capture waiting on a helper that just died.
-            self._capture_result = None
-            self._capture_event.set()
-            if self._proc is proc and time.monotonic() - self._started_at < 1.0:
+            if current:
+                self._capture_result = None
+                self._capture_event.set()
+            if current and time.monotonic() - self._started_at < 1.0:
                 self._report_early_exit(proc)
             else:
                 logger.info("[pwcap] helper exited")
@@ -204,6 +209,10 @@ class PipewireCaptureProvider:
                             proc.wait(timeout=1)
                         except subprocess.TimeoutExpired:
                             proc.kill()
+                            try:
+                                proc.wait(timeout=1)
+                            except subprocess.TimeoutExpired:
+                                pass
             except Exception as e:
                 logger.warning(f"[pwcap] stop error: {e}")
             for f in (proc.stdin, proc.stdout, proc.stderr):
