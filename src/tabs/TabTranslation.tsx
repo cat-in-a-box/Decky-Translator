@@ -525,15 +525,17 @@ function useRapidOCRStatus() {
 const ModelActionButton: VFC<{
     state: ModelDownloadState;
     actionRef?: RefObject<HTMLDivElement>;
-}> = ({ state, actionRef }) => {
+    disabled?: boolean;
+}> = ({ state, actionRef, disabled = false }) => {
     const { ActionIcon, onActionClick, isDownloaded, isDownloading } = state;
-    const needsDownload = !isDownloaded && !isDownloading;
+    const needsDownload = !isDownloaded && !isDownloading && !disabled;
     return (
         <>
             <style>{`@keyframes dt-download-pulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(255, 255, 255, 0); } 50% { box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.45); } }`}</style>
             <DialogButton
                 ref={actionRef}
                 onClick={onActionClick}
+                disabled={disabled}
                 style={{
                     minWidth: "40px",
                     width: "40px",
@@ -674,6 +676,10 @@ export const TabTranslation: VFC<TabTranslationProps> = ({ scrollTarget, onScrol
     const isCT2 = settings.translationProvider === 'ct2';
     const isSugoi = isCT2 && settings.ct2Model === 'sugoi' && settings.ocrProvider !== 'gemini_vision';
     const ct2State = settings.ct2Model === 'sugoi' ? sugoi : nllb;
+    const otherCt2 = settings.ct2Model === 'sugoi' ? nllb : sugoi;
+    const otherCt2Name = settings.ct2Model === 'sugoi' ? 'NLLB-200' : 'Sugoi V4';
+    // Two model downloads at once would split the bandwidth and show two progress bars fighting for the same row.
+    const ct2DownloadBlocked = otherCt2.isDownloading && !ct2State.isDownloaded && !ct2State.isDownloading;
     const filteredLanguageOptions = isCT2
         ? languageOptions.filter(lang => lang.data !== "auto")
         : languageOptions;
@@ -1146,8 +1152,13 @@ export const TabTranslation: VFC<TabTranslationProps> = ({ scrollTarget, onScrol
                                         onChange={(option) => updateSetting('ct2Model', option.data, 'On-device model')}
                                     />
                                 </div>
-                                <ModelActionButton state={ct2State} actionRef={ct2ActionRef} />
+                                <ModelActionButton state={ct2State} actionRef={ct2ActionRef} disabled={ct2DownloadBlocked} />
                             </Focusable>
+                            {ct2DownloadBlocked && (
+                                <div style={{ marginTop: '6px', fontSize: '11px', color: '#ffa726' }}>
+                                    {otherCt2Name} is still downloading ({otherCt2.progressPct}%). Wait for it to finish before downloading this model.
+                                </div>
+                            )}
                         </Field>
                     </PanelSectionRow>
                 )}
