@@ -326,8 +326,8 @@ export class GameTranslatorLogic {
         logger.debug('Translator', `Setting pauseGameOnOverlay to: ${enabled}`);
         this.pauseGameOnOverlay = enabled;
 
-        // If overlay is currently visible and we're enabling this setting, pause the game
-        if (enabled && this.imageState.isVisible()) {
+        // Pausing during live would freeze the game and starve the capture of frames, so only the screenshot overlay counts.
+        if (enabled && this.imageState.isVisible() && !this.liveLoopActive) {
             this.pauseCurrentGame();
         }
     }
