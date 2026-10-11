@@ -1,6 +1,7 @@
-# Drops OCR regions that can't be text in the input language (icons read as glyphs, digit-only labels) and fixes wrong-script lookalike letters.
+# Drops OCR regions that can't be text in the input language (icons read as glyphs, pure punctuation) and fixes wrong-script lookalike letters.
 
 import logging
+import re
 import unicodedata
 from functools import lru_cache
 from typing import List
@@ -9,7 +10,7 @@ logger = logging.getLogger(__name__)
 
 _LATIN_LANGS = {
     "en", "de", "fr", "es", "it", "pt", "nl", "pl", "cs", "da",
-    "fi", "hu", "hr", "no", "ro", "sv", "tr", "vi",
+    "fi", "hu", "hr", "id", "no", "ro", "sv", "tr", "vi",
 }
 
 _LANG_SCRIPTS = {lang: frozenset({"latin"}) for lang in _LATIN_LANGS}
@@ -62,18 +63,31 @@ def _script(ch):
     return "other"
 
 
-def _fix_homoglyphs(text, expected_scripts):
+_WORD_RE = re.compile(r"[^\W\d_]+")
+
+
+def _fix_word(word, expected_scripts):
+    # Only a word mixing the expected script with lookalikes gets fixed, so "START" inside Russian text stays as is.
+    scripts = {_script(c) for c in word}
+    if not (scripts & expected_scripts):
+        return word
     for script in expected_scripts:
         table = _HOMOGLYPHS.get(script)
-        if table:
-            return "".join(table.get(c, c) for c in text)
-    return text
+        if table and all(_script(c) == script or c in table for c in word):
+            return "".join(table.get(c, c) for c in word)
+    return word
+
+
+def _fix_homoglyphs(text, expected_scripts):
+    return _WORD_RE.sub(lambda m: _fix_word(m.group(0), expected_scripts), text)
 
 
 def filter_regions(regions: List, language: str) -> List:
-    """Keep only regions with a letter of the language's script; "auto" drops just the letterless ones."""
+    """Drop regions without letters or digits and, for a known language, those in a foreign script; fix lookalike letters."""
     lang = (language or "auto").split("-")[0].lower()
     expected = _LANG_SCRIPTS.get(lang)
+    # Latin stays for non-Latin languages: HUD words and Steam UI are English and the translator handles them.
+    allowed = (expected | {"latin"}) if expected else None
 
     kept = []
     dropped = []
@@ -81,13 +95,13 @@ def filter_regions(regions: List, language: str) -> List:
         text = region.text or ""
         scripts = {_script(c) for c in text if c.isalpha()}
         if not scripts:
-            dropped.append(text)
-            continue
-        if expected:
-            if not (scripts & expected):
+            if not any(c.isdigit() for c in text):
                 dropped.append(text)
                 continue
-            # Only fix regions already containing the expected script, so fully foreign blobs stay dropped.
+        elif allowed:
+            if not (scripts & allowed):
+                dropped.append(text)
+                continue
             fixed = _fix_homoglyphs(text, expected)
             if fixed != text:
                 logger.debug(f"OCR homoglyph fix: {text!r} -> {fixed!r}")
