@@ -2274,9 +2274,9 @@ class Plugin:
                     await asyncio.to_thread(self._provider_manager.set_capture_persistent_mode, False, apply_to_provider=True)
                     await asyncio.to_thread(self._provider_manager.stop_capture_worker)
                     # A tick cancelled mid-flight can leave the last live frame behind.
-                    for ext in (".png", ".dtraw"):
+                    for name in ("live_capture.png", "live_capture.dtraw", "base_plane.png"):
                         try:
-                            os.remove(f"{self._screenshotPath}/live_capture{ext}")
+                            os.remove(f"{self._screenshotPath}/{name}")
                         except OSError:
                             pass
                 return True
@@ -2365,21 +2365,24 @@ class Plugin:
         return {"motion": "no_motion"}
 
     # gamescope's ConCommand screenshot path sends no screenshot_taken broadcast, so Steam shows no toast and imports nothing.
-    async def _capture_base_plane(self, env, screenshot_path: str, min_valid_size: int) -> bool:
-        if os.path.exists(screenshot_path):
-            try:
-                os.remove(screenshot_path)
-            except OSError as e:
-                logger.warning(f"Could not remove stale screenshot file: {e}")
+    async def _capture_base_plane(self, env, screenshot_path: str) -> bool:
+        # gamescope's console splits its args on spaces, so capture under a fixed name and rename afterwards.
+        capture_path = os.path.join(os.path.dirname(screenshot_path), "base_plane.png")
+        for stale in (screenshot_path, capture_path):
+            if os.path.exists(stale):
+                try:
+                    os.remove(stale)
+                except OSError as e:
+                    logger.warning(f"Could not remove stale screenshot file: {e}")
 
         gamescopectl = shutil.which("gamescopectl") or "/usr/bin/gamescopectl"
         if not os.path.exists(gamescopectl):
-            logger.error("gamescopectl not found - live capture requires Game Mode")
+            logger.error("gamescopectl not found - base-plane capture needs Game Mode")
             return False
         proc = None
         try:
             proc = await asyncio.create_subprocess_exec(
-                gamescopectl, 'screenshot', screenshot_path,
+                gamescopectl, 'screenshot', capture_path,
                 stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
                 env=env,
             )
@@ -2392,18 +2395,17 @@ class Plugin:
                 except ProcessLookupError:
                     pass
             return False
+        if proc.returncode != 0:
+            logger.warning(f"gamescopectl screenshot exited with {proc.returncode} (gamescope not reachable?)")
+            return False
 
         # gamescopectl returns before the PNG lands; the IEND trailer marks a complete file.
         for _ in range(100):
             await asyncio.sleep(0.02)
-            try:
-                if os.path.getsize(screenshot_path) < min_valid_size:
-                    continue
-            except OSError:
-                continue
-            if _png_complete(screenshot_path):
+            if _png_complete(capture_path):
+                os.replace(capture_path, screenshot_path)
                 return True
-        logger.error("base-plane screenshot did not complete within 2s")
+        logger.warning("base-plane screenshot did not complete within 2s")
         return False
 
     # mode: "oneshot" {path,base64} | "quick" live hash check | "clean" live frame | "poll" clean, skippable via signature gate
@@ -2417,12 +2419,10 @@ class Plugin:
             logger.info("Screenshot already in progress, skipping")
             raise RuntimeError("Screenshot already in progress")
 
-        # Real captures run 100KB+, tiny PNGs are videoconvert corruption or missing frames
+        # Only spectacle and portal still use the size floor; pipewire checks PNG completeness instead.
         MIN_VALID_SIZE = 30_000
         MAX_ATTEMPTS = 3
-
         FALLBACK_NUM_BUFFERS = 1
-        FALLBACK_STDDEV_THRESHOLD = 10
 
         try:
             _processing_lock = True
@@ -2498,8 +2498,7 @@ class Plugin:
 
                 env = os.environ.copy()
                 env.setdefault("XDG_RUNTIME_DIR", xdg_runtime)
-                # Dark scenes compress small, so only sanity-check the size here.
-                ok = await self._capture_base_plane(env, screenshot_path, 1000)
+                ok = await self._capture_base_plane(env, screenshot_path)
                 if not ok:
                     return {"path": "", "base64": ""}
                 # Live labels never render the image, so ship two ints instead of megabytes of base64.
@@ -2517,6 +2516,7 @@ class Plugin:
                 return {"path": screenshot_path, "width": width, "height": height}
 
             result = {"path": "", "base64": ""}
+            tried = set()
             for _ in range(2):
                 if self._capture_backend is None or self._session_env is None:
                     self._session_env = self._load_session_env()
@@ -2532,11 +2532,14 @@ class Plugin:
 
                 if self._capture_backend is None:
                     self._capture_backend = await self._select_capture_backend(env)
+                # A backend that just failed gets re-probed on the next press, not re-run in the same one.
+                if self._capture_backend in tried:
+                    break
+                tried.add(self._capture_backend)
 
                 if self._capture_backend == "pipewire":
                     result = await self._take_screenshot_pipewire(
-                        env, screenshot_path,
-                        MIN_VALID_SIZE, MAX_ATTEMPTS, FALLBACK_NUM_BUFFERS, FALLBACK_STDDEV_THRESHOLD,
+                        env, screenshot_path, MAX_ATTEMPTS, FALLBACK_NUM_BUFFERS,
                     )
                 elif self._capture_backend == "spectacle":
                     result = await self._take_screenshot_spectacle(env, screenshot_path, MIN_VALID_SIZE)
@@ -2561,7 +2564,7 @@ class Plugin:
         finally:
             _processing_lock = False
 
-    async def _take_screenshot_pipewire(self, env, screenshot_path, MIN_VALID_SIZE, MAX_ATTEMPTS, FALLBACK_NUM_BUFFERS, FALLBACK_STDDEV_THRESHOLD):
+    async def _take_screenshot_pipewire(self, env, screenshot_path, MAX_ATTEMPTS, FALLBACK_NUM_BUFFERS):
         env = dict(env)
         env.update({
             "XDG_SESSION_TYPE": "wayland",
@@ -2612,8 +2615,9 @@ class Plugin:
             )
         logger.debug(f"GStreamer command: {cmd}")
 
-        dark_png = None
-        dark_frame = None
+        # Set when pipewire delivered nothing or only a flat frame; gamescopectl then takes the shot instead.
+        no_frames = False
+        flat_frame = None
 
         for attempt in range(1, MAX_ATTEMPTS + 1):
             if attempt > 1:
@@ -2667,10 +2671,10 @@ class Plugin:
 
             timed_out = False
             try:
-                out, err = await asyncio.wait_for(proc.communicate(), timeout=2.5)
+                out, err = await asyncio.wait_for(proc.communicate(), timeout=1.5)
             except asyncio.TimeoutError:
                 timed_out = True
-                logger.warning(f"Attempt {attempt}: GStreamer timed out after 2.5s, sending SIGINT")
+                logger.info(f"Attempt {attempt}: GStreamer timed out after 1.5s, sending SIGINT")
                 proc.send_signal(signal.SIGINT)
                 try:
                     out, err = await asyncio.wait_for(proc.communicate(), timeout=1)
@@ -2687,20 +2691,20 @@ class Plugin:
             if "target not found" in stderr_output:
                 # source node is gone (likely a mode switch), retries won't bring it back
                 logger.warning("Pipewire source not found, skipping retries")
+                self._capture_backend = None
                 break
 
             if self._has_pngenc:
-                if not os.path.exists(screenshot_path):
+                size = os.path.getsize(screenshot_path) if os.path.exists(screenshot_path) else 0
+                if timed_out and size == 0:
+                    # gamescope only pushes frames while the game redraws, so a static screen gives none at all.
+                    no_frames = True
+                    break
+                if size == 0:
                     logger.warning(f"Attempt {attempt}: screenshot file not created")
                     continue
-
-                size = os.path.getsize(screenshot_path)
-                if size < MIN_VALID_SIZE:
-                    logger.warning(f"Attempt {attempt}: screenshot too small ({size} bytes, min {MIN_VALID_SIZE}) - retrying")
-                    # Dark scenes compress under the corruption threshold, so keep a complete PNG in case every attempt lands small.
-                    if _png_complete(screenshot_path):
-                        with open(screenshot_path, "rb") as f:
-                            dark_png = f.read()
+                if not _png_complete(screenshot_path):
+                    logger.warning(f"Attempt {attempt}: screenshot truncated ({size} bytes) - retrying")
                     continue
 
                 base64_data = get_base64_image(screenshot_path)
@@ -2708,9 +2712,13 @@ class Plugin:
                     logger.warning(f"Attempt {attempt}: base64 encoding failed for {screenshot_path}")
                     continue
 
-                logger.debug(f"Screenshot saved ({size} bytes) on attempt {attempt}")
+                logger.info(f"Screenshot via pipewire ({size} bytes) on attempt {attempt}")
                 return {"path": screenshot_path, "base64": base64_data}
             else:
+                if timed_out and len(out) == 0:
+                    no_frames = True
+                    break
+
                 if self._fallback_dims is None:
                     logger.warning(f"Attempt {attempt}: fallback dims unavailable, re-probe needed next call")
                     break
@@ -2718,18 +2726,21 @@ class Plugin:
                 fw, fh = self._fallback_dims
                 expected_bytes = fw * fh * 3
                 if len(out) != expected_bytes:
-                    # Source resolution changed (may be dock/undock) - invalidate cache
-                    logger.warning(f"Attempt {attempt}: raw size {len(out)} != expected {expected_bytes} for {fw}x{fh}; re-probing dims next call")
-                    self._fallback_dims = None
+                    if timed_out:
+                        # SIGINT cut the frame short, so nothing usable came through.
+                        no_frames = True
+                        break
+                    # Source resolution changed (may be dock/undock) - re-probe and retry
+                    logger.warning(f"Attempt {attempt}: raw size {len(out)} != expected {expected_bytes} for {fw}x{fh}; re-probing dims")
+                    self._fallback_dims = await self._probe_fallback_dims(env)
                     continue
 
                 frame = out
 
-                if max_channel_stddev(frame, fw, fh) < FALLBACK_STDDEV_THRESHOLD:
-                    logger.warning(f"Attempt {attempt}: frame too uniform (stddev < {FALLBACK_STDDEV_THRESHOLD}) - retrying")
-                    # Near-black screens with sparse text also read as uniform, so keep the frame in case every attempt does.
-                    dark_frame = (frame, fw, fh)
-                    continue
+                if max_channel_stddev(frame, fw, fh) == 0:
+                    # A flat frame is either a black screen or a broken stream; gamescopectl below tells which.
+                    flat_frame = (frame, fw, fh)
+                    break
 
                 try:
                     png_bytes = encode_png_rgb(frame, fw, fh)
@@ -2741,21 +2752,31 @@ class Plugin:
                     f.write(png_bytes)
                 base64_data = base64.b64encode(png_bytes).decode("utf-8")
 
-                logger.debug(f"Screenshot saved ({len(png_bytes)} bytes) on attempt {attempt}")
+                logger.info(f"Screenshot via pipewire ({len(png_bytes)} bytes) on attempt {attempt}")
                 return {"path": screenshot_path, "base64": base64_data}
 
-        # Every attempt came back small or uniform but structurally fine: a dark scene, not corruption.
-        if dark_png is None and dark_frame is not None:
+        if no_frames or flat_frame is not None:
+            why = "no frames from pipewire" if no_frames else "flat frame from pipewire"
+            logger.info(f"{why}, taking a base-plane screenshot instead")
+            # Same plain env the live path hands gamescopectl, without the gst library overrides.
+            base_env = os.environ.copy()
+            base_env["XDG_RUNTIME_DIR"] = env.get("XDG_RUNTIME_DIR") or find_runtime_dir()
+            if await self._capture_base_plane(base_env, screenshot_path):
+                base64_data = get_base64_image(screenshot_path)
+                if base64_data:
+                    logger.info(f"Screenshot via base-plane ({os.path.getsize(screenshot_path)} bytes)")
+                    return {"path": screenshot_path, "base64": base64_data}
+
+        if flat_frame is not None:
             try:
-                frame, fw, fh = dark_frame
-                dark_png = encode_png_rgb(frame, fw, fh)
+                frame, fw, fh = flat_frame
+                png_bytes = encode_png_rgb(frame, fw, fh)
+                with open(screenshot_path, "wb") as f:
+                    f.write(png_bytes)
+                logger.info(f"Accepting flat frame ({len(png_bytes)} bytes) as a black screen")
+                return {"path": screenshot_path, "base64": base64.b64encode(png_bytes).decode("utf-8")}
             except Exception as e:
-                logger.warning(f"PNG encode of dark frame failed: {e}")
-        if dark_png is not None:
-            with open(screenshot_path, "wb") as f:
-                f.write(dark_png)
-            logger.info(f"Accepting small screenshot ({len(dark_png)} bytes) as a dark scene")
-            return {"path": screenshot_path, "base64": base64.b64encode(dark_png).decode("utf-8")}
+                logger.warning(f"PNG encode of flat frame failed: {e}")
 
         logger.error(f"Screenshot capture failed after {attempt} attempt(s)")
         self._capture_backend = None
@@ -4143,9 +4164,9 @@ class Plugin:
             if self._provider_manager:
                 self._provider_manager.shutdown()
 
-            for ext in (".png", ".dtraw"):
+            for name in ("live_capture.png", "live_capture.dtraw", "base_plane.png"):
                 try:
-                    os.remove(f"{self._screenshotPath}/live_capture{ext}")
+                    os.remove(f"{self._screenshotPath}/{name}")
                 except OSError:
                     pass
 

@@ -20,6 +20,24 @@ export interface ScreenshotResponse {
     height?: number;
 }
 
+class CaptureTimeoutError extends Error {
+    constructor(message: string) {
+        super(message);
+        this.name = 'CaptureTimeoutError';
+    }
+}
+
+// A backend call that never returns would hold isProcessing forever, so cap the wait.
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new CaptureTimeoutError('Screen capture timed out')), ms);
+        promise.then(
+            value => { clearTimeout(timer); resolve(value); },
+            err => { clearTimeout(timer); reject(err); },
+        );
+    });
+}
+
 function rectIoU(a: TranslatedRegion['rect'], b: TranslatedRegion['rect']): number {
     const ix = Math.min(a.right, b.right) - Math.max(a.left, b.left);
     const iy = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
@@ -1068,7 +1086,7 @@ export class GameTranslatorLogic {
             // Take screenshot FIRST while screen is clean (no overlay visible)
             const appName = Router.MainRunningApp?.display_name || "";
             logger.info('Translator', `Taking new screenshot for: ${appName}`);
-            const result = await call<[string], ScreenshotResponse>('take_screenshot', appName);
+            const result = await withTimeout(call<[string], ScreenshotResponse>('take_screenshot', appName), 20000);
 
             if (isCancelled()) {
                 logger.debug('Translator', 'Translation cancelled before screenshot processed');
@@ -1078,6 +1096,7 @@ export class GameTranslatorLogic {
             if (!result || !result.path || !result.base64) {
                 logger.warn('Translator', 'Screenshot capture failed, not opening overlay');
                 this.notify('Screen capture failed', 2500, 'Try pressing the shortcut again');
+                this.resumeIfPausedForCapture();
                 return;
             }
 
@@ -1165,6 +1184,9 @@ export class GameTranslatorLogic {
                 setTimeout(() => {
                     this.imageState.hideImage();
                 }, 3000); // 3 seconds delay for rate limit error
+            } else if (error instanceof CaptureTimeoutError) {
+                this.notify(error.message, 2500, 'Wait a few seconds and try again');
+                this.resumeIfPausedForCapture();
             } else {
                 this.imageState.hideImage();
             }
@@ -1174,6 +1196,12 @@ export class GameTranslatorLogic {
                 this.isProcessing = false;
             }
         }
+    }
+
+    // The shortcut pauses the game before the capture; when no overlay opens, nothing else would resume it.
+    private resumeIfPausedForCapture(): void {
+        if (!this.pauseGameOnOverlay) return;
+        this.resumeCurrentGame().catch(err => logger.error('Translator', 'Resume after failed capture failed', err));
     }
 
     // Redoes the shown translation on the same frame; the overlay stays up, so a paused game stays paused.
