@@ -1705,14 +1705,42 @@ def _png_chunk(tag, data):
     return len(data).to_bytes(4, "big") + tag + data + zlib.crc32(tag + data).to_bytes(4, "big")
 
 
-def encode_png_rgb(frame, width, height):
+def encode_png_rgb(frame, width, height, level=9):
     # raw RGB, no alpha: PNG color type 2, filter 0 on every row
     signature = b"\x89PNG\r\n\x1a\n"
     ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
     row = width * 3
     filtered = b"".join(b"\x00" + frame[i * row:(i + 1) * row] for i in range(height))
-    idat = zlib.compress(filtered, 9)
+    idat = zlib.compress(filtered, level)
     return signature + _png_chunk(b"IHDR", ihdr) + _png_chunk(b"IDAT", idat) + _png_chunk(b"IEND", b"")
+
+
+def dtraw_to_png(raw_path, png_path, level=1):
+    """Re-encode the helper's DTRW frame as a PNG; returns (width, height) or None."""
+    try:
+        with open(raw_path, "rb") as f:
+            data = f.read()
+    except OSError as e:
+        logger.warning(f"live frame read failed: {e}")
+        return None
+    if data[:4] != b"DTRW" or len(data) < 12:
+        return None
+    width, height = struct.unpack("<II", data[4:12])
+    rgba = bytearray(data[12:12 + width * height * 4])
+    if not width or not height or len(rgba) != width * height * 4:
+        return None
+    # Deleting every fourth byte runs in C, any per-pixel loop here would take seconds.
+    del rgba[3::4]
+    png = encode_png_rgb(rgba, width, height, level)
+    try:
+        with open(png_path, "wb") as f:
+            f.write(png)
+    except OSError as e:
+        logger.warning(f"live frame write failed: {e}")
+        return None
+    if len(png) > 10_000_000:
+        logger.warning(f"live frame PNG is {len(png)} bytes, cloud OCR may reject it")
+    return width, height
 
 
 def max_channel_stddev(frame, width, height):
@@ -2477,9 +2505,10 @@ class Plugin:
             if mode == "clean":
                 # The pipewire helper serves the newest game-only frame straight from memory.
                 if self._provider_manager and self._provider_manager.capture_live_ready():
-                    # Raw RGBA lets the Screen AI worker skip PNG decode entirely.
+                    # Raw RGBA lets the Screen AI worker skip PNG decode; cloud OCR gets a compressed PNG made from it.
                     capture_path = screenshot_path
-                    if self._ocr_provider == "chromescreenai":
+                    compress_for_cloud = self._ocr_provider in ("googlecloud", "gemini_vision", "ocrspace")
+                    if self._ocr_provider == "chromescreenai" or compress_for_cloud:
                         capture_path = screenshot_path[:-4] + ".dtraw"
                     res = await asyncio.to_thread(
                         self._provider_manager.capture_live_frame, capture_path
@@ -2490,12 +2519,18 @@ class Plugin:
                         frame = self._provider_manager.get_capture_hash()
                         cur_sig = frame[0] if frame else None
                         self._live_sig_at_capture = cur_sig
+                        result_path = screenshot_path if compress_for_cloud else capture_path
                         if frame_seq == self._live_last_capture_seq:
-                            return {"path": capture_path, "width": width, "height": height, "unchanged": True}
-                        self._live_last_capture_seq = frame_seq
-                        # Per-block change info lets the frontend ignore OCR noise on pixel-stable areas.
-                        changed = self._changed_blocks(prev_sig, cur_sig) if (prev_sig and cur_sig) else None
-                        return {"path": capture_path, "width": width, "height": height, "changed_blocks": changed}
+                            return {"path": result_path, "width": width, "height": height, "unchanged": True}
+                        encoded = True
+                        if compress_for_cloud:
+                            # The helper's own PNG is uncompressed, about 3 MB at 1280x800, too much to upload every phase 2.
+                            encoded = await asyncio.to_thread(dtraw_to_png, capture_path, screenshot_path, 1) is not None
+                        if encoded:
+                            self._live_last_capture_seq = frame_seq
+                            # Per-block change info lets the frontend ignore OCR noise on pixel-stable areas.
+                            changed = self._changed_blocks(prev_sig, cur_sig) if (prev_sig and cur_sig) else None
+                            return {"path": result_path, "width": width, "height": height, "changed_blocks": changed}
                     logger.warning("pipewire capture failed, falling back to screenshot")
 
                 env = os.environ.copy()
