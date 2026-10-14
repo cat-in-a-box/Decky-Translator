@@ -1225,13 +1225,11 @@ export class GameTranslatorLogic {
             this.notify('Retry works in screenshot mode', 2000);
             return;
         }
-        const shot = this.lastShot;
-        if (!shot) {
-            this.notify('Nothing to retry yet', 2000, 'Translate a screenshot first');
-            return;
-        }
-        if (this.isProcessing || this.selectionModeActive) return;
+        // Nothing on screen means nothing to redo; stay quiet like the other out-of-context presses.
         if (!this.imageState.isVisible() || this.imageState.isLoading()) return;
+        if (this.isProcessing || this.selectionModeActive) return;
+        const shot = this.lastShot;
+        if (!shot) return;
 
         const runId = ++this.currentRunId;
         const isCancelled = (): boolean => runId !== this.currentRunId;
