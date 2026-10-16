@@ -63,6 +63,8 @@ class OCRSpaceProvider(OCRProvider):
         'hu': 'hun',
         'sv': 'swe',
         'da': 'dan',
+        # OCR.space has no Indonesian code; its Latin recognizer reads it fine under eng
+        'id': 'eng',
     }
 
     # Languages that benefit from Engine 2 (Asian languages)

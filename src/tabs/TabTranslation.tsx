@@ -43,7 +43,7 @@ const outputLanguageOptions = languageOptions.filter(lang => lang.data !== "auto
 const rapidocrLanguages = new Set([
     'en', 'zh-CN', 'zh-TW', 'ja', 'ko',
     'de', 'fr', 'es', 'it', 'pt', 'nl', 'no', 'pl', 'tr', 'ro', 'vi', 'fi', 'hr',
-    'cs', 'hu', 'sv', 'da',
+    'cs', 'hu', 'sv', 'da', 'id',
     'ru', 'uk', 'el', 'th', 'bg'
 ]);
 

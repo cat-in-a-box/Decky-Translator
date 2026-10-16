@@ -15,6 +15,7 @@ export const languageOptions = [
     { label: "🇬🇷 Greek", data: "el" },
     { label: "🇮🇳 Hindi", data: "hi" },
     { label: "🇭🇺 Hungarian", data: "hu" },
+    { label: "🇮🇩 Indonesian", data: "id" },
     { label: "🇮🇹 Italian", data: "it" },
     { label: "🇯🇵 Japanese", data: "ja" },
     { label: "🇰🇷 Korean", data: "ko" },
