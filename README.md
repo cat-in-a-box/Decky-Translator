@@ -44,15 +44,24 @@ Might be helpful for learning a new language by playing games or some other purp
 
 ## How to use it?
 
-1. Press "Translate" button in the main tab of the plugin
-2. Press <picture><source media="(prefers-color-scheme: dark)" srcset="assets/icons/light/qam.svg"><img height="16" alt="QAM" src="assets/icons/dark/qam.svg"></picture> to open the menu again and press "Close Overlay"
+Pick a mode in the main tab of the plugin:
+
+- **Screenshot** - press "Translate". The plugin takes a screenshot, translates the text on it and shows the result as an overlay. Press <picture><source media="(prefers-color-scheme: dark)" srcset="assets/icons/light/qam.svg"><img height="16" alt="QAM" src="assets/icons/dark/qam.svg"></picture> to open the menu again and press "Close Overlay" to dismiss it
+- **Live** - press "Live Translation". The plugin keeps watching the screen and updates the translations whenever the picture changes. The labels are drawn over the running game, so you can keep playing. Press "Stop Live" to stop
+
+Live mode works only with Chrome Screen AI or Google Cloud as the OCR provider, and the translation cache is always on there to keep repeated text from burning API usage. The game is not paused in Live mode.
 
 ## How to quickly use it?
 
-1. Hold L4 button for a Quick Translation
-2. Hold L4 button again to disable the translation overlay
+1. Hold L4 button for a Quick Translation (in Live mode this starts the live session instead)
+2. Hold L4 button again to disable the translation overlay (or to stop the live session)
+3. 
+The shortcuts can be changed in the Controls tab.
 
-Button or Combinations can be configured in the Controls tab
+You can assign buttons for other actions as well:
+
+- **Hide / Show Labels** - toggles the translation labels while the overlay is up
+- **Retry Translation** - translates the current screenshot again, ignoring the cache (Screenshot mode only)
 
 ## How does it do that? 
 
@@ -62,9 +71,9 @@ Decky Translator allows you to choose different Text Recognition and Translation
 
 | Provider                                                                                               | Type      | Description                                                                                            | Requirements              |
 |--------------------------------------------------------------------------------------------------------|-----------|--------------------------------------------------------------------------------------------------------|---------------------------|
-| [**Chrome Screen AI**](https://source.chromium.org/chromium/chromium/src/+/main:services/screen_ai/)   | On-device | OCR using Chromium's screen-ai library. The best recognition quality available                         | One-time 120 MB download  |
+| [**Chrome Screen AI**](https://source.chromium.org/chromium/chromium/src/+/main:services/screen_ai/)   | On-device | OCR using Chromium's screen-ai library. The best recognition quality available. Can be updated to the latest Chrome build from the settings | One-time 120 MB download  |
 | [**RapidOCR**](https://github.com/RapidAI/RapidOCR)                                                    | On-device | OCR using PP-OCRv5 ONNX models. Alternative solution for on-device recognition                         | One-time 75 MB download   |
-| [**Gemini Vision**](https://ai.google.dev/gemini-api)                                                  | Web       | Recognition and translation in a single API call. Best for stylized/in-game text, but is not very fast | Internet + API key        |
+| [**Gemini Vision**](https://ai.google.dev/gemini-api)                                                  | Web       | Recognition and translation in a single API call. Best for stylized/in-game text, but is not very fast. The Gemini model is selectable, Gemini 3.5 Flash Lite by default | Internet + API key        |
 | [**OCR.space**](https://ocr.space/)                                                                    | Web       | Free EU-based Cloud OCR API with some usage limitations. Good choice if you don't translate very often | Internet                  |
 | [**Google Cloud Vision**](https://cloud.google.com/vision)                                             | Web       | High accuracy and speed. Great for complex text. Has a great free tier, but requires some setup        | Internet + API key        |
 
@@ -73,9 +82,23 @@ Decky Translator allows you to choose different Text Recognition and Translation
 | Provider                                                                                     | Type      | Description                                                                                                                          | Requirements                |
 |----------------------------------------------------------------------------------------------|-----------|--------------------------------------------------------------------------------------------------------------------------------------|-----------------------------|
 | [**NLLB-200**](https://huggingface.co/facebook/nllb-200-distilled-1.3B)                      | On-device | Meta's NLLB-200 1.3B distilled model running locally via CTranslate2. Fully offline after download                                   | One-time 1.4 GB download    |
+| [**Sugoi V4**](https://huggingface.co/JustFrederik/sugoi-v4-ja-en-ct2-int8)                  | On-device | Japanese to English only. Trained on game and visual novel text. Runs locally via CTranslate2, fully offline after download          | One-time 285 MB download    |
 | [**Gemini Vision**](https://ai.google.dev/gemini-api)                                        | Web       | When Gemini is selected as the OCR provider, it returns the translation in the same call — no separate translation provider needed   | Internet + API key          |
 | [**Google Translate**](https://translate.google.com/)                                        | Web       | It's Google. And it translates                                                                                                       | Internet                    |
 | [**Google Cloud Translation**](https://cloud.google.com/translate)                           | Web       | High quality translations                                                                                                            | Internet + API key          |
+
+### Translation cache
+
+Translated text is remembered, so a menu you keep opening or a recurring line of dialogue is not sent to the provider again
+A translation made with a higher-quality engine can be reused by a lower-quality one, but not the other way around
+You can look through the cache with "View Cached Translations" in the Translation tab or turn it off with the "Cache Translations" toggle
+In Live mode the cache is always on
+
+### Supported Languages
+
+Arabic, Bulgarian, Chinese (Simplified), Chinese (Traditional), Croatian, Czech, Danish, Dutch, English, Finnish, French, German, Greek, Hindi, Hungarian, Indonesian, Italian, Japanese, Korean, Norwegian, Polish, Portuguese, Romanian, Russian, Spanish, Swedish, Thai, Turkish, Ukrainian and Vietnamese.
+
+A few provider-specific limits: RapidOCR has no models for Arabic and Hindi, NLLB-200 needs a specific source language and does not work with auto-detect, and Sugoi V4 is locked to Japanese to English.
 
 
 **Note:** Google Cloud and Gemini require an API key but offer a generous free tier for personal use.
@@ -180,6 +203,7 @@ Try other combination of text recognition and translation methods. If it doesnt 
 - [x] Overlay font scaling for large monitors
 - [x] Fully offline Translation functionality
 - [x] Support for non-SteamOS distros
+- [x] Live translation mode
 - [ ] Disable in-game buttons while overlay is active
 - [ ] Desktop mode support
 - [ ] Nicer look for translation overlay
@@ -228,6 +252,27 @@ Used for offline translation. Downloaded on demand from Hugging Face.
 
 The NLLB-200 weights are licensed by Meta for non-commercial use. The plugin does not redistribute them — the user downloads them directly from Hugging Face on demand.
 
+### Sugoi V4 Translation Model
+
+Optional on-device model for Japanese to English that provides better quality than multi-language local models
+Downloaded on demand from Hugging Face
+
+| Component | Source | License |
+|-----------|--------|---------|
+| Sugoi V4 ja-en (CT2 int8 conversion) | [JustFrederik/sugoi-v4-ja-en-ct2-int8](https://huggingface.co/JustFrederik/sugoi-v4-ja-en-ct2-int8) | Not specified on Hugging Face. The original model by MingShiba is released as freeware via [sugoitranslator.com](https://sugoitranslator.com) |
+
+The plugin does not redistribute the weights. The user downloads them directly from Hugging Face on demand.
+
+### PipeWire Capture Helper
+
+`bin/dt-pw-capture` is a small C program that pulls game frames from gamescope through PipeWire, that was created specifically for Live mode. 
+The source is in `native/` in this repo, and it links against libpipewire. 
+This is the only native binary bundled in the plugin zip.
+
+| Component | Source | License |
+|-----------|--------|---------|
+| PipeWire (libpipewire-0.3, dynamically linked) | [pipewire.org](https://pipewire.org/) | MIT |
+
 ### Python Packages (from PyPI)
 
 | Package | License | Purpose |
@@ -235,11 +280,13 @@ The NLLB-200 weights are licensed by Meta for non-commercial use. The plugin doe
 | Pillow==11.2.1 | MIT-CMU | Image processing for screenshot handling |
 | requests==2.32.3 | Apache 2.0 | HTTP library for API calls |
 | urllib3==2.4.0 | MIT | HTTP client (dependency of requests) |
-| rapidocr>=3.6.0 | Apache 2.0 | OCR engine that runs the PP-OCRv5 ONNX models |
-| onnxruntime>=1.7.0 | MIT | ONNX model inference runtime |
-| ctranslate2>=4.5.0 | MIT | Inference engine for the NLLB-200 model |
-| sentencepiece>=0.2.0 | Apache 2.0 | Tokenizer used by NLLB-200 |
-| protobuf>=6.33.1 | BSD-3-Clause | Used by Chrome Screen AI for the inference protocol |
+| rapidocr==3.6.0 | Apache 2.0 | OCR engine that runs the PP-OCRv5 ONNX models |
+| onnxruntime==1.24.1 | MIT | ONNX model inference runtime |
+| ctranslate2==4.7.1 | MIT | Inference engine for the NLLB-200 and Sugoi models |
+| sentencepiece==0.2.1 | Apache 2.0 | Tokenizer used by NLLB-200 and Sugoi |
+| protobuf==6.33.1 | BSD-3-Clause | Used by Chrome Screen AI for the inference protocol |
+| py3langid==0.3.0 | BSD | Language detection for on-device translation |
+| evdev==1.9.3 | BSD-3-Clause | Reads external gamepads for the shortcut buttons |
 
 ### Bundled Python Runtime
 
