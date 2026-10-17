@@ -20,10 +20,25 @@ PROVIDER_TIERS = {
 MAX_ROWS = 50000
 
 _WHITESPACE = re.compile(r"\s+")
+# Some games put a space before punctuation; the key ignores it so the same line hits either way
+_SPACE_BEFORE_PUNCT = re.compile(r" ([,.!?;:])")
+
+# Bumped when cache_key changes shape, so an existing database gets its keys rebuilt once
+KEY_VERSION = 1
 
 
+def _fold(text):
+    return _SPACE_BEFORE_PUNCT.sub(r"\1", _WHITESPACE.sub(" ", text.strip()))
+
+
+# Dictionary lookups ignore case, a word capitalized at a sentence start is still the same entry
 def normalize(text):
-    return _WHITESPACE.sub(" ", text.strip()).casefold()
+    return _fold(text).casefold()
+
+
+# The cache keeps the case, an all-caps label and the same word in lower case may translate differently
+def cache_key(text):
+    return _fold(text)
 
 
 class TranslationCache:
@@ -54,12 +69,33 @@ class TranslationCache:
         if "source_text" not in cols:
             self._conn.execute("ALTER TABLE translations ADD COLUMN source_text TEXT")
         self._conn.commit()
+        self._rebuild_keys()
+
+    def _rebuild_keys(self):
+        if self._conn.execute("PRAGMA user_version").fetchone()[0] >= KEY_VERSION:
+            return
+        rows = self._conn.execute("SELECT rowid, source_text, norm_text FROM translations").fetchall()
+        changed = dropped = 0
+        for rowid, source_text, old_key in rows:
+            key = cache_key(source_text) if source_text else old_key
+            if key == old_key:
+                continue
+            try:
+                self._conn.execute("UPDATE translations SET norm_text=? WHERE rowid=?", [key, rowid])
+                changed += 1
+            except sqlite3.IntegrityError:
+                # Two old rows fold onto one new key; the one already holding it stays
+                self._conn.execute("DELETE FROM translations WHERE rowid=?", [rowid])
+                dropped += 1
+        self._conn.execute(f"PRAGMA user_version={int(KEY_VERSION)}")
+        self._conn.commit()
+        logger.info(f"Translation cache keys rebuilt: {changed} updated, {dropped} duplicates dropped, {len(rows)} rows")
 
     def get_many(self, texts, source_lang, target_lang, min_tier):
         norm_by_input = {}
         for text in texts:
             if text and text.strip():
-                norm_by_input[text] = normalize(text)
+                norm_by_input[text] = cache_key(text)
         if not norm_by_input:
             return {}
 
@@ -102,7 +138,7 @@ class TranslationCache:
         for text, translation in pairs:
             if not text or not text.strip() or not translation:
                 continue
-            rows.append((source_lang, target_lang, normalize(text), text,
+            rows.append((source_lang, target_lang, cache_key(text), text,
                          translation, tier, provider, now, now))
         if not rows:
             return
@@ -183,13 +219,13 @@ class TranslationCache:
         with self._lock:
             cur = self._conn.execute(
                 "DELETE FROM translations WHERE source_lang=? AND target_lang=? AND norm_text=?",
-                [source_lang, target_lang, normalize(source_text)],
+                [source_lang, target_lang, cache_key(source_text)],
             )
             self._conn.commit()
         return cur.rowcount
 
     def delete_many(self, source_lang, target_lang, source_texts):
-        norms = list({normalize(t) for t in source_texts if t and t.strip()})
+        norms = list({cache_key(t) for t in source_texts if t and t.strip()})
         if not norms:
             return 0
         placeholders = ",".join("?" for _ in norms)
