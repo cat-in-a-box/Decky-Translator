@@ -97,6 +97,7 @@ from providers import ProviderManager, TextRegion, NetworkError, ApiKeyError, Ra
 from providers.capture_provider import find_runtime_dir
 from providers.gemini_vision import DEFAULT_MODEL as GEMINI_DEFAULT_MODEL
 from providers.translation_cache import TranslationCache, PROVIDER_TIERS, normalize
+from providers.translation_postprocess import split_units, assemble, finalize
 from providers.dictionary import Dictionary
 
 _processing_lock = False
@@ -3207,17 +3208,24 @@ class Plugin:
             cache_provider, provider_tier = self._cache_provider_tier()
 
             texts = [r["text"] for r in text_regions if r.get("translatedText") is None]
+            units_by_text = {t: split_units(t, input_lang) for t in texts}
+            all_units = list(dict.fromkeys(u for _, units in units_by_text.values() for u in units if u.strip()))
             cached = {}
-            if texts:
+            if all_units:
                 cached = await asyncio.to_thread(
                     self._translation_cache.get_many,
-                    texts, input_lang, target_lang, provider_tier,
+                    all_units, input_lang, target_lang, provider_tier,
                 )
             out = []
             for r in text_regions:
                 c = dict(r)
                 if c.get("translatedText") is None:
-                    c["translatedText"] = cached.get(c["text"])
+                    glyph, units = units_by_text[c["text"]]
+                    # A list is only a hit when every line is, a half-painted label would fill in later
+                    if all(u in cached for u in units):
+                        c["translatedText"] = assemble(glyph, units, [cached[u] for u in units])
+                    else:
+                        c["translatedText"] = None
                 out.append(c)
             return out
         except Exception as e:
@@ -3251,7 +3259,7 @@ class Plugin:
                             PROVIDER_TIERS.get("gemini_vision", 0), "gemini_vision",
                             replace=fresh,
                         )
-                return text_regions
+                return [{**r, "translatedText": finalize(r["text"], r["translatedText"])} for r in text_regions]
 
             # Check if CT2 provider has the needed models
             if self._translation_provider == "ct2":
@@ -3264,10 +3272,13 @@ class Plugin:
                     return {"error": "model_not_available", "message": "Offline model not found. Download it in plugin settings"}
 
             # Only translate regions that don't already have translatedText
-            texts_to_translate = [
+            pending_texts = [
                 region["text"] for region in text_regions
                 if region.get("translatedText") is None
             ]
+            # A glyph prefix is kept out of the request and each line of a short option list goes in on its own
+            units_by_text = {t: split_units(t, input_lang) for t in pending_texts}
+            texts_to_translate = list(dict.fromkeys(u for _, units in units_by_text.values() for u in units if u.strip()))
 
             # Live mode forces the cache on: repeated OCR passes would otherwise re-bill every sentence.
             cache_on = (self._translation_cache_enabled or self._translation_mode == "live") and self._translation_cache is not None
@@ -3280,14 +3291,7 @@ class Plugin:
                     texts_to_translate, input_lang, target_lang, provider_tier,
                 )
 
-            if cache_on:
-                to_request, seen = [], set()
-                for t in texts_to_translate:
-                    if t not in cached and t not in seen:
-                        seen.add(t)
-                        to_request.append(t)
-            else:
-                to_request = texts_to_translate
+            to_request = [t for t in texts_to_translate if t not in cached]
 
             start_time = time.time()
             requested = await self._provider_manager.translate_text(
@@ -3314,12 +3318,12 @@ class Plugin:
             translated_regions = []
             for region in text_regions:
                 if region.get("translatedText") is not None:
-                    translated_regions.append(region)
+                    translated_regions.append({**region, "translatedText": finalize(region["text"], region["translatedText"])})
                 else:
-                    text = region["text"]
+                    glyph, units = units_by_text[region["text"]]
                     translated_regions.append({
                         **region,
-                        "translatedText": result_map.get(text, text)
+                        "translatedText": assemble(glyph, units, [result_map.get(u, u) for u in units]),
                     })
 
             logger.debug(f"Returning {len(translated_regions)} translated regions (from {len(text_regions)} input regions)")
@@ -3417,9 +3421,12 @@ class Plugin:
         try:
             if not self._translation_cache or not source_texts:
                 return {"success": True, "removed": 0}
+            input_lang = input_language or self._input_language
+            # The cache holds the units a label was split into, not only the label itself
+            keys = list(source_texts) + [u for t in source_texts for u in split_units(t, input_lang)[1]]
             removed = await asyncio.to_thread(
                 self._translation_cache.delete_many,
-                input_language or self._input_language, target_language or self._target_language, source_texts,
+                input_lang, target_language or self._target_language, keys,
             )
             logger.info(f"Retry evicted {removed} cached translation(s)")
             return {"success": True, "removed": removed}

@@ -3,6 +3,7 @@
 import logging
 import re
 import unicodedata
+from collections import Counter
 from functools import lru_cache
 from typing import List
 
@@ -82,6 +83,31 @@ def _fix_homoglyphs(text, expected_scripts):
     return _WORD_RE.sub(lambda m: _fix_word(m.group(0), expected_scripts), text)
 
 
+_JUNK_SCRIPTS = {"latin", "cyrillic", "greek"}
+_VOWELS = set("aeiouy" + "аеёиоуыэюяіїє" + "αεηιουω")
+
+
+def _is_vowel(c):
+    return unicodedata.normalize("NFD", c)[0].lower() in _VOWELS
+
+
+def _is_junk(text):
+    # Decorative glyph rows come back as letter salad; real words spread their letters and have vowels
+    letters = [c.lower() for c in text if c.isalpha()]
+    if len(letters) < 4 or len(text.split()) > 2:
+        return False
+    if any(_script(c) not in _JUNK_SCRIPTS for c in letters):
+        return False
+    if len(set(letters)) == 1:
+        return True
+    if len(letters) < 6:
+        return False
+    top = Counter(letters).most_common(1)[0][1]
+    vowels = sum(1 for c in letters if _is_vowel(c))
+    # 55%: a doubled consonant puts short real words at 50%
+    return top >= 0.55 * len(letters) and vowels <= 0.25 * len(letters)
+
+
 def filter_regions(regions: List, language: str) -> List:
     """Drop regions without letters or digits and, for a known language, those in a foreign script; fix lookalike letters."""
     lang = (language or "auto").split("-")[0].lower()
@@ -106,6 +132,9 @@ def filter_regions(regions: List, language: str) -> List:
             if fixed != text:
                 logger.debug(f"OCR homoglyph fix: {text!r} -> {fixed!r}")
                 region.text = fixed
+        if scripts and _is_junk(region.text):
+            dropped.append(region.text)
+            continue
         kept.append(region)
 
     if dropped:
