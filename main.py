@@ -2489,6 +2489,10 @@ class Plugin:
                         self._live_sig_at_capture = cur_sig
                         result_path = screenshot_path if compress_for_cloud else capture_path
                         if frame_seq == self._live_last_capture_seq:
+                            # The previous OCR deleted the cloud PNG, and a frontend with dirty labels re-reads this frame.
+                            if compress_for_cloud and not os.path.exists(screenshot_path):
+                                if await asyncio.to_thread(dtraw_to_png, capture_path, screenshot_path, 1) is None:
+                                    return {"path": "", "base64": ""}
                             return {"path": result_path, "width": width, "height": height, "unchanged": True}
                         encoded = True
                         if compress_for_cloud:
