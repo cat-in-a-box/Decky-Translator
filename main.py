@@ -1763,6 +1763,7 @@ class Plugin:
     _live_watchdog_task = None
     _screenai_update_task = None
     _live_last_activity: float = 0.0
+    _live_inflight: int = 0
     _LIVE_SESSION_TIMEOUT_S: float = 30.0
     _live_session_lock = None
 
@@ -2282,7 +2283,8 @@ class Plugin:
         try:
             while True:
                 await asyncio.sleep(5)
-                if time.monotonic() - self._live_last_activity > self._LIVE_SESSION_TIMEOUT_S:
+                # OCR and translation make no capture calls, so a long phase 2 must not look like a dead frontend.
+                if self._live_inflight == 0 and time.monotonic() - self._live_last_activity > self._LIVE_SESSION_TIMEOUT_S:
                     logger.warning("Live session watchdog: no ticks, tearing the session down")
                     await self.set_session_persistent_ocr(False)
                     await self.set_session_persistent_capture(False)
@@ -3166,6 +3168,7 @@ class Plugin:
             return []
 
     async def recognize_text_file(self, image_path: str):
+        self._live_inflight += 1
         try:
             if not os.path.exists(image_path):
                 logger.error(f"Image file does not exist: {image_path}")
@@ -3180,6 +3183,8 @@ class Plugin:
             logger.error(traceback.format_exc())
             return []
         finally:
+            self._live_inflight -= 1
+            self._live_last_activity = time.monotonic()
             if image_path and os.path.exists(image_path):
                 try:
                     os.remove(image_path)
@@ -3198,6 +3203,7 @@ class Plugin:
 
     # Cache-only lookup so live mode can paint cached labels instantly; misses come back with translatedText=None.
     async def translate_cached_only(self, text_regions, target_language=None, input_language=None):
+        self._live_inflight += 1
         try:
             if not text_regions:
                 return []
@@ -3231,9 +3237,13 @@ class Plugin:
         except Exception as e:
             logger.error(f"translate_cached_only error: {e}")
             return None
+        finally:
+            self._live_inflight -= 1
+            self._live_last_activity = time.monotonic()
 
     # fresh: a user retry, which skips cached answers and replaces them with the new result
     async def translate_text(self, text_regions, target_language=None, input_language=None, fresh=False):
+        self._live_inflight += 1
         try:
             if not text_regions:
                 return []
@@ -3342,6 +3352,9 @@ class Plugin:
             logger.error(f"Translation error: {e}")
             logger.error(traceback.format_exc())
             return None
+        finally:
+            self._live_inflight -= 1
+            self._live_last_activity = time.monotonic()
 
     async def get_enabled_state(self):
         return await self.get_setting("enabled", True)
