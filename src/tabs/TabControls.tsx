@@ -298,8 +298,8 @@ export const TabControls: VFC<TabControlsProps> = ({ inputDiagnostics }) => {
         const id = setInterval(refresh, 2000);
         return () => { alive = false; clearInterval(id); };
     }, []);
-    // Paddles and pads only come through the Deck's own controller or a Steam Controller.
-    const paddlesUnavailable = hidrawStatus !== null && !hidrawStatus.hidraw?.running && !hidrawStatus.triton?.device_paths?.length;
+    // Paddles and pads only come through the Deck's own controller or a Steam Controller; Off stops the monitors, so their state says nothing then.
+    const paddlesUnavailable = settings.enabled && hidrawStatus !== null && !hidrawStatus.hidraw?.running && !hidrawStatus.triton?.device_paths?.length;
 
     // Every slot's occupied tokens (controller names or kbd:codes), so each picker can hide what the others use.
     const mainTokens = settings.inputMode === InputMode.CUSTOM
