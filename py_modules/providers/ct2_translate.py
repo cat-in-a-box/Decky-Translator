@@ -173,8 +173,12 @@ def _split_mixed_segments(body: str):
         return None
     if any(c in "。！？…?!" for c in s):
         return None
-    runs = [m for m in _JP_RUN_RE.finditer(s) if len(m.group(0)) >= 2]
+    all_runs = list(_JP_RUN_RE.finditer(s))
+    runs = [m for m in all_runs if len(m.group(0)) >= 2]
     if not runs:
+        return None
+    # A lone kana between Latin tokens is a particle that glues them into one sentence, so the line must go to the model whole.
+    if len(runs) != len(all_runs):
         return None
     jp_letters = sum(len(m.group(0)) for m in runs)
     latin_letters = sum(1 for c in s if c.isalpha() and ord(c) < 0x3000)
