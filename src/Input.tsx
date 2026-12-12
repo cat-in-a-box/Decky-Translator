@@ -100,6 +100,23 @@ export const quickToggleLabel = (mode: InputMode): string | null => {
     }
 };
 
+// Backend tokens a built-in shortcut is made of; CUSTOM resolves from its binding instead.
+export const inputModeButtons = (mode: InputMode): string[] => {
+    switch (mode) {
+        case InputMode.L4_BUTTON: return ['L4'];
+        case InputMode.R4_BUTTON: return ['R4'];
+        case InputMode.L5_BUTTON: return ['L5'];
+        case InputMode.R5_BUTTON: return ['R5'];
+        case InputMode.L3_BUTTON: return ['L3'];
+        case InputMode.R3_BUTTON: return ['R3'];
+        case InputMode.L4_R4_COMBO: return ['L4', 'R4'];
+        case InputMode.L5_R5_COMBO: return ['L5', 'R5'];
+        case InputMode.L3_R3_COMBO: return ['L3', 'R3'];
+        case InputMode.TOUCHPAD_COMBO: return ['LEFT_PAD_TOUCH', 'RIGHT_PAD_TOUCH'];
+        default: return [];
+    }
+};
+
 // Backend token for the right half of a combo shortcut, the same name secondary actions are stored under.
 export const quickToggleButton = (mode: InputMode): string | null => {
     switch (mode) {

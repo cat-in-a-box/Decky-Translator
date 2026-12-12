@@ -4,7 +4,7 @@ import { call, toaster } from "@decky/api";
 import { Router } from "@decky/ui";
 import { TextRecognizer, TextRegion, NetworkError, ApiKeyError, RateLimitError, ModelNotAvailableError } from "./TextRecognizer";
 import { TextTranslator } from "./TextTranslator";
-import { Input, InputMode, ActionType, ProgressInfo } from "./Input";
+import { Input, InputMode, ActionType, ProgressInfo, inputModeButtons } from "./Input";
 import { ImageState, ControlHint, rectTouchesBlocks } from "./Overlay";
 import { logger } from "./Logger";
 
@@ -591,6 +591,10 @@ export class GameTranslatorLogic {
     // Fires on a single press of either separately-bound button.
     private handleAssignedButton = (name: string): void => {
         if (!this.enabled) return;
+        // Each half of the main combo arrives as its own press, so a button shared with it must not double as an action.
+        const mainButtons = inputModeButtons(this.shortcutInput.getInputMode());
+        const pressed = name === 'BOTH_PADS' ? ['LEFT_PAD_TOUCH', 'RIGHT_PAD_TOUCH'] : [name];
+        if (pressed.some(b => mainButtons.includes(b))) return;
         // While the dictionary is hidden a leftover Pick Words binding must fall through to Hide / Show Labels.
         if (this.pauseButton !== 'none' && name === this.pauseButton && this.imageState.isDictionaryEnabled()) {
             this.toggleSelectionMode();

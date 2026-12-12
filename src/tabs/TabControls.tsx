@@ -18,7 +18,7 @@ import { VFC, useState, useEffect, useRef } from "react";
 import { FaPlus, FaCheck } from "react-icons/fa";
 import { call, toaster } from "@decky/api";
 import { useSettings } from "../SettingsContext";
-import { InputMode, CustomBinding, quickToggleButton, quickToggleLabel } from "../Input";
+import { InputMode, CustomBinding, inputModeButtons, quickToggleButton, quickToggleLabel } from "../Input";
 import { useFontOptions, isRemoteFont, loadRemoteFont } from "../fonts";
 
 // Input mode options for dropdown
@@ -61,23 +61,6 @@ const fontStyleLabels: Record<string, string> = {
     bold: 'Bold',
     italic: 'Italic',
     bolditalic: 'Bold Italic'
-};
-
-// Buttons an input mode occupies; names must match the pause/hide-labels picker tokens so conflicts intersect.
-const inputModeButtons = (mode: InputMode): string[] => {
-    switch (mode) {
-        case InputMode.L4_BUTTON: return ['L4'];
-        case InputMode.R4_BUTTON: return ['R4'];
-        case InputMode.L5_BUTTON: return ['L5'];
-        case InputMode.R5_BUTTON: return ['R5'];
-        case InputMode.L3_BUTTON: return ['L3'];
-        case InputMode.R3_BUTTON: return ['R3'];
-        case InputMode.L4_R4_COMBO: return ['L4', 'R4'];
-        case InputMode.L5_R5_COMBO: return ['L5', 'R5'];
-        case InputMode.L3_R3_COMBO: return ['L3', 'R3'];
-        case InputMode.TOUCHPAD_COMBO: return ['LEFT_PAD_TOUCH', 'RIGHT_PAD_TOUCH'];
-        default: return []; // CUSTOM: resolved separately from its binding
-    }
 };
 
 // Picker values that point at the slot's stored custom binding rather than a controller button.
@@ -315,9 +298,9 @@ export const TabControls: VFC<TabControlsProps> = ({ inputDiagnostics }) => {
         { name: 'Retry Translation', tokens: retryTokens },
     ];
 
-    // Clash only on an exact-same binding; a single button that's just part of another slot's combo is a deliberate chord.
-    const sameBinding = (a: string[], b: string[]) =>
-        a.length > 0 && a.length === b.length && a.every(t => b.includes(t));
+    // Each half of a combo arrives as its own press event, so any shared button would fire both actions.
+    const sharesButton = (a: string[], b: string[]) =>
+        a.length > 0 && a.some(t => b.includes(t));
 
     // The right half of a combo can't both toggle the overlay and fire a separately-bound action.
     const quickToggleRight = quickToggleButton(settings.inputMode);
@@ -330,7 +313,7 @@ export const TabControls: VFC<TabControlsProps> = ({ inputDiagnostics }) => {
     const handleAddCustomButton = async (matchedMode: number | null, descriptor: any) => {
         // The dropdown hides conflicts, but calibration bypasses it -- reject a detected button/key already bound elsewhere.
         const rt = resultTokens(matchedMode, descriptor);
-        const clash = secondarySlots.find(s => sameBinding(rt, s.tokens));
+        const clash = secondarySlots.find(s => sharesButton(rt, s.tokens));
         if (clash) {
             toaster.toast({ title: 'Button already in use', body: `That button or key is assigned to ${clash.name}. Clear it there first.`, duration: 3000 });
             return;
@@ -370,7 +353,7 @@ export const TabControls: VFC<TabControlsProps> = ({ inputDiagnostics }) => {
 
         const mine = button ? [button] : bindingTokens(custom);
         const otherSlots = { pause: [toggleTokens, retryTokens], toggle: [pauseTokens, retryTokens], retry: [pauseTokens, toggleTokens] }[slot];
-        if (sameBinding(mine, mainTokens) || otherSlots.some(t => sameBinding(mine, t))) {
+        if (sharesButton(mine, mainTokens) || otherSlots.some(t => sharesButton(mine, t))) {
             toaster.toast({ title: 'Button already in use', body: 'That button or key is assigned to another action. Clear it there first.', duration: 3000 });
             return;
         }
@@ -397,10 +380,10 @@ export const TabControls: VFC<TabControlsProps> = ({ inputDiagnostics }) => {
 
     const shortcutOptionsFiltered = shortcutOptions.filter(o =>
         o.data === settings.inputMode ||
-        !secondarySlots.some(s => sameBinding(inputModeButtons(o.data), s.tokens))
+        !secondarySlots.some(s => sharesButton(inputModeButtons(o.data), s.tokens))
     );
 
-    // Secondary options: base six + the current value if it's custom or a non-standard button, minus what the other slots bind exactly.
+    // Secondary options: base six + the current value if it's custom or a non-standard button, minus anything sharing a button with the other slots.
     const buildSecondaryOptions = (value: string, custom: CustomBinding | null, others: string[][]) => {
         let opts: Array<{ label: any; data: string }> = [...secondaryButtonOptions];
         if (value !== 'none' && !secondaryButtonOptions.some(o => o.data === value)) {
@@ -410,7 +393,7 @@ export const TabControls: VFC<TabControlsProps> = ({ inputDiagnostics }) => {
         return opts.filter(o => {
             if (o.data === 'none' || o.data === value) return true;
             const t = secondaryTokens(o.data, null);
-            return !others.some(other => sameBinding(t, other));
+            return !others.some(other => sharesButton(t, other));
         });
     };
     const pauseOptions = buildSecondaryOptions(settings.pauseButton, settings.pauseCustomBinding, [mainTokens, toggleTokens, retryTokens]);
