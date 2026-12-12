@@ -298,13 +298,17 @@ class ProviderManager:
             provider.set_light_mode(enabled)
 
     def resume_chromescreenai_worker(self) -> None:
+        # The persistent flag never dropped, so set_persistent_mode(True) would be a no-op; a translation during the download may also have started a worker on the old files.
+        existing = self._ocr_providers.get(ProviderType.CHROME_SCREEN_AI)
+        if existing:
+            existing.stop_worker()
         if not self._chromescreenai_persistent_mode:
             return
         if self._ocr_provider_preference != "chromescreenai":
             return
         provider = self.get_ocr_provider(ProviderType.CHROME_SCREEN_AI)
         if provider:
-            provider.set_persistent_mode(True)
+            provider.start_worker()
 
     def set_capture_persistent_mode(
         self, enabled: bool, apply_to_provider: bool = True, appid: int = 0
