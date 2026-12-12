@@ -114,7 +114,9 @@ def _normalize_caps(src: str):
     stripped = src.strip()
     upper = sum(1 for c in stripped if c.isupper())
     cased = upper + sum(1 for c in stripped if c.islower())
-    if cased >= 4 and upper / cased >= 0.9:
+    # Kana and kanji have no case, so a Japanese line with a few Latin abbreviations is not an all-caps line.
+    uncased = sum(1 for c in stripped if c.isalpha() and not c.isupper() and not c.islower())
+    if cased >= 4 and cased > uncased and upper / cased >= 0.9:
         return stripped.lower(), True
     return src, False
 
