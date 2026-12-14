@@ -6,6 +6,8 @@ from dataclasses import dataclass, field
 from typing import List, Dict, Tuple, Optional
 from enum import Enum
 
+import requests
+
 
 class NetworkError(Exception):
     """Raised when a network connection error occurs."""
@@ -20,6 +22,20 @@ class ApiKeyError(Exception):
 class RateLimitError(Exception):
     """Raised when API rate limit is exceeded."""
     pass
+
+
+# One shared session keeps the TLS connection open, because live mode calls Google several times a second.
+_google_session = requests.Session()
+
+
+def google_post(url: str, payload: dict):
+    try:
+        return _google_session.post(url, json=payload, timeout=(4.0, 10.0))
+    except requests.exceptions.ConnectionError as e:
+        if isinstance(e, requests.exceptions.Timeout):
+            raise
+        # The server may have closed the idle connection, so a second try opens a new one.
+        return _google_session.post(url, json=payload, timeout=(4.0, 10.0))
 
 
 def classify_google_error(status_code: int, body: str) -> str:

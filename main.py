@@ -3310,6 +3310,7 @@ class Plugin:
                 )
 
             # A failed item shows its original text.
+            failed = {s for s, t in zip(to_request, requested) if t is None}
             result_map = {s: (t if t is not None else s) for s, t in zip(to_request, requested)}
             result_map.update(cached)
 
@@ -3322,6 +3323,7 @@ class Plugin:
                     translated_regions.append({
                         **region,
                         "translatedText": assemble(glyph, units, [result_map.get(u, u) for u in units]),
+                        "failed": not failed.isdisjoint(units),
                     })
 
             logger.debug(f"Returning {len(translated_regions)} translated regions (from {len(text_regions)} input regions)")

@@ -9,7 +9,7 @@ from typing import List
 
 import requests
 
-from .base import OCRProvider, ProviderType, TextRegion, NetworkError, ApiKeyError, RateLimitError, classify_google_error
+from .base import OCRProvider, ProviderType, TextRegion, NetworkError, ApiKeyError, RateLimitError, classify_google_error, google_post
 
 logger = logging.getLogger(__name__)
 
@@ -89,7 +89,7 @@ class GoogleVisionProvider(OCRProvider):
 
             # Make API call in thread pool
             def do_request():
-                return requests.post(url, json=request_data, timeout=10.0)
+                return google_post(url, request_data)
 
             logger.debug("Sending request to Google Cloud Vision API")
             response = await asyncio.to_thread(do_request)

@@ -7,7 +7,7 @@ from typing import List
 
 import requests
 
-from .base import TranslationProvider, ProviderType, NetworkError, ApiKeyError, RateLimitError, classify_google_error
+from .base import TranslationProvider, ProviderType, NetworkError, ApiKeyError, RateLimitError, classify_google_error, google_post
 
 logger = logging.getLogger(__name__)
 
@@ -73,7 +73,7 @@ class GoogleTranslateProvider(TranslationProvider):
 
         try:
             results = await self.translate_batch([text], source_lang, target_lang)
-            return results[0] if results else text
+            return results[0] if results and results[0] is not None else text
         except Exception as e:
             logger.error(f"Translation error: {e}")
             return text
@@ -111,7 +111,7 @@ class GoogleTranslateProvider(TranslationProvider):
                 request_data["source"] = source_lang
 
             def do_request():
-                return requests.post(url, json=request_data, timeout=10.0)
+                return google_post(url, request_data)
 
             logger.debug(f"Translating {len(texts)} texts: {source_lang} -> {target_lang}")
             response = await asyncio.to_thread(do_request)
@@ -129,7 +129,7 @@ class GoogleTranslateProvider(TranslationProvider):
                     raise ApiKeyError(reason)
                 if reason == "Rate limited":
                     raise RateLimitError(reason)
-                return texts
+                return [None] * len(texts)
 
             result = response.json()
 
@@ -143,7 +143,7 @@ class GoogleTranslateProvider(TranslationProvider):
                 return translated_texts
             else:
                 logger.error("Unexpected response format from Translation API")
-                return texts
+                return [None] * len(texts)
 
         except (ApiKeyError, RateLimitError):
             raise
@@ -155,7 +155,7 @@ class GoogleTranslateProvider(TranslationProvider):
             raise NetworkError("Connection timed out") from e
         except Exception as e:
             logger.error(f"Batch translation error: {e}")
-            return texts
+            return [None] * len(texts)
 
     async def test_network(self) -> tuple:
         if not self._api_key:
