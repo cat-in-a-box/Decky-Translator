@@ -1,6 +1,7 @@
 # Local OCR via Chrome Screen AI. The .so and TFLite models are
 # fetched on demand from Google's CIPD server, not bundled in the plugin.
 
+import asyncio
 import json
 import logging
 import os
@@ -322,12 +323,13 @@ class ChromeScreenAIProvider(OCRProvider):
             return []
 
         if self._persistent_mode:
-            result = self._recognize_via_worker(image_data, source_path)
+            # In a thread: a read takes up to a second, and the plugin answers no other call while its loop waits.
+            result = await asyncio.to_thread(self._recognize_via_worker, image_data, source_path)
             if result is not None:
                 return result
             logger.warning("Chrome Screen AI worker unavailable, falling back to oneshot")
 
-        return self._recognize_oneshot(image_data)
+        return await asyncio.to_thread(self._recognize_oneshot, image_data)
 
     def _recognize_via_worker(self, image_data: bytes, source_path: str = None) -> Optional[List[TextRegion]]:
         if not self._is_worker_alive():

@@ -2,6 +2,7 @@
 # Local RapidOCR provider - runs entirely on device without internet
 # Uses ONNX Runtime for fast inference with PaddleOCR models
 
+import asyncio
 import json
 import logging
 import os
@@ -491,12 +492,12 @@ class RapidOCRProvider(OCRProvider):
             return []
 
         if self._persistent_mode:
-            result = self._recognize_via_worker(image_data, language)
+            result = await asyncio.to_thread(self._recognize_via_worker, image_data, language)
             if result is not None:
                 return result
             logger.warning("RapidOCR worker unavailable, falling back to oneshot")
 
-        return self._recognize_oneshot(image_data, language)
+        return await asyncio.to_thread(self._recognize_oneshot, image_data, language)
 
     def _recognize_via_worker(self, image_data: bytes, language: str) -> Optional[List[TextRegion]]:
         if not self._is_worker_alive():
