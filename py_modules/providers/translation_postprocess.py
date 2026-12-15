@@ -6,15 +6,41 @@ from typing import List, Tuple
 
 _BLANK_RUN = re.compile(r"\n(?:[ \t]*\n)+")
 _TRAILING_SPACES = re.compile(r"[ \t]+\n")
+# A long pause written as a row of ellipsis marks comes back three dots a mark and squeezes the sentence after it
+_DOT_RUN = re.compile(r"\.{7,}")
+_MARK_RUN = re.compile("\u2026{3,}")
 
 # Gamepad and keyboard prompts that OCR reads as a leading letter before the label
 _GLYPH = re.compile(r"^(LB|RB|LT|RT|ZL|ZR|L[123]|R[123]|[ABXYEFTLR])[ \t]+(?=\S)")
+
+# A key cap after a short caption, because a capital letter alone is no word there unless the caption is all capitals
+_GLYPH_TAIL = re.compile(r"[ \t]+(LB|RB|LT|RT|ZL|ZR|L[123]|R[123]|[A-Z])$")
+_TAIL_WORDS = {
+    "en": "AI", "es": "AEOUY", "fr": "AY", "it": "AEIO", "pt": "AEO", "ro": "AEO", "ca": "AIO", "pl": "AIOUWZ",
+    "cs": "AIKOSUVZ", "sk": "AIKOSUVZ", "hr": "AIKOSU", "sl": "AIKOSUVZ", "hu": "AS", "nl": "U", "sv": "I", "da": "I", "no": "I", "tr": "O",
+}
+
+# Scripts written without spaces glue the prompt to a short caption, at either end
+_CJK = "\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af"
+_GLUED_HEAD = re.compile(rf"^(LB|RB|LT|RT|ZL|ZR|L[123]|R[123]|[ABXYLR])(?=[{_CJK}])")
+_GLUED_TAIL = re.compile(rf"(?<=[{_CJK}])(LB|RB|LT|RT|ZL|ZR|L[123]|R[123]|[A-Z])$")
+_GLUED_MAX_CHARS = 12
+# A particle or the word for a key after the letter makes a sentence, which translates better whole
+_GLUED_SENTENCE = re.compile(r"^(で|を|さん|ボタン|キー|スティック|[键鍵](?![\u3040-\u309f])|버튼|키|[とかや](?=[A-Z]))")
 
 # Single letters that are real words in these source languages stay untouched there
 _GLYPH_WORD_LANGS = {
     "A": {"en", "es", "it", "pt", "fr", "ro", "ca", "hu", "hr", "sk", "cs", "pl", "sr", "sl", "ru", "uk", "bg"},
     "E": {"it", "pt", "es"},
     "Y": {"es", "fr"},
+}
+
+# Key caps that OCR reads as their Cyrillic lookalikes, for the languages where that letter is no word
+_CYRILLIC_KEYCAP = re.compile(r"^([тТхХеЕ])[ \t]+(?=[А-ЯЁҐЄІЇ])")
+_CYRILLIC_KEYCAPS = {
+    "т": ("T", {"ru", "uk", "bg"}),
+    "х": ("X", {"ru", "uk", "bg"}),
+    "е": ("E", {"ru", "uk"}),
 }
 
 _LABEL_MAX_CHARS = 24
@@ -38,10 +64,23 @@ def _first_letter(text: str):
     return -1, ""
 
 
+def _capitalize_start(text: str) -> str:
+    for i, c in enumerate(text):
+        if not c.isalnum():
+            continue
+        word = text[i:].split()[0]
+        if c.islower() and not any(x.isupper() for x in word):
+            return text[:i] + c.upper() + text[i + 1:]
+        break
+    return text
+
+
 def _match_case(source: str, translation: str) -> str:
-    cased = [c for c in source if c.isupper() or c.islower()]
-    if not cased:
-        return translation
+    letters = [c for c in source if c.isalpha()]
+    cased = [c for c in letters if c.isupper() or c.islower()]
+    # A script without case tells nothing about casing, and a Latin name or key cap inside it does not either
+    if 2 * len(cased) <= len(letters):
+        return _capitalize_start(translation)
     if len(cased) >= 2 and all(c.isupper() for c in cased):
         return translation.upper()
     src_idx, src_letter = _first_letter(source)
@@ -64,24 +103,52 @@ def finalize(source: str, translation: str) -> str:
     if "\n" in out and not _BLANK_RUN.search(source or ""):
         out = _BLANK_RUN.sub("\n", out)
     out = _TRAILING_SPACES.sub("\n", out).strip()
+    if not _DOT_RUN.search(source or ""):
+        out = _DOT_RUN.sub("......", out)
+    out = _MARK_RUN.sub("\u2026\u2026", out)
     if not out:
         return translation
     return _match_case(source or "", out)
 
 
 def split_glyph(text: str, language: str) -> Tuple[str, str]:
-    """Splits a leading button prompt off the label; ("", text) when there is none or the letter is a word in the language."""
-    m = _GLYPH.match(text or "")
-    if not m:
-        return "", text
-    token = m.group(1)
+    """Splits a button prompt off the label, ("", text) when there is none. One that stood after the caption comes back with a leading space."""
     lang = _lang_code(language)
-    if token in _GLYPH_WORD_LANGS and (lang == "auto" or lang in _GLYPH_WORD_LANGS[token]):
-        return "", text
+    glued = _glued_glyph(text or "")
+    if glued:
+        return glued
+    tail = _tail_glyph(text or "", lang)
+    if tail:
+        return tail
+    m = _GLYPH.match(text or "")
+    if m:
+        token = m.group(1)
+        if token in _GLYPH_WORD_LANGS and (lang == "auto" or lang in _GLYPH_WORD_LANGS[token]):
+            return "", text
+    else:
+        m = _CYRILLIC_KEYCAP.match(text or "")
+        token, langs = _CYRILLIC_KEYCAPS[m.group(1).lower()] if m else ("", ())
+        if lang not in langs:
+            return "", text
     rest = text[m.end():]
     if sum(1 for c in rest if c.isalpha()) < 2:
         return "", text
     return token, rest
+
+
+def _tail_glyph(text: str, lang: str):
+    m = _GLYPH_TAIL.search(text)
+    if not m:
+        return None
+    rest, token = text[:m.start()], m.group(1)
+    if len(rest) > _LABEL_MAX_CHARS or any(c in ".,!?:;\n" for c in rest) or sum(1 for c in rest if c.isalpha()) < 2:
+        return None
+    if len(token) == 1 and not any(c.islower() for c in rest) and (lang == "auto" or token in _TAIL_WORDS.get(lang, "")):
+        return None
+    # "I" closes plenty of short English lines
+    if token == "I" and lang in ("auto", "en"):
+        return None
+    return " " + token, rest
 
 
 def _is_label_line(line: str) -> bool:
@@ -107,9 +174,23 @@ def split_option_list(text: str) -> List[str]:
     lines = [l.strip() for l in (text or "").split("\n")]
     if len(lines) < 2 or any(not l for l in lines):
         return []
-    if all(_is_label_line(l) for l in lines):
-        return lines
-    return []
+    if not all(_is_label_line(l) for l in lines):
+        return []
+    # One closing mark, at the very end, is one sentence wrapped over the lines
+    if lines[-1][-1] in _SENTENCE_END and not any(l[-1] in _SENTENCE_END for l in lines[:-1]):
+        return []
+    # All capitals hide the small first letter that gives a wrapped sentence away, so only short lines pass there
+    if not any(c.islower() for c in text) and any(len(l.split()) > 2 for l in lines):
+        return []
+    return lines
+
+
+def _glued_glyph(text: str):
+    head, tail = _GLUED_HEAD.match(text), _GLUED_TAIL.search(text)
+    rest = text[head.end():] if head else text[:tail.start()] if tail else ""
+    if len(rest) < 2 or len(rest) > _GLUED_MAX_CHARS or (head and _GLUED_SENTENCE.match(rest)) or any(c in "\u3002\u3001\uff01\uff1f!?.,\n" for c in rest):
+        return None
+    return (head.group(1), rest) if head else (" " + tail.group(1), rest)
 
 
 def split_units(text: str, language: str) -> Tuple[str, List[str]]:
@@ -123,4 +204,6 @@ def assemble(glyph: str, units: List[str], translations: List[str]) -> str:
     """Puts translated units back into one label, each with the casing and layout of its own source line."""
     parts = [finalize(u, t) for u, t in zip(units, translations)]
     out = "\n".join(parts)
+    if glyph.startswith(" "):
+        return f"{out}{glyph}"
     return f"{glyph} {out}" if glyph else out
