@@ -98,6 +98,7 @@ from providers.capture_provider import find_runtime_dir
 from providers.gemini_vision import DEFAULT_MODEL as GEMINI_DEFAULT_MODEL
 from providers.translation_cache import TranslationCache, PROVIDER_TIERS, normalize
 from providers.translation_postprocess import split_units, assemble, finalize
+from providers.ocr_text_filter import worth_translating, off_script
 from providers.dictionary import Dictionary
 
 _processing_lock = False
@@ -3210,6 +3211,9 @@ class Plugin:
                     self._translation_cache.get_many,
                     all_units, input_lang, target_lang, provider_tier,
                 )
+            # Answered here, or the label would shimmer while a request brings the same text back.
+            cached.update({u: u for u in all_units if not worth_translating(u, input_lang, target_lang)})
+            cached = {u: (u if off_script(t, input_lang, target_lang) else t) for u, t in cached.items()}
             out = []
             for r in text_regions:
                 c = dict(r)
@@ -3276,7 +3280,9 @@ class Plugin:
             ]
             # A glyph prefix is kept out of the request and each line of a short option list goes in on its own
             units_by_text = {t: split_units(t, input_lang) for t in pending_texts}
-            texts_to_translate = list(dict.fromkeys(u for _, units in units_by_text.values() for u in units if u.strip()))
+            texts_to_translate = list(dict.fromkeys(
+                u for _, units in units_by_text.values() for u in units if u.strip() and worth_translating(u, input_lang, target_lang)
+            ))
 
             # Live mode forces the cache on: repeated OCR passes would otherwise re-bill every sentence.
             cache_on = (self._translation_cache_enabled or self._translation_mode == "live") and self._translation_cache is not None
@@ -3313,6 +3319,8 @@ class Plugin:
             failed = {s for s, t in zip(to_request, requested) if t is None}
             result_map = {s: (t if t is not None else s) for s, t in zip(to_request, requested)}
             result_map.update(cached)
+            # A translation in the wrong script is no translation, so the text is shown as it was read.
+            result_map = {s: (s if off_script(t, input_lang, target_lang) else t) for s, t in result_map.items()}
 
             translated_regions = []
             for region in text_regions:

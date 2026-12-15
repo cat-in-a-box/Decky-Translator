@@ -93,7 +93,7 @@ def _is_vowel(c):
 
 def _is_junk(text):
     # Decorative glyph rows come back as letter salad; real words spread their letters and have vowels
-    letters = [c.lower() for c in text if c.isalpha()]
+    letters = [c for c in text.lower() if c.isalpha()]
     if len(letters) < 4 or len(text.split()) > 2:
         return False
     if any(_script(c) not in _JUNK_SCRIPTS for c in letters):
@@ -108,10 +108,45 @@ def _is_junk(text):
     return top >= 0.55 * len(letters) and vowels <= 0.25 * len(letters)
 
 
+def _is_dot_row(text):
+    # A row of dots or dashes can come back as one repeated digit between punctuation marks
+    body = "".join(text.split())
+    return len(body) >= 6 and len({c for c in body if c.isdigit()}) == 1
+
+
+def language_scripts(language: str):
+    """Scripts the language is written in, None for auto or an unknown language."""
+    return _LANG_SCRIPTS.get((language or "auto").split("-")[0].lower())
+
+
+def worth_translating(text: str, language: str, target: str = "") -> bool:
+    """False for text that reads the same in any language: no letters, or a code such as a version number or a unit readout."""
+    scripts = {_script(c) for c in text if c.isalpha()}
+    if not scripts:
+        return False
+    expected = language_scripts(language)
+    # Without the game's own script it is English already or misread, so an English reader gains nothing from a translation
+    if expected and "latin" not in expected and not (scripts & expected) and (target or "").split("-")[0].lower() == "en":
+        return False
+    # One and two letter Latin words are real words only where the language itself is written in Latin
+    if expected and "latin" not in expected and scripts == {"latin"}:
+        return not any(c.isdigit() for c in text) or any(len(w) > 2 for w in _WORD_RE.findall(text))
+    return True
+
+
+def off_script(translated: str, source: str, target: str) -> bool:
+    """True for a translation with letters but none in the reader's script: the text came back untranslated."""
+    src, tgt = language_scripts(source), language_scripts(target)
+    if not src or not tgt or (src & tgt):
+        return False
+    scripts = {_script(c) for c in translated if c.isalpha()}
+    return bool(scripts) and not (scripts & tgt)
+
+
 def filter_regions(regions: List, language: str) -> List:
     """Drop regions without letters or digits and, for a known language, those in a foreign script; fix lookalike letters."""
     lang = (language or "auto").split("-")[0].lower()
-    expected = _LANG_SCRIPTS.get(lang)
+    expected = language_scripts(language)
     # Latin stays for non-Latin languages: HUD words and Steam UI are English and the translator handles them.
     allowed = (expected | {"latin"}) if expected else None
 
@@ -121,7 +156,7 @@ def filter_regions(regions: List, language: str) -> List:
         text = region.text or ""
         scripts = {_script(c) for c in text if c.isalpha()}
         if not scripts:
-            if not any(c.isdigit() for c in text):
+            if not any(c.isdigit() for c in text) or _is_dot_row(text):
                 dropped.append(text)
                 continue
         elif allowed:
