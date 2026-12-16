@@ -1317,6 +1317,7 @@ export class GameTranslatorLogic {
 
     setInputLanguage = (language: string): void => {
         this.textTranslator.setInputLanguage(language);
+        this.textRecognizer.setLatinIsDecor(latinRowsAreDecor(language));
     }
 
     getInputLanguage = (): string => {

@@ -76,6 +76,10 @@ class TextRegion:
     is_dialog: bool = False
     bg_color: Optional[List[int]] = None  # [R, G, B] average background color
     translated_text: Optional[str] = None  # Pre-translated text
+    line_count: Optional[int] = None  # Screen lines the text took, when the provider knows
+    line_height: Optional[int] = None  # Height of its letters in image px, when the provider knows
+    angle: Optional[float] = None  # Degrees clockwise the text is turned around the centre of rect
+    block: Optional[int] = None  # The provider's own text block: lines with the same number belong together
 
     def to_dict(self) -> Dict:
         """Convert to dictionary for JSON serialization."""
@@ -89,6 +93,14 @@ class TextRegion:
             d["bgColor"] = self.bg_color
         if self.translated_text is not None:
             d["translatedText"] = self.translated_text
+        if self.line_count is not None:
+            d["lineCount"] = self.line_count
+        if self.line_height is not None:
+            d["lineHeight"] = self.line_height
+        if self.angle is not None:
+            d["angle"] = self.angle
+        if self.block is not None:
+            d["block"] = self.block
         return d
 
 

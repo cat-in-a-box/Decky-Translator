@@ -9,11 +9,15 @@ ctypes, with the same JSON-line protocol used by rapidocr_subprocess.py.
 
 import ctypes
 import json
+import math
 import os
 import sys
 
 
 _WORKER_MODE = '--worker' in sys.argv
+
+# An upright label cannot stand in for text that lies on its side or upside down.
+_MAX_TILT_DEG = 45
 
 
 # Skia structs PerformOCR reads. Only populated fields matter.
@@ -201,21 +205,33 @@ def _proto_to_regions(proto_bytes, scale_x, scale_y, min_confidence):
         if confidence and confidence < min_confidence:
             continue
 
-        # Treat the proto's rotated rect as axis-aligned; good enough for the overlay.
         bb = line.bounding_box
-        x, y, w, h = bb.x, bb.y, bb.width, bb.height
-        left = int(round(x * scale_x))
-        top = int(round(y * scale_y))
-        right = int(round((x + w) * scale_x))
-        bottom = int(round((y + h) * scale_y))
+        angle = (bb.angle + 180.0) % 360.0 - 180.0
+        if abs(angle) > _MAX_TILT_DEG:
+            continue
+
+        # The box is turned clockwise around its top-left corner, so an upright one of the same size goes around its centre.
+        w, h = bb.width, bb.height
+        turn = math.radians(angle)
+        cx = bb.x + (w * math.cos(turn) - h * math.sin(turn)) / 2
+        cy = bb.y + (w * math.sin(turn) + h * math.cos(turn)) / 2
+        left = int(round((cx - w / 2) * scale_x))
+        top = int(round((cy - h / 2) * scale_y))
+        right = int(round((cx + w / 2) * scale_x))
+        bottom = int(round((cy + h / 2) * scale_y))
 
         is_dialog = len(text) > 15 or any(p in text for p in '.?!,:;"')
-        regions.append({
+        region = {
             "text": text,
             "rect": {"left": left, "top": top, "right": right, "bottom": bottom},
             "confidence": confidence,
             "is_dialog": is_dialog,
-        })
+            "block": line.block_id,
+        }
+        # A smaller tilt keeps both ends of the text inside an upright label.
+        if w * math.sin(abs(turn)) >= h / 2:
+            region["angle"] = round(angle, 1)
+        regions.append(region)
     return regions
 
 

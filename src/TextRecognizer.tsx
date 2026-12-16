@@ -1,5 +1,7 @@
 import { call } from "@decky/api";
 import { logger } from "./Logger";
+import { rowInk } from "./LabelLook";
+import { latinRowBesideNative } from "./LiveLabels";
 
 export interface ErrorResponse {
     error: string;
@@ -61,6 +63,8 @@ export interface TextRegion {
     lineCount?: number;  // screen lines the text took
     lineHeight?: number;  // height of one of those lines in image px
     angle?: number;  // degrees clockwise the text is turned around the centre of rect
+    block?: number;  // the OCR's own text block: lines with the same number belong together
+    rubyRoom?: number;  // height the reading aids over this row took
 }
 
 export function regionLineCount(region: TextRegion): number {
@@ -118,6 +122,136 @@ class UnionFind {
     }
 }
 
+const HAN = /\p{Script=Han}/u;
+const RUBY = /^[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Bopomofo}\u30FC\s]+$/u;
+
+const SENTENCE_MARKS = /(?<!\d)[.!?](?!\d)|[\u2026\u3001\u3002\uFF01\uFF1F\uFF65\u300C\u300D\u300E\u300F\u00AB\u00BB\u201C\u201D]/u;
+const UNSPACED_SCRIPTS = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]/u;
+
+// Short rows with no sentence marks are more often a stack of separate items than one wrapped sentence.
+function isRunningText(text: string): boolean {
+    const t = text.trim();
+    if (SENTENCE_MARKS.test(t)) return true;
+    return t.split(/\s+/).length >= 3 || (UNSPACED_SCRIPTS.test(t) && [...t].length >= 8);
+}
+
+const SENTENCE_STOP = /[.!?:;\u2026\u3002\uFF01\uFF1F\u300D\u300F\u00BB"\u201D]$/u;
+
+// A row of running text that stops mid-sentence goes on in the row under it, which then starts with a small letter.
+function sentenceRunsOn(upper: string, lower: string): boolean {
+    const a = upper.trim(), first = [...lower.trim()][0] ?? '';
+    if (!isRunningText(a) || SENTENCE_STOP.test(a) || !/\p{L}/u.test(first)) return false;
+    // Scripts without capitals give no such sign.
+    return first.toLowerCase() === first.toUpperCase() || first === first.toLowerCase();
+}
+
+// A picture set into a sentence splits its row in two. The row below starts under the left half and goes on from the right one.
+function rowGoesOnBelow(a: TextRegion, b: TextRegion, rows: TextRegion[]): boolean {
+    const [left, right] = a.rect.left <= b.rect.left ? [a, b] : [b, a];
+    const h = left.rect.bottom - left.rect.top;
+    const gap = right.rect.left - left.rect.right;
+    if (SENTENCE_STOP.test(left.text.trim())) return false;
+    // Without capitals there is no sign of a sentence going on, so only a gap the size of an icon counts.
+    return rows.some(c => c.rect.top >= left.rect.bottom - 0.2 * h && c.rect.top - left.rect.bottom <= 1.5 * h
+        && Math.abs(c.rect.left - left.rect.left) <= 0.5 * h && c.rect.right > right.rect.left + h
+        && sentenceRunsOn(right.text, c.text) && (gap <= 3 * h || /\p{Ll}/u.test([...c.text.trim()][0] ?? '')));
+}
+
+const WIDE = /[\u3000-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF00-\uFF60]/;
+const RTL = /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFC]/;
+
+// A reading aid sits right over the Han characters it spells, while small kana over anything else is text of its own.
+function hanUnder(small: TextRegion, row: TextRegion): boolean {
+    const chars = [...row.text];
+    const widths = chars.map(c => /\s/.test(c) ? 0.35 : WIDE.test(c) ? 1 : 0.55);
+    const unit = (row.rect.right - row.rect.left) / (widths.reduce((a, b) => a + b, 0) || 1);
+    let x = row.rect.left;
+    return chars.some((c, i) => {
+        const from = x;
+        x += unit * widths[i];
+        return HAN.test(c) && x > small.rect.left - unit && from < small.rect.right + unit;
+    });
+}
+
+// Reading aids printed small over Han characters repeat the row under them.
+function isRubyOver(small: TextRegion, row: TextRegion): boolean {
+    const h = row.rect.bottom - row.rect.top;
+    return small.rect.bottom - small.rect.top <= 0.6 * h
+        && row.rect.top - small.rect.bottom <= 0.35 * h && row.rect.top >= (small.rect.top + small.rect.bottom) / 2
+        && small.rect.left >= row.rect.left - h && small.rect.right <= row.rect.right + h
+        && RUBY.test(small.text) && hanUnder(small, row);
+}
+
+// Rows that start, end or centre on one line while their other edges differ show how the game aligned the text.
+function sharedEdge(rows: TextRegion[], rowHeight: number): TextRegion['alignment'] {
+    const spread = (v: number[]) => Math.max(...v) - Math.min(...v);
+    const left = spread(rows.map(r => r.rect.left)), right = spread(rows.map(r => r.rect.right));
+    const centre = spread(rows.map(r => (r.rect.left + r.rect.right) / 2));
+    const near = Math.max(3, 0.35 * rowHeight);
+    const running = rows.some(r => isRunningText(r.text));
+    // An indented first row shifts the left edge of running text by a few letters, and its full rows end on one line.
+    const far = running ? 2 * rowHeight : 2 * near;
+    const fits: TextRegion['alignment'][] = [];
+    if (left <= near && right > 2 * near) fits.push('left');
+    if (right <= near && left > far && !running) fits.push('right');
+    if (centre <= near && left > far && right > far) fits.push('center');
+    return fits.length === 1 ? fits[0] : undefined;
+}
+
+// Text on a slope belongs only with text on the same slope.
+function tiltsApart(a: TextRegion, b: TextRegion): boolean {
+    return Math.abs((a.angle ?? 0) - (b.angle ?? 0)) > 5;
+}
+
+const COLUMN_SCRIPTS = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
+
+// Japanese and Chinese set top to bottom come as columns far taller than wide.
+function isColumn(r: TextRegion): boolean {
+    const w = r.rect.right - r.rect.left, h = r.rect.bottom - r.rect.top;
+    return h > 2.5 * w && !r.angle && regionLineCount(r) <= 1 && [...r.text.replace(/\s/g, '')].length >= 3 && COLUMN_SCRIPTS.test(r.text);
+}
+
+// Columns of one text stand side by side and read right to left, and a paragraph's first column starts one letter lower.
+function columnGoesOn(p: TextRegion, c: TextRegion): boolean {
+    const wp = p.rect.right - p.rect.left, wc = c.rect.right - c.rect.left, w = Math.max(wp, wc);
+    const gap = p.rect.left - c.rect.right;
+    return gap <= w && gap >= -0.3 * w && Math.abs(p.rect.top - c.rect.top) <= 2 * w && w <= 1.8 * Math.min(wp, wc);
+}
+
+// The last column of a text can be two letters short, too short to tell from a row by itself.
+function isColumnEnd(r: TextRegion, columns: TextRegion[]): boolean {
+    const w = r.rect.right - r.rect.left, h = r.rect.bottom - r.rect.top;
+    return h > 1.2 * w && !r.angle && regionLineCount(r) <= 1 && COLUMN_SCRIPTS.test(r.text) && columns.some(c => columnGoesOn(c, r));
+}
+
+function joinColumns(columns: TextRegion[]): TextRegion[] {
+    const width = (r: TextRegion) => r.rect.right - r.rect.left;
+    const groups: TextRegion[][] = [];
+    for (const c of [...columns].sort((a, b) => b.rect.right - a.rect.right)) {
+        const open = groups.find(g => columnGoesOn(g[g.length - 1], c));
+        if (open) open.push(c);
+        else groups.push([c]);
+    }
+    return groups.map(g => {
+        if (g.length === 1) return g[0];
+        const widths = g.map(width).sort((a, b) => a - b);
+        const known = g.filter(c => c.confidence !== undefined);
+        return {
+            ...g[0],
+            text: g.map(c => c.text.trim()).join(''),
+            translatedText: g.every(c => c.translatedText) ? g.map(c => c.translatedText).join(' ') : undefined,
+            confidence: known.length ? known.reduce((sum, c) => sum + (c.confidence as number), 0) / known.length : undefined,
+            rect: {
+                left: Math.min(...g.map(c => c.rect.left)), top: Math.min(...g.map(c => c.rect.top)),
+                right: Math.max(...g.map(c => c.rect.right)), bottom: Math.max(...g.map(c => c.rect.bottom)),
+            },
+            lineCount: g.length,
+            lineHeight: widths[widths.length >> 1],
+            alignment: 'left' as const,
+        };
+    });
+}
+
 function computeMedianHeight(regions: TextRegion[]): number {
     const heights = regions
         .map(r => r.rect.bottom - r.rect.top)
@@ -131,6 +265,7 @@ function computeMedianHeight(regions: TextRegion[]): number {
 export class TextRecognizer {
     private confidenceThreshold: number = 0.6;
     private groupingPower: number = 0.25;
+    private latinIsDecor: boolean = false;
 
     constructor() {
         logger.info('TextRecognizer', 'TextRecognizer initialized');
@@ -151,6 +286,10 @@ export class TextRecognizer {
 
     getGroupingPower(): number {
         return this.groupingPower;
+    }
+
+    setLatinIsDecor(on: boolean): void {
+        this.latinIsDecor = on;
     }
 
     // Phase 1: group OCR boxes that sit on the same horizontal line.
@@ -177,6 +316,7 @@ export class TextRecognizer {
                 const yCenterA = (ra.rect.top + ra.rect.bottom) / 2;
                 const yCenterB = (rb.rect.top + rb.rect.bottom) / 2;
                 if (Math.abs(yCenterA - yCenterB) > 0.5 * medianH) continue;
+                if (tiltsApart(ra, rb)) continue;
 
                 const hA = ra.rect.bottom - ra.rect.top;
                 const hB = rb.rect.bottom - rb.rect.top;
@@ -184,7 +324,9 @@ export class TextRecognizer {
 
                 // Horizontal gap: positive means space between boxes, negative means overlap
                 const gap = Math.max(ra.rect.left, rb.rect.left) - Math.min(ra.rect.right, rb.rect.right);
-                if (gap > 1.0 * medianH) continue;
+                // Text written without spaces uses a full-width blank between phrases, a little wider than a row is tall.
+                const reach = UNSPACED_SCRIPTS.test(ra.text) && UNSPACED_SCRIPTS.test(rb.text) ? 1.3 : 1.0;
+                if (gap > reach * medianH && !(gap <= 10 * medianH && rowGoesOnBelow(ra, rb, regions))) continue;
 
                 uf.union(indexed[a].i, indexed[b].i);
             }
@@ -206,17 +348,39 @@ export class TextRecognizer {
 
         const indexed = lines.map((l, i) => ({ l, i }));
         indexed.sort((a, b) => a.l.rect.top - b.l.rect.top);
+        const proseBlocks = new Set(lines.filter(l => l.block !== undefined && isRunningText(l.text)).map(l => l.block));
+        const rubyReach = Math.max(0, ...lines.map(l => l.rubyRoom ?? 0));
+        // A row without letters in a text block is a counter or a clock next to the text.
+        const inProse = (l: TextRegion) => l.block !== undefined && proseBlocks.has(l.block) && /\p{L}/u.test(l.text);
 
         for (let a = 0; a < n; a++) {
             for (let b = a + 1; b < n; b++) {
                 const la = indexed[a].l, lb = indexed[b].l;
 
                 // Early exit on large vertical distance
-                if (lb.rect.top - la.rect.bottom > 3.0 * medianH * power) break;
+                const hA = la.rect.bottom - la.rect.top;
+                const hB = lb.rect.bottom - lb.rect.top;
+                if (lb.rect.top - la.rect.bottom > Math.max(3.0 * medianH * power, 3 * hA) + rubyReach) break;
 
-                // Vertical gap
-                const vertGap = Math.max(0, lb.rect.top - la.rect.bottom);
-                if (vertGap > 1.5 * medianH * power) continue;
+                // Rows of running text the OCR keeps in one block are measured against each other, the screen's median row can be far smaller.
+                const sameBlock = la.block === lb.block && inProse(la) && inProse(lb);
+                const inkA = rowInk(la.text), inkB = rowInk(lb.text);
+                const fontA = hA / inkA.span, fontB = hB / inkB.span;
+                const unfilled = inkA.bottom * fontA + inkB.top * fontB;
+                const runsOn = sentenceRunsOn(la.text, lb.text) && Math.max(fontA, fontB) <= 1.3 * Math.min(fontA, fontB);
+                // Hand-written and wide-set text leaves more than a row between its rows. A small letter after a row with small letters is the surest sign.
+                const cased = runsOn && /\p{Ll}/u.test([...lb.text.trim()][0] ?? '') && /\p{Ll}/u.test(la.text);
+                // Each sign that two rows are one text lets them stand further apart.
+                const reach = cased ? 1.3 : sameBlock && runsOn ? 1.0 : sameBlock || runsOn ? 0.7 : 0;
+                const gapLimit = Math.max(1.5 * medianH * power, reach && reach * Math.max(fontA, fontB) + unfilled);
+
+                // Rows with reading aids stand further apart, so an upper row with Han and no aids is not part of such text.
+                const rubyRoom = la.rubyRoom ?? (HAN.test(la.text) ? 0 : lb.rubyRoom ?? 0);
+                const vertGap = Math.max(0, lb.rect.top - la.rect.bottom - rubyRoom);
+                if (vertGap > gapLimit) continue;
+                if (tiltsApart(la, lb)) continue;
+                // A logo row over a native caption would be drawn again as text, and read differently at every pass.
+                if (this.latinIsDecor && !runsOn && latinRowBesideNative(la.text, lb.text)) continue;
 
                 // Horizontal overlap ratio -- how much do the two lines share horizontally?
                 const overlapLeft = Math.max(la.rect.left, lb.rect.left);
@@ -232,13 +396,13 @@ export class TextRecognizer {
                 // For multi-line regions (e.g. OCR returned a block spanning
                 // multiple visual lines), normalize by estimated line count
                 // so the comparison reflects per-line font size, not total height.
-                const hA = la.rect.bottom - la.rect.top;
-                const hB = lb.rect.bottom - lb.rect.top;
                 const estLinesA = Math.max(1, Math.round(hA / medianH));
                 const estLinesB = Math.max(1, Math.round(hB / medianH));
-                const lineHA = hA / estLinesA;
-                const lineHB = hB / estLinesB;
-                if (lineHA > 0 && lineHB > 0 && Math.max(lineHA, lineHB) / Math.min(lineHA, lineHB) > 1.4) continue;
+                const lineHA = sameBlock ? hA : hA / estLinesA;
+                const lineHB = sameBlock ? hB : hB / estLinesB;
+                const apart = (p: number, q: number) => p <= 0 || q <= 0 ? 1 : Math.max(p, q) / Math.min(p, q);
+                // Rows of one font differ in height by which letters they hold, so the heights are compared with that taken out as well.
+                if (Math.min(apart(lineHA, lineHB), apart(lineHA / inkA.span, lineHB / inkB.span)) > 1.4) continue;
 
                 // Alignment check: reject pairs whose left edges, right edges,
                 // AND horizontal centers are all far apart.  This allows
@@ -251,7 +415,9 @@ export class TextRecognizer {
                 const centerDist = Math.abs(centerA - centerB);
                 const edgeThresh = 2.0 * medianH;
                 const centerThresh = 1.0 * medianH;
-                if (leftEdgeDist > edgeThresh && rightEdgeDist > edgeThresh && centerDist > centerThresh) continue;
+                // An indented row of the same block starts anywhere under the row above it.
+                const inside = sameBlock && minWidth > 0 && overlapWidth >= 0.8 * minWidth;
+                if (!inside && leftEdgeDist > edgeThresh && rightEdgeDist > edgeThresh && centerDist > centerThresh) continue;
 
                 // Width ratio: a very narrow line next to a wide one is probably
                 // a stray label, not a continuation. Skip this check for the
@@ -379,11 +545,12 @@ export class TextRecognizer {
                 continue;
             }
 
-            // Sort: left-to-right for horizontal, top-to-bottom for vertical
-            const sorted = indices
-                .map(i => regions[i])
+            // Sort in reading order: along the row for horizontal, top-to-bottom for vertical
+            const group = indices.map(i => regions[i]);
+            const rtl = group.filter(r => RTL.test(r.text)).length * 2 > group.length;
+            const sorted = group
                 .sort((a, b) => {
-                    if (direction === "horizontal") return a.rect.left - b.rect.left;
+                    if (direction === "horizontal") return rtl ? b.rect.right - a.rect.right : a.rect.left - b.rect.left;
                     const yCenterA = (a.rect.top + a.rect.bottom) / 2;
                     const yCenterB = (b.rect.top + b.rect.bottom) / 2;
                     return yCenterA - yCenterB;
@@ -395,6 +562,8 @@ export class TextRecognizer {
             let isDialog = sorted[0].isDialog;
             let confidenceSum = sorted[0].confidence ?? 0;
             let confidenceCount = sorted[0].confidence !== undefined ? 1 : 0;
+            let lineCount = regionLineCount(sorted[0]);
+            const lineHeights = [regionLineHeight(sorted[0])];
             // Accumulate bgColor for averaging
             let colorR = 0, colorG = 0, colorB = 0, colorCount = 0;
             if (sorted[0].bgColor) {
@@ -427,6 +596,10 @@ export class TextRecognizer {
                     confidenceSum += region.confidence;
                     confidenceCount++;
                 }
+                lineCount = direction === "horizontal"
+                    ? Math.max(lineCount, regionLineCount(region))
+                    : lineCount + regionLineCount(region);
+                lineHeights.push(regionLineHeight(region));
                 if (region.bgColor) {
                     colorR += region.bgColor[0];
                     colorG += region.bgColor[1];
@@ -435,14 +608,27 @@ export class TextRecognizer {
                 }
             }
 
+            lineHeights.sort((a, b) => a - b);
+            const tilt = sorted.reduce((sum, r) => sum + (r.angle ?? 0), 0) / sorted.length;
+            const block = sorted.every(r => r.block === sorted[0].block) ? sorted[0].block : undefined;
             const result: TextRegion = {
                 text: combinedText,
                 rect: combinedRect,
                 isDialog,
+                lineCount,
+                lineHeight: direction === "horizontal"
+                    ? lineHeights[lineHeights.length - 1]
+                    : lineHeights[lineHeights.length >> 1],
             };
             if (combinedTranslatedText !== null) {
                 result.translatedText = combinedTranslatedText;
             }
+            const rubyRoom = Math.max(...sorted.map(r => r.rubyRoom ?? 0));
+            if (rubyRoom) result.rubyRoom = rubyRoom;
+            if (tilt) result.angle = tilt;
+            if (block !== undefined) result.block = block;
+            const edge = direction === "vertical" && !tilt ? sharedEdge(sorted, result.lineHeight ?? medianH) : undefined;
+            if (edge) result.alignment = edge;
             if (confidenceCount > 0) {
                 result.confidence = confidenceSum / confidenceCount;
             }
@@ -601,6 +787,17 @@ export class TextRecognizer {
 
         logger.debug('TextRecognizer', `Auto-glue: Processing ${regions.length} regions`);
 
+        const ruby = new Set<TextRegion>();
+        for (const small of regions) {
+            const row = regions.find(r => !isColumn(r) && isRubyOver(small, r));
+            if (!row) continue;
+            ruby.add(small);
+            row.rubyRoom = Math.max(row.rubyRoom ?? 0, row.rect.top - small.rect.top);
+        }
+        const tall = regions.filter(isColumn);
+        const columns = new Set([...tall, ...regions.filter(r => isColumnEnd(r, tall))]);
+        regions = regions.filter(r => !ruby.has(r) && !columns.has(r));
+
         const medianH = computeMedianHeight(regions);
         logger.debug('TextRecognizer', `Auto-glue: Median line height = ${medianH}px, grouping power = ${this.groupingPower}`);
 
@@ -611,6 +808,7 @@ export class TextRecognizer {
         // Phase 2: assemble lines into paragraphs
         const paragraphs = this.assembleParagraphs(lines, medianH);
         logger.debug('TextRecognizer', `Auto-glue: Phase 2 produced ${paragraphs.length} paragraphs from ${lines.length} lines`);
+        paragraphs.push(...joinColumns([...columns].filter(c => !ruby.has(c))));
 
         // Sort into reading order: top-to-bottom, left-to-right with tolerance
         paragraphs.sort((a, b) => {
@@ -632,6 +830,14 @@ export class TextRecognizer {
         const resolved = this.resolveOverlaps(annotated);
         if (resolved.length !== annotated.length) {
             logger.debug('TextRecognizer', `Auto-glue: Overlap resolution reduced ${annotated.length} to ${resolved.length} regions`);
+        }
+        // Reading aids over a label's first row would stay visible above its plate.
+        for (const small of ruby) {
+            const under = resolved.find(p => small.rect.left < p.rect.right && small.rect.right > p.rect.left
+                && small.rect.top < p.rect.top && p.rect.top - small.rect.bottom < small.rect.bottom - small.rect.top);
+            const raised = under && { ...under.rect, top: small.rect.top };
+            const free = raised && !resolved.some(o => o !== under && o.rect.left < raised.right && o.rect.right > raised.left && o.rect.top < raised.bottom && o.rect.bottom > raised.top);
+            if (under && raised && free) under.rect = raised;
         }
         return resolved;
     }

@@ -4,14 +4,26 @@
 import asyncio
 import base64
 import logging
+import re
 import struct
-from typing import List
+from typing import List, Optional, Tuple
 
 import requests
 
 from .base import OCRProvider, ProviderType, TextRegion, NetworkError, ApiKeyError, RateLimitError, classify_google_error, google_post
 
 logger = logging.getLogger(__name__)
+
+# Scripts written without spaces between words: Thai, Lao, Myanmar, Khmer, kana, Han and full-width forms.
+_UNSPACED_RANGES = ((0x0E00, 0x0EFF), (0x1000, 0x109F), (0x1780, 0x17FF), (0x2E80, 0x9FFF), (0xF900, 0xFAFF), (0xFF00, 0xFFEF))
+
+
+_LIST_ITEM = re.compile(r'(?:\d{1,2}[.)]|[•●▪■◆▶►➤·*])\s')
+
+
+def _unspaced(ch: str) -> bool:
+    code = ord(ch)
+    return any(lo <= code <= hi for lo, hi in _UNSPACED_RANGES)
 
 
 class GoogleVisionProvider(OCRProvider):
@@ -200,16 +212,7 @@ class GoogleVisionProvider(OCRProvider):
             if not x_coords or not y_coords:
                 return None
 
-            # Extract text from words
-            para_text = ""
-            for word in paragraph.get('words', []):
-                word_text = ""
-                for symbol in word.get('symbols', []):
-                    word_text += symbol.get('text', '')
-                if word_text:
-                    para_text += word_text + " "
-
-            para_text = para_text.strip()
+            para_text, line_count = self._paragraph_text(paragraph)
             if not para_text:
                 return None
 
@@ -225,11 +228,71 @@ class GoogleVisionProvider(OCRProvider):
                     "bottom": max(y_coords)
                 },
                 confidence=confidence,
-                is_dialog=is_dialog
+                is_dialog=is_dialog,
+                line_count=line_count,
+                line_height=self._line_height(paragraph)
             )
         except Exception as e:
             logger.debug(f"Error parsing paragraph {block_idx}_{para_idx}: {e}")
             return None
+
+    @staticmethod
+    def _line_height(paragraph: dict) -> Optional[int]:
+        """Height of the paragraph's letters: its taller words, since short ones have no ascenders."""
+        heights = []
+        for word in paragraph.get('words', []):
+            ys = [v.get('y', 0) for v in word.get('boundingBox', {}).get('vertices', [])]
+            if len(ys) >= 4 and max(ys) > min(ys):
+                heights.append(max(ys) - min(ys))
+        if not heights:
+            return None
+        heights.sort()
+        return heights[min(len(heights) - 1, len(heights) * 3 // 4)]
+
+    @staticmethod
+    def _paragraph_text(paragraph: dict) -> Tuple[str, int]:
+        """Text of a paragraph as one line, spaced the way Vision saw it, and how many screen lines it took."""
+        parts: List[str] = []
+        lines = 1
+        for word in paragraph.get('words', []):
+            for symbol in word.get('symbols', []):
+                text = symbol.get('text', '')
+                if not text:
+                    continue
+                brk = (symbol.get('property') or {}).get('detectedBreak') or {}
+                kind = brk.get('type')
+                gap = ''
+                if kind in ('SPACE', 'SURE_SPACE'):
+                    gap = ' '
+                elif kind in ('EOL_SURE_SPACE', 'LINE_BREAK'):
+                    gap = '\n'
+                elif kind == 'HYPHEN':
+                    gap = '\r'
+                if brk.get('isPrefix'):
+                    parts.append(gap)
+                    parts.append(text)
+                else:
+                    parts.append(text)
+                    parts.append(gap)
+        raw = ''.join(parts).strip()
+        listed = bool(_LIST_ITEM.match(raw))
+        out: List[str] = []
+        for i, ch in enumerate(raw):
+            if ch == '\r':
+                lines += 1
+                continue
+            if ch == '\n':
+                lines += 1
+                prev, nxt = raw[i - 1], raw[i + 1]
+                if listed and _LIST_ITEM.match(raw, i + 1):
+                    # The next choice of a numbered or bulleted list stays on its own line.
+                    out.append('\n')
+                else:
+                    # Scripts written without spaces wrap between any two characters.
+                    out.append('' if _unspaced(prev) and _unspaced(nxt) else ' ')
+                continue
+            out.append(ch)
+        return ''.join(out).strip(), lines
 
     def _parse_annotation(self, annotation: dict, idx: int) -> TextRegion:
         """Parse a text annotation from the response."""
