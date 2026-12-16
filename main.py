@@ -1618,6 +1618,19 @@ def get_all_children(pid: int) -> list[str]:
         return pids
 
 
+def signal_pids(pids, sig):
+    delivered = 0
+    for pid in pids:
+        try:
+            os.kill(pid, sig)
+            delivered += 1
+        except ProcessLookupError:
+            pass
+        except OSError as e:
+            logger.error(f"Could not send {sig.name} to pid {pid}: {e}")
+    return delivered
+
+
 def _png_dimensions(image_path):
     try:
         with open(image_path, "rb") as f:
@@ -1746,6 +1759,7 @@ class Plugin:
     _ct2_persistent_mode: bool = False  # Keep CT2/NLLB worker alive between requests
     _ct2_model: str = "nllb"
     _pause_game_on_overlay: bool = False  # Default to not pausing game on overlay
+    _stopped_pids: list = []  # Processes pause_game froze and resume_game has not released yet
     _quick_toggle_enabled: bool = False  # Default to disabled for quick toggle
 
     # Live motion-gate state; the gate watches the composited worker stream, base-plane phase-2 shots never feed back into it
@@ -2944,55 +2958,25 @@ class Plugin:
             logger.error(traceback.format_exc())
             return False
 
-    async def pause(self, pid: int) -> bool:
-        logger.debug(f"Pausing process {pid}")
+    async def pause_game(self, appid: int) -> bool:
+        pid = await self.pid_from_appid(appid)
         if not pid:
+            logger.warning(f"No process to pause for AppId={appid}")
             return False
+        pids = [pid, *(int(p) for p in get_all_children(pid))]
+        self._stopped_pids = self._stopped_pids + pids
+        stopped = signal_pids(pids, signal.SIGSTOP)
+        logger.info(f"Paused AppId={appid}: {stopped} of {len(pids)} processes")
+        return stopped > 0
 
-        pids = get_all_children(pid)
-        if pids:
-            pids.insert(0, str(pid))
-            command = ["kill", "-SIGSTOP"]
-            command.extend(pids)
-            try:
-                result = subprocess.run(command, stderr=subprocess.PIPE, stdout=subprocess.PIPE)
-                return result.returncode == 0
-            except Exception as e:
-                logger.error(f"Error pausing process {pid}: {e}")
-                return False
-        else:
-            try:
-                command = ["kill", "-SIGSTOP", str(pid)]
-                result = subprocess.run(command, stderr=subprocess.PIPE, stdout=subprocess.PIPE)
-                return result.returncode == 0
-            except Exception as e:
-                logger.error(f"Error pausing process {pid}: {e}")
-                return False
-
-    async def resume(self, pid: int) -> bool:
-        logger.debug(f"Resuming process {pid}")
-        if not pid:
+    # Looking the game up again could miss it: by now another app may be in front, or the parent process may be gone.
+    async def resume_game(self) -> bool:
+        pids, self._stopped_pids = self._stopped_pids, []
+        if not pids:
             return False
-
-        pids = get_all_children(pid)
-        if pids:
-            pids.insert(0, str(pid))
-            command = ["kill", "-SIGCONT"]
-            command.extend(pids)
-            try:
-                result = subprocess.run(command, stderr=subprocess.PIPE, stdout=subprocess.PIPE)
-                return result.returncode == 0
-            except Exception as e:
-                logger.error(f"Error resuming process {pid}: {e}")
-                return False
-        else:
-            try:
-                command = ["kill", "-SIGCONT", str(pid)]
-                result = subprocess.run(command, stderr=subprocess.PIPE, stdout=subprocess.PIPE)
-                return result.returncode == 0
-            except Exception as e:
-                logger.error(f"Error resuming process {pid}: {e}")
-                return False
+        resumed = signal_pids(pids, signal.SIGCONT)
+        logger.info(f"Resumed the paused game: {resumed} of {len(pids)} processes")
+        return resumed > 0
 
     async def terminate(self, pid: int) -> bool:
         pids = get_all_children(pid)
@@ -4198,6 +4182,9 @@ class Plugin:
     async def _unload(self):
         logger.info("Unloading plugin")
         try:
+            # Goes first: Decky kills the plugin after 5 s, and nothing could unfreeze the game after that.
+            await self.resume_game()
+
             task = self._live_watchdog_task
             self._live_watchdog_task = None
             if task:

@@ -28,6 +28,8 @@ class CaptureTimeoutError extends Error {
     }
 }
 
+type GameHold = 'overlay' | 'selection';
+
 // A backend call that never returns would hold isProcessing forever, so cap the wait.
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
     return new Promise<T>((resolve, reject) => {
@@ -90,6 +92,8 @@ export class GameTranslatorLogic {
     private enabled: boolean = true; // Add enabled state
     private confidenceThreshold: number = 0.6; // Default confidence threshold
     private pauseGameOnOverlay: boolean = false;
+    // The game stays frozen while anyone here holds it and resumes when the last one lets go.
+    private gameHolds = new Set<GameHold>();
     private hideIdenticalTranslations: boolean = false;
     private currentRunId: number = 0;
     // Last screenshot-mode result, so a retry can redo it on the same frame without a new capture.
@@ -189,21 +193,14 @@ export class GameTranslatorLogic {
                 if (!this.canStartTranslation()) return;
 
                 // Pause first so the game freezes before the screenshot
-                if (this.pauseGameOnOverlay) {
-                    this.pauseCurrentGame().catch(err => logger.error('Translator', 'Pause failed', err));
-                }
+                if (this.pauseGameOnOverlay) this.holdGame('overlay');
                 this.takeScreenshotAndTranslate().catch(err => logger.error('Translator', 'Screenshot failed', err));
             }
         });
 
         imageState.onStateChanged((visible, _, __, ___, ____, _____, ______, _______, ________) => {
             this.shortcutInput.setOverlayVisible(visible);
-
-            if (!this.enabled) return;
-
-            if (this.pauseGameOnOverlay && !visible) {
-                this.resumeCurrentGame();
-            }
+            if (!visible) this.releaseGame('overlay');
         });
 
         // Set up progress listener
@@ -227,6 +224,9 @@ export class GameTranslatorLogic {
 
         // The separately-bound pause and hide-labels buttons fire on a single press.
         this.shortcutInput.onButtonDown((name: string) => this.handleAssignedButton(name));
+
+        // A UI reload forgets the holds, but the backend may still keep a game frozen from before it.
+        call<[], boolean>('resume_game').catch(err => logger.error('Translator', 'Error resuming game', err));
 
         // Load enabled state from server
         this.loadInitialState();
@@ -328,7 +328,9 @@ export class GameTranslatorLogic {
 
         // Pausing during live would freeze the game and starve the capture of frames, so only the screenshot overlay counts.
         if (enabled && this.imageState.isVisible() && !this.liveLoopActive) {
-            this.pauseCurrentGame();
+            this.holdGame('overlay');
+        } else if (!enabled) {
+            this.releaseGame('overlay');
         }
     }
 
@@ -337,66 +339,24 @@ export class GameTranslatorLogic {
         return this.pauseGameOnOverlay;
     }
 
-    // Method to pause the current game
-    async pauseCurrentGame(): Promise<void> {
-        try {
-            // Get the current running app ID
-            const mainApp = Router.MainRunningApp;
-            if (!mainApp || !mainApp.appid) {
-                logger.debug('Translator', 'No game running to pause');
-                return;
-            }
-
-            // Use the pid_from_appid function to get the process ID
-            const pid = await call<[number], number>('pid_from_appid', Number(mainApp.appid));
-
-            if (pid) {
-                logger.info('Translator', `Pausing game with appid ${mainApp.appid}, pid ${pid}`);
-
-                // Call the pause function in the backend
-                const pauseResult = await call<[number], boolean>('pause', pid);
-                if (pauseResult) {
-                    logger.info('Translator', 'Game paused successfully');
-                } else {
-                    logger.error('Translator', 'Failed to pause game');
-                }
-            } else {
-                logger.error('Translator', 'Failed to get PID for game');
-            }
-        } catch (error) {
-            logger.error('Translator', 'Error pausing game', error);
+    private holdGame = (by: GameHold): void => {
+        const alreadyHeld = this.gameHolds.size > 0;
+        this.gameHolds.add(by);
+        if (alreadyHeld) return;
+        const appid = Number(Router.MainRunningApp?.appid);
+        if (!appid) {
+            logger.debug('Translator', 'No game running to pause');
+            return;
         }
+        call<[number], boolean>('pause_game', appid).then(paused => {
+            if (paused) logger.info('Translator', `Game paused, appid ${appid}`);
+            else logger.error('Translator', `Failed to pause game, appid ${appid}`);
+        }).catch(err => logger.error('Translator', 'Error pausing game', err));
     }
 
-    // Method to resume the current game
-    async resumeCurrentGame(): Promise<void> {
-        try {
-            // Get the current running app ID
-            const mainApp = Router.MainRunningApp;
-            if (!mainApp || !mainApp.appid) {
-                logger.debug('Translator', 'No game running to resume');
-                return;
-            }
-
-            // Use the pid_from_appid function to get the process ID
-            const pid = await call<[number], number>('pid_from_appid', Number(mainApp.appid));
-
-            if (pid) {
-                logger.info('Translator', `Resuming game with appid ${mainApp.appid}, pid ${pid}`);
-
-                // Call the resume function in the backend
-                const resumeResult = await call<[number], boolean>('resume', pid);
-                if (resumeResult) {
-                    logger.info('Translator', 'Game resumed successfully');
-                } else {
-                    logger.error('Translator', 'Failed to resume game');
-                }
-            } else {
-                logger.error('Translator', 'Failed to get PID for game');
-            }
-        } catch (error) {
-            logger.error('Translator', 'Error resuming game', error);
-        }
+    private releaseGame = (by: GameHold): void => {
+        if (!this.gameHolds.delete(by) || this.gameHolds.size > 0) return;
+        call<[], boolean>('resume_game').catch(err => logger.error('Translator', 'Error resuming game', err));
     }
 
     // Methods for progress indicator
@@ -443,10 +403,7 @@ export class GameTranslatorLogic {
     dismiss = (): void => {
         if (this.selectionModeActive) {
             this.selectionModeActive = false;
-            if (this.selectionPausedGame) {
-                this.selectionPausedGame = false;
-                this.resumeCurrentGame().catch(() => {});
-            }
+            this.releaseGame('selection');
             this.notifySelectionModeListeners();
         }
         if (this.liveLoopActive) {
@@ -474,6 +431,8 @@ export class GameTranslatorLogic {
             this.imageState.hideImage();
             this.shortcutInput.setOverlayVisible(false);
         }
+        // Dismissed during the capture there is no overlay to hide yet, but the game is already frozen.
+        this.releaseGame('overlay');
     }
 
     // A running game is not enough -- backgrounded games keep MainRunningApp set while the menu is on screen.
@@ -539,11 +498,6 @@ export class GameTranslatorLogic {
         else this.enterSelectionMode();
     }
 
-    // Screenshot mode with "pause game on overlay" already holds the game under SIGSTOP; selection must not pause or resume it again.
-    private gameHeldByOverlay = (): boolean => this.translationMode !== 'live' && this.pauseGameOnOverlay;
-    // Remembered at entry so a settings change mid-selection can't leave the game frozen or resume it twice.
-    private selectionPausedGame = false;
-
     enterSelectionMode = (): void => {
         if (this.selectionModeActive) return;
         if (!this.imageState.isVisible() || this.imageState.isLoading()) return;
@@ -552,20 +506,14 @@ export class GameTranslatorLogic {
         if (this.translationMode === 'live' && !this.liveLoopActive) return;
         this.selectionModeActive = true;
         // Freeze the game so d-pad navigation can't move it.
-        this.selectionPausedGame = !this.gameHeldByOverlay();
-        if (this.selectionPausedGame) {
-            this.pauseCurrentGame().catch(err => logger.error('Translator', 'Selection pause failed', err));
-        }
+        this.holdGame('selection');
         this.notifySelectionModeListeners();
     }
 
     exitSelectionMode = (): void => {
         if (!this.selectionModeActive) return;
         this.selectionModeActive = false;
-        if (this.selectionPausedGame) {
-            this.selectionPausedGame = false;
-            this.resumeCurrentGame().catch(err => logger.error('Translator', 'Selection resume failed', err));
-        }
+        this.releaseGame('selection');
         this.notifySelectionModeListeners();
     }
 
@@ -1114,7 +1062,8 @@ export class GameTranslatorLogic {
             if (!result || !result.path || !result.base64) {
                 logger.warn('Translator', 'Screenshot capture failed, not opening overlay');
                 this.notify('Screen capture failed', 2500, 'Try pressing the shortcut again');
-                this.resumeIfPausedForCapture();
+                // No overlay opened, so no overlay closing will release the game.
+                this.releaseGame('overlay');
                 return;
             }
 
@@ -1204,7 +1153,7 @@ export class GameTranslatorLogic {
                 }, 3000); // 3 seconds delay for rate limit error
             } else if (error instanceof CaptureTimeoutError) {
                 this.notify(error.message, 2500, 'Wait a few seconds and try again');
-                this.resumeIfPausedForCapture();
+                this.releaseGame('overlay');
             } else {
                 this.imageState.hideImage();
             }
@@ -1214,12 +1163,6 @@ export class GameTranslatorLogic {
                 this.isProcessing = false;
             }
         }
-    }
-
-    // The shortcut pauses the game before the capture; when no overlay opens, nothing else would resume it.
-    private resumeIfPausedForCapture(): void {
-        if (!this.pauseGameOnOverlay) return;
-        this.resumeCurrentGame().catch(err => logger.error('Translator', 'Resume after failed capture failed', err));
     }
 
     // Redoes the shown translation on the same frame; the overlay stays up, so a paused game stays paused.
