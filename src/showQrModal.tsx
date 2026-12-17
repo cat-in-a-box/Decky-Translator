@@ -7,7 +7,7 @@ const showQrModal = (url: string) => {
             <QRCodeSVG
                 style={{ margin: '0 auto 1.5em auto', display: 'block' }}
                 value={url}
-                includeMargin
+                marginSize={4}
                 size={256}
             />
             <span style={{ textAlign: 'center', wordBreak: 'break-word', display: 'block' }}>{url}</span>

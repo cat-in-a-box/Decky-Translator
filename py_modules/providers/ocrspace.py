@@ -245,7 +245,7 @@ from PIL import Image
 
 data = sys.stdin.buffer.read()
 img = Image.open(io.BytesIO(data))
-if img.mode in ('RGBA', 'P'):
+if img.mode != 'RGB':
     img = img.convert('RGB')
 
 max_size = int(sys.argv[1])
@@ -321,8 +321,8 @@ while True:
             List of TextRegion objects
         """
         try:
-            # Compress image if needed
-            image_data = self._compress_image(image_data)
+            # Compress image off the asyncio event loop if needed
+            image_data = await asyncio.to_thread(self._compress_image, image_data)
 
             # Encode image to base64
             image_base64 = base64.b64encode(image_data).decode('utf-8')

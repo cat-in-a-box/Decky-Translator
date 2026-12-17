@@ -2,12 +2,12 @@
 # Install to py_modules folder with:
 #   pip install -r requirements.txt -t py_modules
 
-Pillow==11.2.1
-requests==2.32.3
-urllib3==2.4.0
+Pillow>=11.3.0,<12
+requests>=2.32.4,<3
+urllib3>=2.5.0,<3
 rapidocr>=3.6.0
 onnxruntime>=1.7.0
 ctranslate2>=4.5.0
 sentencepiece>=0.2.0
-protobuf>=6.33.1
+protobuf>=6.33.1,<7
 py3langid>=0.3.0

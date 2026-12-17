@@ -1,49 +1,31 @@
 // Overlay.tsx - Handles overlay components and UI
 
-import { findModuleChild } from "@decky/ui";
-
-
-import { VFC, useEffect, useState, useRef, useCallback, useMemo } from "react";
+import { FC, useEffect, useState, useRef, useCallback, useMemo } from "react";
 import { TranslatedRegion } from "./TextTranslator";
 import { logger } from "./Logger";
 import { buildTranslatedFontFamily, ensureFontLoaded, resolveFontStyleCSS } from "./fonts";
 import type { FontStyleOption } from "./fonts";
+import { CompositionRequest, UIComposition } from "./uiComposition";
 
 export type HorizontalTextAlignment = 'left' | 'right' | 'center' | 'justify';
 
-// UI Composition for overlay
-enum UIComposition {
-    Hidden = 0,
-    Notification = 1,
-    Overlay = 2,
-    Opaque = 3,
-    OverlayKeyboard = 4,
+export interface OverlaySnapshot {
+    visible: boolean;
+    imageData: string;
+    regions: TranslatedRegion[];
+    loading: boolean;
+    processingStep: string;
+    processingDetail: string;
+    processingIsError: boolean;
+    translationsVisible: boolean;
+    fontScale: number;
+    allowLabelGrowth: boolean;
+    translatedTextAlignment: HorizontalTextAlignment;
+    translatedTextFontFamily: string;
+    translatedTextFontStyle: FontStyleOption;
 }
 
-const useUIComposition: (composition: UIComposition) => void = findModuleChild(
-    (m) => {
-        if (typeof m !== "object") return undefined;
-        for (let prop in m) {
-            if (
-                typeof m[prop] === "function" &&
-                m[prop].toString().includes("AddMinimumCompositionStateRequest") &&
-                m[prop].toString().includes("ChangeMinimumCompositionStateRequest") &&
-                m[prop].toString().includes("RemoveMinimumCompositionStateRequest") &&
-                !m[prop].toString().includes("m_mapCompositionStateRequests")
-            ) {
-                return m[prop];
-            }
-        }
-    }
-);
-
-// Mountable component that holds a composition state request.
-// When unmounted, the hook cleanup calls RemoveMinimumCompositionStateRequest,
-// fully releasing the request so Steam's own UI sections can get input focus.
-const CompositionRequest: VFC<{ level: UIComposition }> = ({ level }) => {
-    useUIComposition(level);
-    return null;
-};
+export type OverlayStateListener = (snapshot: OverlaySnapshot) => void;
 
 // Enhanced ImageState to handle translated text regions
 export class ImageState {
@@ -51,23 +33,40 @@ export class ImageState {
     private imageData = "";
     private translatedRegions: TranslatedRegion[] = [];
     private loading = false;
-    private processingStep = ""; // Added to track current processing step
+    private processingStep = "";
     private processingDetail = "";
     private processingIsError = false;
-    private loadingIndicatorTimer: ReturnType<typeof setTimeout> | null = null; // Timer for delayed indicator
-    private translationsVisible = true; // New property to track translation visibility
+    private translationsVisible = true;
     private fontScale = 1.0;
     private allowLabelGrowth = false;
     private translatedTextAlignment: HorizontalTextAlignment = 'center';
     private translatedTextFontFamily = "";
     private translatedTextFontStyle: FontStyleOption = 'normal';
-    private onStateChangedListeners: Array<(visible: boolean, imageData: string, regions: TranslatedRegion[], loading: boolean, processingStep: string, processingDetail: string, processingIsError: boolean, translationsVisible: boolean, fontScale: number, allowLabelGrowth: boolean, translatedTextAlignment: HorizontalTextAlignment, translatedTextFontFamily: string, translatedTextFontStyle: FontStyleOption) => void> = [];
+    private onStateChangedListeners: OverlayStateListener[] = [];
 
-    onStateChanged(callback: (visible: boolean, imageData: string, regions: TranslatedRegion[], loading: boolean, processingStep: string, processingDetail: string, processingIsError: boolean, translationsVisible: boolean, fontScale: number, allowLabelGrowth: boolean, translatedTextAlignment: HorizontalTextAlignment, translatedTextFontFamily: string, translatedTextFontStyle: FontStyleOption) => void): void {
+    getSnapshot(): OverlaySnapshot {
+        return {
+            visible: this.visible,
+            imageData: this.imageData,
+            regions: this.translatedRegions,
+            loading: this.loading,
+            processingStep: this.processingStep,
+            processingDetail: this.processingDetail,
+            processingIsError: this.processingIsError,
+            translationsVisible: this.translationsVisible,
+            fontScale: this.fontScale,
+            allowLabelGrowth: this.allowLabelGrowth,
+            translatedTextAlignment: this.translatedTextAlignment,
+            translatedTextFontFamily: this.translatedTextFontFamily,
+            translatedTextFontStyle: this.translatedTextFontStyle,
+        };
+    }
+
+    onStateChanged(callback: OverlayStateListener): void {
         this.onStateChangedListeners.push(callback);
     }
 
-    offStateChanged(callback: (visible: boolean, imageData: string, regions: TranslatedRegion[], loading: boolean, processingStep: string, processingDetail: string, processingIsError: boolean, translationsVisible: boolean, fontScale: number, allowLabelGrowth: boolean, translatedTextAlignment: HorizontalTextAlignment, translatedTextFontFamily: string, translatedTextFontStyle: FontStyleOption) => void): void {
+    offStateChanged(callback: OverlayStateListener): void {
         const index = this.onStateChangedListeners.indexOf(callback);
         if (index !== -1) {
             this.onStateChangedListeners.splice(index, 1);
@@ -76,19 +75,12 @@ export class ImageState {
 
     // Show the overlay with loading indicator immediately
     startLoading(step: string = "Capturing"): void {
-        // Set internal state immediately
         this.visible = true;
         this.loading = true;
         this.processingStep = step;
         this.processingDetail = "";
         this.processingIsError = false;
-        this.translationsVisible = true; // Reset to visible when starting new translation
-
-        // Clear any existing timer
-        if (this.loadingIndicatorTimer) {
-            clearTimeout(this.loadingIndicatorTimer);
-            this.loadingIndicatorTimer = null;
-        }
+        this.translationsVisible = true;
 
         // Show loading indicator immediately - no stealth mode
         // This ensures the overlay has visible content which properly maintains UI composition
@@ -164,90 +156,48 @@ export class ImageState {
     }
 
     showImage(imageData: string): void {
-        // Clear any pending timer
-        if (this.loadingIndicatorTimer) {
-            clearTimeout(this.loadingIndicatorTimer);
-            this.loadingIndicatorTimer = null;
-        }
-
-        // Always set a fresh image data - don't reuse old data
         this.imageData = imageData;
-
-        // Clear any previous translations
         this.translatedRegions = [];
-
-        // Ensure the overlay is visible
         this.visible = true;
-
-        // Reset translations visibility to true for new image
         this.translationsVisible = true;
-
-        // Set loading state based on whether we're in the middle of processing
         this.loading = this.processingStep !== "";
 
         logger.debug('ImageState', `Showing new image, length: ${imageData.length}, loading: ${this.loading}, step: ${this.processingStep}`);
-
-        // Notify all listeners about the state change
         this.notifyListeners();
     }
 
     showTranslatedImage(imageData: string, regions: TranslatedRegion[]): void {
-        // Clear any pending timer
-        if (this.loadingIndicatorTimer) {
-            clearTimeout(this.loadingIndicatorTimer);
-            this.loadingIndicatorTimer = null;
-        }
-
-        // Always set fresh image data
         this.imageData = imageData;
-
-        // Set the translated regions
         this.translatedRegions = regions;
-
-        // Ensure the overlay is visible
         this.visible = true;
-
-        // Make sure translations are visible when first showing them
         this.translationsVisible = true;
-
-        // Turn off loading state and clear processing step
         this.loading = false;
         this.processingStep = "";
         this.processingDetail = "";
         this.processingIsError = false;
 
         logger.info('ImageState', `Showing translated image with ${regions.length} text regions`);
-
         this.notifyListeners();
     }
 
     hideImage(): void {
-        // Clear any pending timer
-        if (this.loadingIndicatorTimer) {
-            clearTimeout(this.loadingIndicatorTimer);
-            this.loadingIndicatorTimer = null;
-        }
-
-        // Reset all state properties
         this.visible = false;
         this.loading = false;
         this.processingStep = "";
         this.processingDetail = "";
         this.processingIsError = false;
-        this.translationsVisible = true; // Reset to default when hiding
-
-        // Important: Clear the image data and regions to prevent reuse
+        this.translationsVisible = true;
         this.imageData = "";
         this.translatedRegions = [];
 
         logger.debug('ImageState', 'Hiding image and clearing all state');
-
         this.notifyListeners();
     }
 
     private notifyListeners(): void {
+        const snapshot = this.getSnapshot();
         for (const callback of this.onStateChangedListeners) {
-            callback(this.visible, this.imageData, this.translatedRegions, this.loading, this.processingStep, this.processingDetail, this.processingIsError, this.translationsVisible, this.fontScale, this.allowLabelGrowth, this.translatedTextAlignment, this.translatedTextFontFamily, this.translatedTextFontStyle);
+            callback(snapshot);
         }
     }
 
@@ -365,7 +315,7 @@ function calculateFontSize(region: TranslatedRegion, scalingFactor: number, font
 }
 
 // Overlay component to display translated text
-export const TranslatedTextOverlay: VFC<{
+export const TranslatedTextOverlay: FC<{
     visible: boolean,
     imageData: string,
     regions: TranslatedRegion[],
@@ -658,7 +608,7 @@ export const TranslatedTextOverlay: VFC<{
                                         ...resolveFontStyleCSS(translatedTextFontStyle),
                                         fontFamily: translatedOverlayFontFamily,
 
-                                        wordWrap: "break-word",
+                                        overflowWrap: "break-word",
                                         whiteSpace: "pre-wrap",
 
                                         animation: "fadeInTranslation 0.2s ease-out forwards"
@@ -750,16 +700,6 @@ export const TranslatedTextOverlay: VFC<{
                             marginRight: "10px",
                         }}></div>
                     )}
-                    <style>{`
-                        @keyframes spin {
-                            0% { transform: rotate(0deg); }
-                            100% { transform: rotate(360deg); }
-                        }
-                        @keyframes fadeInTranslation {
-                            0% { opacity: 0; transform: translateY(10px); }
-                            100% { opacity: 1; transform: translateY(0); }
-                        }
-                    `}</style>
                     <div style={{ fontSize: "14px", whiteSpace: "pre-line", lineHeight: "1.3" }}>
                         {processingIsError ? processingStep : `${processingStep}...`}
                         {!processingIsError && processingDetail && (
@@ -768,6 +708,16 @@ export const TranslatedTextOverlay: VFC<{
                     </div>
                 </div>
             )}
+            <style>{`
+                @keyframes spin {
+                    0% { transform: rotate(0deg); }
+                    100% { transform: rotate(360deg); }
+                }
+                @keyframes fadeInTranslation {
+                    0% { opacity: 0; transform: translateY(10px); }
+                    100% { opacity: 1; transform: translateY(0); }
+                }
+            `}</style>
         </div>
         </>
     );
@@ -776,82 +726,44 @@ export const TranslatedTextOverlay: VFC<{
 
 
 // Main image overlay component
-export const ImageOverlay: VFC<{ state: ImageState, onDismiss: () => void }> = ({ state, onDismiss }) => {
-    const [visible, setVisible] = useState<boolean>(false);
-    const [imageData, setImageData] = useState<string>("");
-    const [regions, setRegions] = useState<TranslatedRegion[]>([]);
-    const [loading, setLoading] = useState<boolean>(false);
-    const [processingStep, setProcessingStep] = useState<string>("");
-    const [processingDetail, setProcessingDetail] = useState<string>("");
-    const [processingIsError, setProcessingIsError] = useState<boolean>(false);
-    const [translationsVisible, setTranslationsVisible] = useState<boolean>(true);
-    const [fontScale, setFontScale] = useState<number>(1.0);
-    const [allowLabelGrowth, setAllowLabelGrowth] = useState<boolean>(false);
-    const [translatedTextAlignment, setTranslatedTextAlignment] = useState<HorizontalTextAlignment>('center');
-    const [translatedTextFontFamily, setTranslatedTextFontFamily] = useState<string>("");
-    const [translatedTextFontStyle, setTranslatedTextFontStyle] = useState<FontStyleOption>('normal');
+export const ImageOverlay: FC<{ state: ImageState, onDismiss: () => void }> = ({ state, onDismiss }) => {
+    const [snapshot, setSnapshot] = useState<OverlaySnapshot>(() => state.getSnapshot());
 
     useEffect(() => {
         logger.debug('ImageOverlay', 'useEffect mounting, registering state listener');
 
-        const handleStateChanged = (
-            isVisible: boolean,
-            imgData: string,
-            textRegions: TranslatedRegion[],
-            isLoading: boolean,
-            currProcessingStep: string,
-            currProcessingDetail: string,
-            currProcessingIsError: boolean,
-            areTranslationsVisible: boolean,
-            currentFontScale: number,
-            currentAllowLabelGrowth: boolean,
-            currentTranslatedTextAlignment: HorizontalTextAlignment,
-            currentTranslatedTextFontFamily: string,
-            currentTranslatedTextFontStyle: FontStyleOption
-        ) => {
-            logger.debug('ImageOverlay', `State changed - visible=${isVisible}, imgData.length=${imgData?.length || 0}, regions=${textRegions?.length || 0}`);
-            setVisible(isVisible);
-            setImageData(imgData);
-            setRegions(textRegions);
-            setLoading(isLoading);
-            setProcessingStep(currProcessingStep);
-            setProcessingDetail(currProcessingDetail);
-            setProcessingIsError(currProcessingIsError);
-            setTranslationsVisible(areTranslationsVisible);
-            setFontScale(currentFontScale);
-            setAllowLabelGrowth(currentAllowLabelGrowth);
-            setTranslatedTextAlignment(currentTranslatedTextAlignment);
-            setTranslatedTextFontFamily(currentTranslatedTextFontFamily);
-            setTranslatedTextFontStyle(currentTranslatedTextFontStyle);
+        const handleStateChanged = (next: OverlaySnapshot) => {
+            logger.debug('ImageOverlay', `State changed - visible=${next.visible}, imgData.length=${next.imageData?.length || 0}, regions=${next.regions?.length || 0}`);
+            setSnapshot(next);
         };
 
         state.onStateChanged(handleStateChanged);
 
-        const suspend_register = SteamClient.User.RegisterForPrepareForSystemSuspendProgress(() => {
+        const suspendRegister = SteamClient?.User?.RegisterForPrepareForSystemSuspendProgress?.(() => {
             onDismiss();
         });
 
         return () => {
             state.offStateChanged(handleStateChanged);
-            suspend_register.unregister();
+            suspendRegister?.unregister?.();
         };
     }, [state, onDismiss]);
 
     return (
         <TranslatedTextOverlay
-            visible={visible}
-            imageData={imageData}
-            regions={regions}
-            loading={loading}
-            processingStep={processingStep}
-            processingDetail={processingDetail}
-            processingIsError={processingIsError}
-            translationsVisible={translationsVisible}
-            fontScale={fontScale}
-            allowLabelGrowth={allowLabelGrowth}
-            translatedTextAlignment={translatedTextAlignment}
-            translatedTextFontFamily={translatedTextFontFamily}
-            translatedTextFontStyle={translatedTextFontStyle}
+            visible={snapshot.visible}
+            imageData={snapshot.imageData}
+            regions={snapshot.regions}
+            loading={snapshot.loading}
+            processingStep={snapshot.processingStep}
+            processingDetail={snapshot.processingDetail}
+            processingIsError={snapshot.processingIsError}
+            translationsVisible={snapshot.translationsVisible}
+            fontScale={snapshot.fontScale}
+            allowLabelGrowth={snapshot.allowLabelGrowth}
+            translatedTextAlignment={snapshot.translatedTextAlignment}
+            translatedTextFontFamily={snapshot.translatedTextFontFamily}
+            translatedTextFontStyle={snapshot.translatedTextFontStyle}
         />
     );
 };
