@@ -230,6 +230,19 @@ import struct
 import select
 
 
+def _hidraw_ids(name):
+    """(vendor, product) of a hidraw node, (0, 0) when they cannot be read."""
+    try:
+        with open(f'/sys/class/hidraw/{name}/device/uevent') as f:
+            for line in f:
+                if line.startswith('HID_ID='):
+                    _bus, vid, pid = line.strip().split('=', 1)[1].split(':')
+                    return int(vid, 16), int(pid, 16)
+    except (OSError, ValueError) as e:
+        logger.debug(f"Cannot read uevent for {name}: {e}")
+    return 0, 0
+
+
 class HidrawButtonMonitor:
     """
     Monitors Steam Deck controller via /dev/hidraw for low-level button detection.
@@ -239,10 +252,11 @@ class HidrawButtonMonitor:
     # Device identification
     VALVE_VID = 0x28DE
     STEAMDECK_PID = 0x1205
-    # InputPlumber virtual controller (used on non-Steam Deck handhelds like Legion Go)
-    INPUTPLUMBER_PID = 0x12FB
+    # InputPlumber gives every handheld model its own product id in this range, all with the Deck's report layout.
+    INPUTPLUMBER_PIDS = range(0x12F0, 0x1300)
     PACKET_SIZE = 64
     POLL_INTERVAL = 0.004  # 250Hz - matches controller report rate
+    SCAN_INTERVAL = 2.0
 
     # HID ioctl command
     HIDIOCSFEATURE = lambda self, size: (0xC0000000 | (size << 16) | (ord('H') << 8) | 0x06)
@@ -293,6 +307,8 @@ class HidrawButtonMonitor:
         self.device_pid = None  # Track which product we connected to
         self.running = False
         self.thread = None
+        self._stop_event = threading.Event()
+        self._open_error = None
         self.current_buttons = set()
         self.last_buttons_l = 0
         self.last_buttons_h = 0
@@ -302,107 +318,59 @@ class HidrawButtonMonitor:
         logger.debug("HidrawButtonMonitor initialized")
 
     def find_device(self):
-        """Find a Valve-compatible controller hidraw device.
+        """Find a controller that sends Steam Deck reports.
 
         Supports:
-        - Steam Deck controller (VID:28DE, PID:1205) with 3 hidraw interfaces
-        - InputPlumber virtual controller (VID:28DE, PID:12FB) on non-Steam Deck handhelds
-
-        For Steam Deck, we need interface :1.2 for gamepad data.
-        For InputPlumber, there's typically a single virtual hidraw device.
+        - Steam Deck controller (28DE:1205)
+        - InputPlumber virtual controller (28DE:12F0 to 12FF, one per handheld model) on non-Steam Deck handhelds
         """
-        steamdeck_candidates = []
-        other_valve_candidates = []
-
+        deck, virtual = [], []
         try:
             # Numeric order, so hidraw10 sorts after hidraw9 and "last candidate" stays the newest node.
             names = sorted(os.listdir('/sys/class/hidraw'), key=lambda n: (len(n), n))
         except OSError:
             names = []
         for name in names:
-            path = f'/dev/{name}'
-            if os.path.exists(path):
-                uevent_path = f'/sys/class/hidraw/{name}/device/uevent'
-                try:
-                    with open(uevent_path, 'r') as f:
-                        content = f.read().upper()
-                        if '28DE' not in content:
-                            continue
-                        if '1205' in content:
-                            steamdeck_candidates.append((name, path))
-                            logger.debug(f"Found Steam Deck controller candidate at {path}")
-                        elif '12FB' in content:
-                            other_valve_candidates.append((name, path))
-                            logger.debug(f"Found InputPlumber virtual controller candidate at {path}")
-                        else:
-                            # Valve devices use non-standard HID protocols - let evdev handle them
-                            logger.debug(f"Skipping unsupported Valve hidraw at {path}")
-                except Exception as e:
-                    logger.debug(f"Cannot read uevent for {name}: {e}")
+            vid, pid = _hidraw_ids(name)
+            if vid != self.VALVE_VID or not os.path.exists(f'/dev/{name}'):
+                continue
+            if pid == self.STEAMDECK_PID:
+                deck.append((name, pid))
+            elif pid in self.INPUTPLUMBER_PIDS:
+                virtual.append((name, pid))
 
-        # Prefer real Steam Deck controller (interface :1.2)
-        if steamdeck_candidates:
-            for name, path in steamdeck_candidates:
-                try:
-                    link_target = os.readlink(f'/sys/class/hidraw/{name}')
-                    if ':1.2/' in link_target:
-                        logger.info(f"Found Steam Deck gamepad interface at {path} (interface 1.2)")
-                        self.device_pid = self.STEAMDECK_PID
-                        return path
-                except Exception as e:
-                    logger.debug(f"Cannot read symlink for {name}: {e}")
+        found = self._pick_gamepad_node(deck) or self._pick_gamepad_node(virtual)
+        if found is None:
+            return None
+        name, self.device_pid = found
+        return f'/dev/{name}'
 
-            # Fallback: try data availability
-            for _name, path in steamdeck_candidates:
-                try:
-                    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
-                    try:
-                        readable, _, _ = select.select([fd], [], [], 0.1)
-                        if readable:
-                            os.read(fd, 64)
-                            os.close(fd)
-                            logger.info(f"Found Steam Deck controller at {path} (has data)")
-                            self.device_pid = self.STEAMDECK_PID
-                            return path
-                        os.close(fd)
-                    except Exception:
-                        os.close(fd)
-                except Exception as e:
-                    logger.debug(f"Cannot open {path}: {e}")
+    def _pick_gamepad_node(self, candidates):
+        """One USB controller has three hidraw nodes, and only interface 1.2 carries the gamepad data."""
+        for name, pid in candidates:
+            try:
+                if ':1.2/' in os.readlink(f'/sys/class/hidraw/{name}'):
+                    return name, pid
+            except OSError as e:
+                logger.debug(f"Cannot read symlink for {name}: {e}")
 
-            # Last resort for Steam Deck
-            path = steamdeck_candidates[-1][1]
-            logger.info(f"Using Steam Deck controller at {path} (last candidate)")
-            self.device_pid = self.STEAMDECK_PID
-            return path
+        for name, pid in candidates:
+            try:
+                fd = os.open(f'/dev/{name}', os.O_RDONLY | os.O_NONBLOCK)
+            except OSError as e:
+                logger.debug(f"Cannot open /dev/{name}: {e}")
+                continue
+            try:
+                readable, _, _ = select.select([fd], [], [], 0.1)
+                if readable:
+                    os.read(fd, 64)
+                    return name, pid
+            except OSError:
+                pass
+            finally:
+                os.close(fd)
 
-        # Try InputPlumber / other Valve virtual devices
-        if other_valve_candidates:
-            for _name, path in other_valve_candidates:
-                try:
-                    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
-                    try:
-                        readable, _, _ = select.select([fd], [], [], 0.1)
-                        if readable:
-                            os.read(fd, 64)
-                            os.close(fd)
-                            logger.info(f"Found Valve-compatible controller at {path} (has data)")
-                            self.device_pid = self.INPUTPLUMBER_PID
-                            return path
-                        os.close(fd)
-                    except Exception:
-                        os.close(fd)
-                except Exception as e:
-                    logger.debug(f"Cannot open {path}: {e}")
-
-            # Last resort
-            path = other_valve_candidates[-1][1]
-            logger.info(f"Using Valve-compatible controller at {path} (last candidate)")
-            self.device_pid = self.INPUTPLUMBER_PID
-            return path
-
-        logger.info("No built-in Steam Deck controller found, using external controller input only")
-        return None
+        return candidates[-1] if candidates else None
 
     def send_feature_report(self, data):
         """Send a HID feature report to the device."""
@@ -425,8 +393,8 @@ class HidrawButtonMonitor:
                 return False
 
         try:
-            # Open device with read/write access
-            self.device_fd = os.open(self.device_path, os.O_RDWR)
+            # Only the real Deck controller gets commands, the virtual ones are just read.
+            self.device_fd = os.open(self.device_path, os.O_RDWR if self.device_pid == self.STEAMDECK_PID else os.O_RDONLY)
             logger.info(f"Opened {self.device_path} for hidraw monitoring (pid={hex(self.device_pid or 0)})")
 
             # Only send init commands for real Steam Deck hardware
@@ -451,16 +419,15 @@ class HidrawButtonMonitor:
                 logger.info(f"Virtual/non-Steam Deck controller opened (skipping init commands)")
 
             self.initialized = True
+            self._open_error = None
             return True
 
         except Exception as e:
-            logger.error(f"Failed to initialize hidraw device: {e}")
-            if self.device_fd is not None:
-                try:
-                    os.close(self.device_fd)
-                except:
-                    pass
-                self.device_fd = None
+            # The loop tries again every few seconds, so the same failure is reported once.
+            if str(e) != self._open_error:
+                self._open_error = str(e)
+                logger.error(f"Failed to initialize hidraw device: {e}")
+            self._close_device()
             return False
 
     def start(self):
@@ -469,19 +436,17 @@ class HidrawButtonMonitor:
             logger.warning("HidrawButtonMonitor already running")
             return True
 
-        if not self.initialize_device():
-            if self.device_path is not None:
-                logger.error("Failed to initialize device, cannot start monitor")
-            return False
-
+        # A fresh event per run, so a thread left over from a quick stop/start can't come back to life.
+        self._stop_event = threading.Event()
         self.running = True
-        self.thread = threading.Thread(target=self._monitor_loop, daemon=True)
+        self.thread = threading.Thread(target=self._monitor_loop, args=(self._stop_event,), daemon=True)
         self.thread.start()
         logger.info("HidrawButtonMonitor started")
         return True
 
     def stop(self):
         self.running = False
+        self._stop_event.set()
 
         if self.thread is not None:
             self.thread.join(timeout=2.0)
@@ -497,20 +462,23 @@ class HidrawButtonMonitor:
         self.initialized = False
         logger.info("HidrawButtonMonitor stopped")
 
-    def _monitor_loop(self):
+    def _monitor_loop(self, stop_event):
         """Background thread main loop - reads HID packets and generates events."""
         logger.info("HidrawButtonMonitor loop started")
-        reconnect_delay = 2.0
+        waiting_logged = False
         max_errors = 10
 
-        while self.running:
+        while not stop_event.is_set():
             try:
-                # Check if we need to reconnect
+                # InputPlumber may create its controller after the plugin starts, and makes a new one on every switch.
                 if not self.initialized or self.device_fd is None:
-                    logger.info("Attempting to reconnect to hidraw device")
                     if not self.initialize_device():
-                        time.sleep(reconnect_delay)
+                        if not waiting_logged:
+                            logger.info("No built-in controller yet, using external controller input until one shows up")
+                            waiting_logged = True
+                        stop_event.wait(self.SCAN_INTERVAL)
                         continue
+                    waiting_logged = False
 
                 # Wait for data with select (timeout to allow checking running flag)
                 r, _, _ = select.select([self.device_fd], [], [], 0.1)
@@ -530,7 +498,7 @@ class HidrawButtonMonitor:
                 if self.error_count >= max_errors:
                     logger.error("Too many errors, closing device for reconnection")
                     self._close_device()
-                    time.sleep(reconnect_delay)
+                    stop_event.wait(self.SCAN_INTERVAL)
 
             except Exception as e:
                 logger.error(f"Unexpected error in hidraw monitor loop: {e}")
@@ -550,6 +518,11 @@ class HidrawButtonMonitor:
         self.initialized = False
         self.device_path = None
         self.device_pid = None
+        self.error_count = 0
+        self.last_buttons_l = 0
+        self.last_buttons_h = 0
+        with self.lock:
+            self.current_buttons = set()
 
     def _process_packet(self, data):
         """Parse a HID packet and update the held button set."""
@@ -653,14 +626,9 @@ class TritonHidrawMonitor:
         except OSError:
             return found
         for name in names:
-            try:
-                with open(f'/sys/class/hidraw/{name}/device/uevent') as f:
-                    fields = dict(line.split('=', 1) for line in f.read().splitlines() if '=' in line)
-                _bus, vid, pid = fields.get('HID_ID', '').split(':')
-                if int(vid, 16) == self.VALVE_VID and int(pid, 16) in self.PRODUCT_IDS:
-                    found.append(f'/dev/{name}')
-            except Exception as e:
-                logger.debug(f"Cannot read uevent for {name}: {e}")
+            vid, pid = _hidraw_ids(name)
+            if vid == self.VALVE_VID and pid in self.PRODUCT_IDS:
+                found.append(f'/dev/{name}')
         return found
 
     # Opens nodes that aren't open yet, so a second dongle or a cable/Bluetooth link joins while others are in use.

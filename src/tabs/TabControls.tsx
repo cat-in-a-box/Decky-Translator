@@ -122,7 +122,7 @@ const deviceRows = (status: any): [string, string][] => {
         : 'not found';
     const bindings = Object.entries(status.custom?.bindings ?? {}) as [string, string | null][];
     return [
-        ['Deck hidraw', status.hidraw?.running ? String(status.hidraw.device_path) : 'not found'],
+        ['Deck hidraw', status.hidraw?.device_path ?? 'not found'],
         ['Steam Controller', tritonText],
         ['evdev gamepads', status.evdev?.devices?.length ? status.evdev.devices.join(', ') : 'none'],
         ['Custom bindings', bindings.length ? bindings.map(([t, l]) => `${t.replace('CUSTOM_', '').toLowerCase()}: ${l ?? '?'}`).join(', ') : 'none'],
@@ -282,7 +282,7 @@ export const TabControls: VFC<TabControlsProps> = ({ inputDiagnostics }) => {
         return () => { alive = false; clearInterval(id); };
     }, []);
     // Paddles and pads only come through the Deck's own controller or a Steam Controller; Off stops the monitors, so their state says nothing then.
-    const paddlesUnavailable = settings.enabled && hidrawStatus !== null && !hidrawStatus.hidraw?.running && !hidrawStatus.triton?.device_paths?.length;
+    const paddlesUnavailable = settings.enabled && hidrawStatus !== null && !hidrawStatus.hidraw?.device_path && !hidrawStatus.triton?.device_paths?.length;
 
     // Every slot's occupied tokens (controller names or kbd:codes), so each picker can hide what the others use.
     const mainTokens = settings.inputMode === InputMode.CUSTOM
