@@ -57,7 +57,10 @@ if _should_extract_dependencies():
     try:
         print(f"[Decky Translator] Extracting dependencies from {DEPENDENCIES_ARCHIVE}...")
         with tarfile.open(DEPENDENCIES_ARCHIVE, "r:gz") as tar:
-            tar.extractall(path=BIN_DIR)
+            if hasattr(tarfile, "data_filter"):
+                tar.extractall(path=BIN_DIR, filter="data")
+            else:
+                tar.extractall(path=BIN_DIR)
         # Create marker file to indicate successful extraction
         with open(EXTRACTION_MARKER, "w") as f:
             f.write(f"Extracted at {datetime.now().isoformat()}\n")
@@ -85,8 +88,10 @@ if os.path.exists(BIN_PY_MODULES_DIR) and BIN_PY_MODULES_DIR not in sys.path:
     sys.path.insert(0, BIN_PY_MODULES_DIR)
 
 # Now import third-party libraries (after sys.path is configured)
-import decky_plugin
-import urllib3
+try:
+    import decky as decky_plugin
+except ImportError:
+    import decky_plugin
 import requests
 
 # Import provider system
@@ -181,12 +186,6 @@ logger.debug(f"GStreamer plugins path: {GSTPLUGINSPATH}")
 
 # Ensure log directory exists
 os.makedirs(DECKY_PLUGIN_LOG_DIR, exist_ok=True)
-
-# Set up log files
-std_out_file_path = Path(DECKY_PLUGIN_LOG_DIR) / "decky-translator-std-out.log"
-std_out_file = open(std_out_file_path, "w")
-std_err_file = open(Path(DECKY_PLUGIN_LOG_DIR) / "decky-translator-std-err.log", "w")
-logger.debug(f"Standard output logs: {std_out_file_path}")
 
 # Set up file logging
 from logging.handlers import TimedRotatingFileHandler
@@ -301,7 +300,7 @@ class HidrawButtonMonitor:
         steamdeck_candidates = []
         other_valve_candidates = []
 
-        for i in range(10):
+        for i in range(16):
             path = f'/dev/hidraw{i}'
             if os.path.exists(path):
                 uevent_path = f'/sys/class/hidraw/hidraw{i}/device/uevent'
@@ -407,7 +406,7 @@ class HidrawButtonMonitor:
                 return False
 
         try:
-            # Open device with read/write access
+            # Open device with read/write access (select.select guards reads)
             self.device_fd = os.open(self.device_path, os.O_RDWR)
             logger.info(f"Opened {self.device_path} for hidraw monitoring (pid={hex(self.device_pid or 0)})")
 
@@ -440,7 +439,7 @@ class HidrawButtonMonitor:
             if self.device_fd is not None:
                 try:
                     os.close(self.device_fd)
-                except:
+                except Exception:
                     pass
                 self.device_fd = None
             return False
@@ -471,7 +470,7 @@ class HidrawButtonMonitor:
         if self.device_fd is not None:
             try:
                 os.close(self.device_fd)
-            except:
+            except Exception:
                 pass
             self.device_fd = None
 
@@ -511,6 +510,11 @@ class HidrawButtonMonitor:
                 if self.error_count >= max_errors:
                     logger.error("Too many errors, closing device for reconnection")
                     self._close_device()
+                    self.error_count = 0
+                    with self.lock:
+                        self.current_buttons.clear()
+                    self.last_buttons_l = 0
+                    self.last_buttons_h = 0
                     time.sleep(reconnect_delay)
 
             except Exception as e:
@@ -525,7 +529,7 @@ class HidrawButtonMonitor:
         if self.device_fd is not None:
             try:
                 os.close(self.device_fd)
-            except:
+            except Exception:
                 pass
             self.device_fd = None
         self.initialized = False
@@ -534,9 +538,8 @@ class HidrawButtonMonitor:
 
     def _process_packet(self, data):
         """Parse HID packet and generate button events."""
-        # Parse button states from packet
-        buttons_l = struct.unpack('<I', data[8:12])[0]
-        buttons_h = struct.unpack('<I', data[12:16])[0]
+        # Parse button states from packet in a single unpack_from call
+        buttons_l, buttons_h = struct.unpack_from('<II', data, 8)
 
         # Check if button state changed
         if buttons_l == self.last_buttons_l and buttons_h == self.last_buttons_h:
@@ -749,6 +752,10 @@ class TritonHidrawMonitor:
                             logger.error("Too many Triton read errors, reconnecting")
                             self._close_devices()
                             self.initialized = False
+                            self.error_count = 0
+                            with self.lock:
+                                self.current_buttons.clear()
+                            self.last_buttons = 0
                             time.sleep(reconnect_delay)
                         break
 
@@ -1075,9 +1082,14 @@ class SettingsManager:
             # re-read so manual edits to the file are not overwritten by stale memory
             self.read()
             self.settings[key] = value
-            os.makedirs(os.path.dirname(self.settings_path), exist_ok=True)
-            with open(self.settings_path, 'w') as f:
+            settings_dir = os.path.dirname(self.settings_path)
+            os.makedirs(settings_dir, exist_ok=True)
+            tmp_path = f"{self.settings_path}.{os.getpid()}.tmp"
+            with open(tmp_path, 'w') as f:
                 json.dump(self.settings, f, indent=4)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_path, self.settings_path)
             logger.debug(f"Saved setting {key}={_mask_for_log(key, value)}")
             return True
         except Exception as e:
@@ -1350,6 +1362,14 @@ class Plugin:
                     )
             elif key == "google_translate_api_key":
                 self._google_translate_api_key = value
+                if self._provider_manager:
+                    self._provider_manager.configure(
+                        use_free_providers=self._use_free_providers,
+                        google_api_key=value,
+                        gemini_api_key=self._gemini_api_key,
+                        ocr_provider=self._ocr_provider,
+                        translation_provider=self._translation_provider
+                    )
             elif key == "gemini_model":
                 self._gemini_model = value
                 if self._provider_manager:
@@ -1765,7 +1785,7 @@ class Plugin:
                     proc.kill()
                     out, err = await proc.communicate()
 
-            stderr_output = err.decode().strip()
+            stderr_output = err.decode(errors="replace").strip()
             if stderr_output:
                 logger.debug(f"Attempt {attempt}: GStreamer stderr: {stderr_output}")
             logger.debug(f"Attempt {attempt}: GStreamer return code: {proc.returncode} (timed_out={timed_out})")
@@ -1793,13 +1813,17 @@ class Plugin:
                 logger.debug(f"Screenshot saved ({size} bytes) on attempt {attempt}")
                 return {"path": screenshot_path, "base64": base64_data}
             else:
+                if not self._fallback_dims:
+                    self._fallback_dims = await self._probe_fallback_dims()
+                    if not self._fallback_dims:
+                        break
                 fw, fh = self._fallback_dims
                 expected_bytes = fw * fh * 3
                 if len(out) != expected_bytes:
-                    # Source resolution changed (may be dock/undock) - invalidate cache
-                    logger.warning(f"Attempt {attempt}: raw size {len(out)} != expected {expected_bytes} for {fw}x{fh}; re-probing dims next call")
+                    # Source resolution changed (may be dock/undock) - invalidate cache and re-probe
+                    logger.warning(f"Attempt {attempt}: raw size {len(out)} != expected {expected_bytes} for {fw}x{fh}; invalidating dims")
                     self._fallback_dims = None
-                    continue
+                    break
 
                 frame = out
 
@@ -1895,9 +1919,10 @@ class Plugin:
                 return {"path": "", "base64": ""}
 
             uri = None
-            deadline = asyncio.get_event_loop().time() + 8.0
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + 8.0
             while True:
-                remaining = deadline - asyncio.get_event_loop().time()
+                remaining = deadline - loop.time()
                 if remaining <= 0:
                     break
                 try:
@@ -2033,48 +2058,52 @@ class Plugin:
                 return False
 
     async def terminate(self, pid: int) -> bool:
-        pids = get_all_children(pid)
+        pids = [str(pid)] + get_all_children(pid)
         if pids:
             command = ["kill", "-SIGTERM"]
             command.extend(pids)
             try:
-                return subprocess.run(command, stderr=sys.stderr, stdout=sys.stdout).returncode == 0
-            except:
+                res = await asyncio.to_thread(subprocess.run, command, stderr=sys.stderr, stdout=sys.stdout)
+                return res.returncode == 0
+            except Exception:
                 return False
         else:
             return False
 
     async def kill(self, pid: int) -> bool:
-        pids = get_all_children(pid)
+        pids = [str(pid)] + get_all_children(pid)
         if pids:
             command = ["kill", "-SIGKILL"]
             command.extend(pids)
             try:
-                return subprocess.run(command, stderr=sys.stderr, stdout=sys.stdout).returncode == 0
-            except:
+                res = await asyncio.to_thread(subprocess.run, command, stderr=sys.stderr, stdout=sys.stdout)
+                return res.returncode == 0
+            except Exception:
                 return False
         else:
             return False
 
     async def pid_from_appid(self, appid: int) -> int:
-        pid = ""
-        try:
+        def _find_pid() -> int:
+            pid = b""
             cmd = ["pgrep", "--full", "--oldest", f"/reaper\\s.*\\bAppId={appid}\\b"]
             with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as p:
-                stdout, stderr = p.communicate()
+                stdout, _ = p.communicate()
                 pid = stdout.strip()
 
             if not pid:
-                cmd = ["pgrep", "-f", f"GameId={appid}"]
+                cmd = ["pgrep", "-f", rf"\bGameId={appid}\b"]
                 with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as p:
-                    stdout, stderr = p.communicate()
+                    stdout, _ = p.communicate()
                     pid = stdout.strip()
 
             if pid:
                 return int(pid)
-            else:
-                logger.debug(f"No process found for AppId={appid}")
-                return 0
+            logger.debug(f"No process found for AppId={appid}")
+            return 0
+
+        try:
+            return await asyncio.to_thread(_find_pid)
         except Exception as e:
             logger.error(f"Error finding pid for AppId={appid}: {e}")
             return 0
@@ -2089,7 +2118,7 @@ class Plugin:
                 for arg in args:
                     arg = arg.strip()
                     if arg.startswith("AppId="):
-                        arg = arg.lstrip("AppId=")
+                        arg = arg.removeprefix("AppId=")
                         if arg:
                             logger.debug(f"Found AppId={arg} for pid={pid}")
                             return int(arg)
@@ -2097,10 +2126,13 @@ class Plugin:
                 pass
 
             try:
-                cmd = ["ps", "--pid", str(pid), "-o", "ppid="]
-                with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as p:
-                    stdout, _ = p.communicate()
-                    strppid = stdout.strip()
+                def _get_ppid(cur_pid: int) -> bytes:
+                    cmd = ["ps", "--pid", str(cur_pid), "-o", "ppid="]
+                    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as p:
+                        stdout, _ = p.communicate()
+                        return stdout.strip()
+
+                strppid = await asyncio.to_thread(_get_ppid, pid)
 
                 if strppid:
                     pid = int(strppid)
@@ -2156,16 +2188,11 @@ class Plugin:
         except Exception as e:
             logger.debug(f"Background color sampling failed (non-fatal): {e}")
 
-    async def recognize_text(self, image_data: str):
+    async def _recognize_bytes(self, image_bytes: bytes):
         try:
-            if not image_data:
-                logger.error("Empty image data for text recognition")
+            if not image_bytes:
+                logger.error("Empty image bytes for text recognition")
                 return []
-
-            if image_data.startswith('data:image'):
-                image_data = image_data.split(',', 1)[1]
-
-            image_bytes = base64.b64decode(image_data)
 
             if not self._provider_manager:
                 logger.error("Provider manager not initialized")
@@ -2189,10 +2216,6 @@ class Plugin:
             )
             logger.info(f"OCR completed in {time.time() - start_time:.2f}s, found {len(text_regions)} regions")
 
-            # Disabled temporarily
-            # TODO: Work on it
-            # self._sample_bg_colors(image_bytes, text_regions)
-
             return [region.to_dict() for region in text_regions]
 
         except NetworkError as e:
@@ -2209,18 +2232,25 @@ class Plugin:
             logger.error(traceback.format_exc())
             return []
 
+    async def recognize_text(self, image_data: str):
+        if not image_data:
+            logger.error("Empty image data for text recognition")
+            return []
+        if image_data.startswith('data:image'):
+            image_data = image_data.split(',', 1)[1]
+        image_bytes = base64.b64decode(image_data)
+        return await Plugin._recognize_bytes(self, image_bytes)
+
     async def recognize_text_file(self, image_path: str):
         try:
             if not os.path.exists(image_path):
                 logger.error(f"Image file does not exist: {image_path}")
                 return []
 
-            base64_data = get_base64_image(image_path)
-            if not base64_data:
-                logger.error("Failed to encode image for OCR")
-                return []
+            with open(image_path, "rb") as f:
+                image_bytes = f.read()
 
-            return await Plugin.recognize_text(self, base64_data)
+            return await Plugin._recognize_bytes(self, image_bytes)
         except Exception as e:
             logger.error(f"recognize_text_file error: {e}")
             logger.error(traceback.format_exc())
@@ -2880,9 +2910,6 @@ class Plugin:
             if self._hidraw_monitor:
                 self._hidraw_monitor.stop()
                 self._hidraw_monitor = None
-
-            std_out_file.close()
-            std_err_file.close()
         except Exception as e:
             logger.error(f"Error during plugin unload: {e}")
             logger.error(traceback.format_exc())

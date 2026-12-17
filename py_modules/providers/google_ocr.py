@@ -69,14 +69,13 @@ class GoogleVisionProvider(OCRProvider):
             image_base64 = base64.b64encode(image_data).decode('utf-8')
 
             # Get image dimensions from PNG header (bytes 16-23)
-            if image_data[1:4] == b'PNG':
+            if len(image_data) >= 24 and image_data[1:4] == b'PNG':
                 img_width, img_height = struct.unpack('>II', image_data[16:24])
             else:
                 img_width, img_height = 0, 0
             logger.debug(f"Image dimensions: {img_width}x{img_height}")
 
-            # Prepare request
-            url = f"{self._endpoint}?key={self._api_key}"
+            # Prepare request (pass API key via header to avoid URL logging)
             request_data = {
                 "requests": [{
                     "image": {"content": image_base64},
@@ -89,7 +88,12 @@ class GoogleVisionProvider(OCRProvider):
 
             # Make API call in thread pool
             def do_request():
-                return requests.post(url, json=request_data, timeout=10.0)
+                return requests.post(
+                    self._endpoint,
+                    json=request_data,
+                    headers={"x-goog-api-key": self._api_key},
+                    timeout=10.0,
+                )
 
             logger.debug("Sending request to Google Cloud Vision API")
             response = await asyncio.to_thread(do_request)
@@ -129,9 +133,13 @@ class GoogleVisionProvider(OCRProvider):
             return False, "API key required"
 
         def _probe():
-            url = f"{self._endpoint}?key={self._api_key}"
             try:
-                resp = requests.post(url, json={"requests": []}, timeout=4)
+                resp = requests.post(
+                    self._endpoint,
+                    json={"requests": []},
+                    headers={"x-goog-api-key": self._api_key},
+                    timeout=4,
+                )
             except (requests.ConnectionError, requests.Timeout):
                 return False, "Network unreachable"
             except Exception as e:

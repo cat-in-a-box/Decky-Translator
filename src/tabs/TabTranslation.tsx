@@ -5,6 +5,7 @@ import {
     PanelSectionRow,
     Dropdown,
     DropdownItem,
+    DropdownOption,
     SliderField,
     ToggleField,
     ButtonItem,
@@ -16,23 +17,17 @@ import {
     Focusable
 } from "@decky/ui";
 
-import { VFC, useState, useEffect, useRef, useCallback, RefObject } from "react";
+import { FC, useState, useEffect, useRef, useCallback, useMemo, RefObject } from "react";
 import { call } from "@decky/api";
 import { useSettings } from "../SettingsContext";
 import { HiKey, HiLockClosed, HiInboxArrowDown, HiTrash, HiXMark, HiXCircle, HiExclamationTriangle, HiInformationCircle } from "react-icons/hi2";
 import { BsArrowRepeat, BsStars } from "react-icons/bs";
 
-// @ts-ignore
 import ocrspaceLogo from "../../assets/ocrspace-logo.png";
-// @ts-ignore
 import googlecloudLogo from "../../assets/googlecloud-logo.png";
-// @ts-ignore
 import googletranslateLogo from "../../assets/googletranslate-logo.png";
-// @ts-ignore
 import geminiLogo from "../../assets/gemini-logo.png";
-// @ts-ignore
 import steamdeckLogo from "../../assets/steamdeck-logo.png";
-// @ts-ignore
 import chromeLogo from "../../assets/chrome-logo.png";
 
 // Language options with flag emojis
@@ -87,7 +82,7 @@ function formatBytes(bytes: number): string {
 }
 
 // API Key Modal Component
-const ApiKeyModal: VFC<{
+const ApiKeyModal: FC<{
     currentKey: string;
     onSave: (key: string) => void;
     closeModal?: () => void;
@@ -150,7 +145,7 @@ const cacheSameText = (a: string, b: string) => cacheWordContent(a) === cacheWor
 const CACHE_ENTRY_LIMIT = 50000;
 const CACHE_PAGE_SIZE = 100;
 
-const CacheEntriesModal: VFC<{ closeModal?: () => void; onCleared?: () => void }> = ({ closeModal, onCleared }) => {
+const CacheEntriesModal: FC<{ closeModal?: () => void; onCleared?: () => void }> = ({ closeModal, onCleared }) => {
     const [entries, setEntries] = useState<any[] | null>(null);
     const [filter, setFilter] = useState<"all" | "unique" | "identical">("all");
     const [page, setPage] = useState(0);
@@ -158,6 +153,17 @@ const CacheEntriesModal: VFC<{ closeModal?: () => void; onCleared?: () => void }
     const wrapRef = useRef<HTMLDivElement>(null);
     const trackRef = useRef<HTMLDivElement>(null);
     const thumbRef = useRef<HTMLDivElement>(null);
+    const dragCleanupRef = useRef<(() => void) | null>(null);
+    const mountedRef = useRef(true);
+
+    useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+            mountedRef.current = false;
+            dragCleanupRef.current?.();
+            dragCleanupRef.current = null;
+        };
+    }, []);
 
     const cycleFilter = () => {
         const order = ["unique", "identical", "all"] as const;
@@ -168,14 +174,17 @@ const CacheEntriesModal: VFC<{ closeModal?: () => void; onCleared?: () => void }
 
     useEffect(() => {
         call<[number], any[]>('get_translation_cache_entries', CACHE_ENTRY_LIMIT)
-            .then((rows) => setEntries(rows || []))
-            .catch(() => setEntries([]));
+            .then((rows) => { if (mountedRef.current) setEntries(rows || []); })
+            .catch(() => { if (mountedRef.current) setEntries([]); });
     }, []);
 
-    const all = entries || [];
-    const shown = filter === "all"
-        ? all
-        : all.filter(e => cacheSameText(e.source, e.translation) === (filter === "identical"));
+    const all = useMemo(() => entries || [], [entries]);
+    const shown = useMemo(
+        () => filter === "all"
+            ? all
+            : all.filter(e => cacheSameText(e.source, e.translation) === (filter === "identical")),
+        [all, filter]
+    );
     const totalPages = Math.max(1, Math.ceil(shown.length / CACHE_PAGE_SIZE));
     const pageItems = shown.slice(page * CACHE_PAGE_SIZE, (page + 1) * CACHE_PAGE_SIZE);
 
@@ -207,8 +216,12 @@ const CacheEntriesModal: VFC<{ closeModal?: () => void; onCleared?: () => void }
     }, [entries, filter, page]);
 
     const removeEntry = async (e: any) => {
-        await call<[string, string, string], any>('delete_translation_cache_entry', e.sourceLang, e.targetLang, e.source);
-        setEntries(prev => prev ? prev.filter(x => !(x.sourceLang === e.sourceLang && x.targetLang === e.targetLang && x.source === e.source)) : prev);
+        try {
+            await call<[string, string, string], any>('delete_translation_cache_entry', e.sourceLang, e.targetLang, e.source);
+            if (mountedRef.current) {
+                setEntries(prev => prev ? prev.filter(x => !(x.sourceLang === e.sourceLang && x.targetLang === e.targetLang && x.source === e.source)) : prev);
+            }
+        } catch { /* ignore */ }
     };
 
     // first press arms the button, second press actually clears
@@ -218,13 +231,16 @@ const CacheEntriesModal: VFC<{ closeModal?: () => void; onCleared?: () => void }
             return;
         }
         setConfirmClear(false);
-        await call<[], any>('clear_translation_cache');
-        setEntries([]);
-        onCleared?.();
+        try {
+            await call<[], any>('clear_translation_cache');
+            if (mountedRef.current) setEntries([]);
+            onCleared?.();
+        } catch { /* ignore */ }
     };
 
     const onThumbDown = (e: any) => {
         e.preventDefault();
+        dragCleanupRef.current?.();
         const sc = wrapRef.current?.querySelector(".dt-cache-scroll") as HTMLElement | null;
         if (!sc) return;
         const startY = e.clientY;
@@ -236,12 +252,14 @@ const CacheEntriesModal: VFC<{ closeModal?: () => void; onCleared?: () => void }
         const onMove = (ev: MouseEvent) => {
             if (travel > 0) sc.scrollTop = startScroll + (ev.clientY - startY) * (scrollRange / travel);
         };
-        const onUp = () => {
+        const cleanup = () => {
             document.removeEventListener("mousemove", onMove);
-            document.removeEventListener("mouseup", onUp);
+            document.removeEventListener("mouseup", cleanup);
+            if (dragCleanupRef.current === cleanup) dragCleanupRef.current = null;
         };
+        dragCleanupRef.current = cleanup;
         document.addEventListener("mousemove", onMove);
-        document.addEventListener("mouseup", onUp);
+        document.addEventListener("mouseup", cleanup);
     };
 
     const pagerButton = (label: string, enabled: boolean, onClick: () => void) => {
@@ -338,7 +356,7 @@ const CacheEntriesModal: VFC<{ closeModal?: () => void; onCleared?: () => void }
     );
 };
 
-const knownGeminiModels: DropdownItem[] = [
+const knownGeminiModels: DropdownOption[] = [
     { label: <span>2.5 Flash</span>, data: "gemini-2.5-flash" },
     { label: <span>2.5 Flash Lite</span>, data: "gemini-2.5-flash-lite" },
     { label: <span>3 Flash (Preview)</span>, data: "gemini-3-flash-preview" },
@@ -347,20 +365,27 @@ const knownGeminiModels: DropdownItem[] = [
     { label: <span>3.1 Flash Lite</span>, data: "gemini-3.1-flash-lite" },
 ];
 
-const GeminiModelSelector: VFC<{
+const GeminiModelSelector: FC<{
     selectedModel: string;
     hasApiKey: boolean;
     onChange: (model: string) => void;
 }> = ({ selectedModel, hasApiKey, onChange }) => {
-    const [models, setModels] = useState<DropdownItem[]>(knownGeminiModels);
+    const [models, setModels] = useState<DropdownOption[]>(knownGeminiModels);
     const [loading, setLoading] = useState(false);
     const [validated, setValidated] = useState(false);
+    const mountedRef = useRef(true);
+
+    useEffect(() => {
+        mountedRef.current = true;
+        return () => { mountedRef.current = false; };
+    }, []);
 
     const validateModels = async () => {
         if (!hasApiKey) return;
         setLoading(true);
         try {
             const available = await call<[], string[]>('get_gemini_models');
+            if (!mountedRef.current) return;
             if (available && available.length > 0) {
                 const availableSet = new Set(available);
                 const filtered = knownGeminiModels.filter(m => availableSet.has(m.data));
@@ -376,7 +401,7 @@ const GeminiModelSelector: VFC<{
         } catch (e) {
             // keep full list on error
         }
-        setLoading(false);
+        if (mountedRef.current) setLoading(false);
     };
 
     // Validate when component mounts (user selected Gemini Vision)
@@ -448,38 +473,59 @@ function useModelDownload(opts: {
         downloaded: false, size: 0, approx_size_mb: opts.defaultApproxMb,
         downloading: false, progress: 0, error: null,
     });
-    const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+    const mountedRef = useRef(true);
+
+    useEffect(() => {
+        mountedRef.current = true;
+        return () => { mountedRef.current = false; };
+    }, []);
 
     const refresh = useCallback(async () => {
         try {
             const s = await call<[], any>(opts.getStatusCall);
-            if (s) setStatus(s);
+            if (s && mountedRef.current) setStatus(s);
         } catch (e) { /* ignore */ }
     }, [opts.getStatusCall]);
 
-    useEffect(() => { refresh(); }, []);
+    useEffect(() => { refresh(); }, [refresh]);
 
     useEffect(() => {
-        if (status.downloading) {
-            pollRef.current = setInterval(refresh, 500);
-        } else if (pollRef.current) {
-            clearInterval(pollRef.current);
-            pollRef.current = null;
-        }
+        if (!status.downloading) return;
+        let cancelled = false;
+        let timerId: ReturnType<typeof setTimeout> | null = null;
+
+        const poll = async () => {
+            await refresh();
+            if (!cancelled) {
+                timerId = setTimeout(poll, 500);
+            }
+        };
+
+        timerId = setTimeout(poll, 500);
         return () => {
-            if (pollRef.current) clearInterval(pollRef.current);
+            cancelled = true;
+            if (timerId !== null) clearTimeout(timerId);
         };
     }, [status.downloading, refresh]);
 
     const handleDownload = async () => {
-        await call(opts.clearErrorCall);
-        const started = await call<[], boolean>(opts.downloadCall);
-        if (started) {
-            setStatus((prev: any) => ({ ...prev, downloading: true, progress: 0, error: null }));
-        }
+        try {
+            await call(opts.clearErrorCall);
+            const started = await call<[], boolean>(opts.downloadCall);
+            if (started && mountedRef.current) {
+                setStatus((prev: any) => ({ ...prev, downloading: true, progress: 0, error: null }));
+            }
+        } catch { /* ignore */ }
     };
-    const handleCancel = async () => { await call(opts.cancelCall); };
-    const handleDelete = async () => { await call(opts.deleteCall); refresh(); };
+    const handleCancel = async () => {
+        try { await call(opts.cancelCall); } catch { /* ignore */ }
+    };
+    const handleDelete = async () => {
+        try {
+            await call(opts.deleteCall);
+            await refresh();
+        } catch { /* ignore */ }
+    };
 
     const isDownloading = status.downloading;
     const isDownloaded = status.downloaded;
@@ -531,7 +577,7 @@ function useRapidOCRStatus() {
     });
 }
 
-const ModelActionButton: VFC<{
+const ModelActionButton: FC<{
     state: ModelDownloadState;
     actionRef?: RefObject<HTMLDivElement>;
 }> = ({ state, actionRef }) => {
@@ -556,7 +602,7 @@ const ModelActionButton: VFC<{
     );
 };
 
-const ModelStatusIndicator: VFC<{ state: ModelDownloadState }> = ({ state }) => (
+const ModelStatusIndicator: FC<{ state: ModelDownloadState }> = ({ state }) => (
     <div style={{
         display: "flex",
         alignItems: "center",
@@ -576,7 +622,7 @@ const ModelStatusIndicator: VFC<{ state: ModelDownloadState }> = ({ state }) => 
     </div>
 );
 
-const ModelHeadingProgressBar: VFC<{ state: ModelDownloadState }> = ({ state }) => (
+const ModelHeadingProgressBar: FC<{ state: ModelDownloadState }> = ({ state }) => (
     state.isDownloading ? (
         <div style={{
             marginTop: "2px",
@@ -598,7 +644,7 @@ const ModelHeadingProgressBar: VFC<{ state: ModelDownloadState }> = ({ state }) 
     ) : null
 );
 
-const ModelDownloadError: VFC<{ state: ModelDownloadState }> = ({ state }) => (
+const ModelDownloadError: FC<{ state: ModelDownloadState }> = ({ state }) => (
     state.status.error && !state.isDownloading ? (
         <div style={{
             color: "#ff6b6b",
@@ -613,7 +659,7 @@ const ModelDownloadError: VFC<{ state: ModelDownloadState }> = ({ state }) => (
     ) : null
 );
 
-const StarRating: VFC<{ label: string; filled: number; total?: number }> = ({ label, filled, total = 3 }) => (
+const StarRating: FC<{ label: string; filled: number; total?: number }> = ({ label, filled, total = 3 }) => (
     <span style={{ display: "flex", alignItems: "center", gap: "4px" }}>
         <span style={{ color: "#888", fontSize: "11px" }}>{label}</span>
         {Array.from({ length: total }, (_, i) => (
@@ -624,7 +670,7 @@ const StarRating: VFC<{ label: string; filled: number; total?: number }> = ({ la
     </span>
 );
 
-const ProviderRating: VFC<{ quality: number; speed: number }> = ({ quality, speed }) => (
+const ProviderRating: FC<{ quality: number; speed: number }> = ({ quality, speed }) => (
     <div style={{ display: "flex", gap: "16px", marginBottom: "6px" }}>
         <StarRating label="Quality" filled={quality} />
         <StarRating label="Speed" filled={speed} />
@@ -636,7 +682,7 @@ interface TabTranslationProps {
     onScrolled?: () => void;
 }
 
-export const TabTranslation: VFC<TabTranslationProps> = ({ scrollTarget, onScrolled }) => {
+export const TabTranslation: FC<TabTranslationProps> = ({ scrollTarget, onScrolled }) => {
     const { settings, updateSetting } = useSettings();
     const chromescreenaiActionRef = useRef<HTMLDivElement>(null);
     const rapidocrActionRef = useRef<HTMLDivElement>(null);
@@ -1176,7 +1222,7 @@ export const TabTranslation: VFC<TabTranslationProps> = ({ scrollTarget, onScrol
                     </Field>
                 </PanelSectionRow>
 
-                {settings.translationProvider === 'ct2' && (
+                {settings.ocrProvider !== 'gemini_vision' && settings.translationProvider === 'ct2' && (
                     <PanelSectionRow>
                         <ToggleField
                             label="Faster Translation"

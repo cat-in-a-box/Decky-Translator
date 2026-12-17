@@ -14,7 +14,7 @@ import {
 } from "@decky/ui";
 
 import {
-    VFC,
+    FC,
     useState,
     useEffect,
     useRef,
@@ -22,12 +22,12 @@ import {
 } from "react";
 
 import { BsTranslate } from "react-icons/bs";
-import { ImageState, ImageOverlay } from "./Overlay";
+import { ImageState, ImageOverlay, OverlaySnapshot } from "./Overlay";
 import { GameTranslatorLogic } from "./Translator";
 import { cleanupAllFontDOM } from "./fonts";
 import { ProgressInfo } from "./Input";
 import { ActivationIndicator } from "./ActivationIndicator";
-import { SettingsProvider, useSettings } from "./SettingsContext";
+import { SettingsProvider, useSettings, resetSettingsStore } from "./SettingsContext";
 import { logger } from "./Logger";
 
 // Import tab components
@@ -53,7 +53,7 @@ const IconGear = () => (
 );
 
 // Main plugin component
-const GameTranslator: VFC<{ logic: GameTranslatorLogic }> = ({ logic }) => {
+const GameTranslator: FC<{ logic: GameTranslatorLogic }> = ({ logic }) => {
     const { settings, initialized } = useSettings();
     const [overlayVisible, setOverlayVisible] = useState<boolean>(logic.isOverlayVisible());
     const [inputDiagnostics, setInputDiagnostics] = useState<any>(null);
@@ -76,21 +76,18 @@ const GameTranslator: VFC<{ logic: GameTranslatorLogic }> = ({ logic }) => {
     };
 
     useEffect(() => {
-        // Don't poll overlay state if plugin is disabled
         if (!settings.enabled) {
             setOverlayVisible(false);
             return;
         }
 
-        const checkOverlayState = () => {
-            setOverlayVisible(logic.isOverlayVisible());
+        setOverlayVisible(logic.isOverlayVisible());
+        const handleStateChange = (snapshot: OverlaySnapshot) => {
+            setOverlayVisible(snapshot.visible);
         };
-
-        checkOverlayState();
-        const intervalId = setInterval(checkOverlayState, 500);
-
+        logic.imageState.onStateChanged(handleStateChange);
         return () => {
-            clearInterval(intervalId);
+            logic.imageState.offStateChanged(handleStateChange);
         };
     }, [logic, settings.enabled]);
 
@@ -126,11 +123,21 @@ const GameTranslator: VFC<{ logic: GameTranslatorLogic }> = ({ logic }) => {
     }, [probeReachability]);
 
     useEffect(() => {
-        fetchProviderStatus();
-        const intervalId = setInterval(fetchProviderStatus, 10000);
+        let cancelled = false;
+        let timerId: ReturnType<typeof setTimeout> | null = null;
+
+        const poll = async () => {
+            await fetchProviderStatus();
+            if (!cancelled) {
+                timerId = setTimeout(poll, 10000);
+            }
+        };
+
+        poll();
 
         return () => {
-            clearInterval(intervalId);
+            cancelled = true;
+            if (timerId !== null) clearTimeout(timerId);
         };
     }, [fetchProviderStatus]);
 
@@ -142,9 +149,9 @@ const GameTranslator: VFC<{ logic: GameTranslatorLogic }> = ({ logic }) => {
         setWebReachability(null);
     }, [settings.ocrProvider, settings.translationProvider]);
 
-    // Refresh diagnostics while debug mode is on
+    // Refresh diagnostics only while debug mode is on and the Controls tab is visible
     useEffect(() => {
-        if (!settings.debugMode) return;
+        if (!settings.debugMode || currentTabRoute !== 'controls') return;
 
         const refreshDiagnostics = () => {
             const diagnostics = logic.getInputDiagnostics();
@@ -153,16 +160,13 @@ const GameTranslator: VFC<{ logic: GameTranslatorLogic }> = ({ logic }) => {
             }
         };
 
-        // Initial fetch
         refreshDiagnostics();
-
-        // Refresh at 10Hz (100ms) for responsive button feedback
         const intervalId = setInterval(refreshDiagnostics, 100);
 
         return () => {
             clearInterval(intervalId);
         };
-    }, [settings.debugMode, logic]);
+    }, [settings.debugMode, currentTabRoute, logic]);
 
     // Show loading state if not initialized
     if (!initialized) {
@@ -225,7 +229,7 @@ const GameTranslator: VFC<{ logic: GameTranslatorLogic }> = ({ logic }) => {
 };
 
 // Activation Indicator component
-const HoldActivationIndicator: VFC<{ logic: GameTranslatorLogic }> = ({logic}) => {
+const HoldActivationIndicator: FC<{ logic: GameTranslatorLogic }> = ({logic}) => {
     const {settings} = useSettings();
     const [progressInfo, setProgressInfo] = useState<ProgressInfo>({
         active: false,
@@ -244,22 +248,13 @@ const HoldActivationIndicator: VFC<{ logic: GameTranslatorLogic }> = ({logic}) =
                 hideTimeout = null;
             }
 
-            // Delay hiding when progress reaches 100% to allow overlay to take over UI composition
-            // This prevents Steam UI from flashing between progress bar and overlay
+            // Hide immediately when translate triggers so PipeWire never captures "Hold to Translate"
             if (info.active && info.progress >= 1.0) {
-                // Keep showing at 100% briefly, then hide after overlay has initialized
                 setProgressInfo({
-                    active: true,
-                    progress: 1.0,
+                    active: false,
+                    progress: 0,
                     forDismiss: info.forDismiss
                 });
-                hideTimeout = setTimeout(() => {
-                    setProgressInfo({
-                        active: false,
-                        progress: 0,
-                        forDismiss: info.forDismiss
-                    });
-                }, 600); // 600ms delay - covers screenshot capture time
             } else {
                 setProgressInfo(info);
             }
@@ -300,7 +295,7 @@ const HoldActivationIndicator: VFC<{ logic: GameTranslatorLogic }> = ({logic}) =
 };
 
 // Main App wrapped with Settings provider
-const TranslatorApp: VFC<{ logic: GameTranslatorLogic }> = ({ logic }) => {
+const TranslatorApp: FC<{ logic: GameTranslatorLogic }> = ({ logic }) => {
     return (
         <SettingsProvider logic={logic}>
             <GameTranslator logic={logic}/>
@@ -309,7 +304,7 @@ const TranslatorApp: VFC<{ logic: GameTranslatorLogic }> = ({ logic }) => {
 };
 
 // Indicator wrapped with Settings provider
-const ActivationIndicatorWithSettings: VFC<{ logic: GameTranslatorLogic }> = ({ logic }) => {
+const ActivationIndicatorWithSettings: FC<{ logic: GameTranslatorLogic }> = ({ logic }) => {
     return (
         <SettingsProvider logic={logic}>
             <HoldActivationIndicator logic={logic}/>
@@ -336,6 +331,7 @@ export default definePlugin(() => {
     ));
 
     return {
+        name: "Decky Translator",
         title: <div className={staticClasses.Title}>Decky Translator</div>,
         content: <TranslatorApp logic={logic}/>,
         icon: <BsTranslate/>,
@@ -343,6 +339,7 @@ export default definePlugin(() => {
             // Clean up resources
             logic.cleanup();
             cleanupAllFontDOM();
+            resetSettingsStore();
             routerHook.removeGlobalComponent("ImageOverlay");
             routerHook.removeGlobalComponent("HoldActivationIndicator");
         },

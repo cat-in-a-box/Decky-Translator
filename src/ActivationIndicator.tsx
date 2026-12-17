@@ -1,33 +1,5 @@
-import { VFC } from "react";
-import { findModuleChild } from "@decky/ui";
-
-// UI Composition layers provided by Decky
-enum UIComposition {
-    Hidden = 0,
-    Notification = 1,
-    Overlay = 2,
-    Opaque = 3,
-    OverlayKeyboard = 4,
-}
-
-// Hook into Decky's UI composition to ensure our indicator renders above the game or overlay
-const useUIComposition: (composition: UIComposition) => void = findModuleChild(
-    (m) => {
-        if (typeof m !== "object") return undefined;
-        for (let prop in m) {
-            const fn = (m as any)[prop];
-            if (
-                typeof fn === "function" &&
-                fn.toString().includes("AddMinimumCompositionStateRequest") &&
-                fn.toString().includes("ChangeMinimumCompositionStateRequest") &&
-                fn.toString().includes("RemoveMinimumCompositionStateRequest") &&
-                !fn.toString().includes("m_mapCompositionStateRequests")
-            ) {
-                return fn;
-            }
-        }
-    }
-);
+import { FC } from "react";
+import { CompositionRequest, UIComposition } from "./uiComposition";
 
 interface ActivationIndicatorProps {
     visible: boolean;
@@ -36,21 +8,15 @@ interface ActivationIndicatorProps {
     forDismiss?: boolean; // true when dismissing overlay
 }
 
-// Mountable component that holds a composition state request.
-// When unmounted, the hook cleanup removes the request entirely.
-const CompositionRequest: VFC<{ level: UIComposition }> = ({ level }) => {
-    useUIComposition(level);
-    return null;
-};
-
-export const ActivationIndicator: VFC<ActivationIndicatorProps> = ({ visible, progress, text, forDismiss }) => {
+export const ActivationIndicator: FC<ActivationIndicatorProps> = ({ visible, progress, text, forDismiss }) => {
     const layer = forDismiss ? UIComposition.Overlay : UIComposition.Notification;
+    const clampedProgress = Number.isFinite(progress) ? Math.max(0, Math.min(1, progress)) : 0;
 
     const size = 36;
     const strokeWidth = 3;
     const radius = (size - strokeWidth) / 2;
     const circumference = radius * 2 * Math.PI;
-    const offset = circumference * (1 - progress);
+    const offset = circumference * (1 - clampedProgress);
     const strokeColor = forDismiss ? "#f44336" : "#3498db";
 
     return (

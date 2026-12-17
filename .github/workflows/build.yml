@@ -137,8 +137,8 @@ jobs:
       - name: Commit and tag release
         if: steps.version.outputs.is_release == 'true'
         run: |
-          git config user.name "Alexander Timoshuk"
-          git config user.email "46809884+cat-in-a-box@users.noreply.github.com"
+          git config user.name "${{ github.actor }}"
+          git config user.email "${{ github.actor_id }}+${{ github.actor }}@users.noreply.github.com"
 
           if git diff --quiet package.json; then
             echo "No changes to package.json"
@@ -149,7 +149,7 @@ jobs:
           - Set remote_binary URL to ${{ steps.version.outputs.version }}
           - Set SHA256 hash to ${{ steps.dependencies_hash.outputs.sha256 }}"
 
-            git push origin HEAD:main
+            git push origin "HEAD:${{ github.ref_name }}"
           fi
 
           git tag -fa "${{ steps.version.outputs.version }}" -m "Release ${{ steps.version.outputs.version }}"
@@ -212,7 +212,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.build.outputs.version }}
-          token: ${{ secrets.RELEASE_TOKEN }}
+          token: ${{ secrets.RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
           files: |
             Decky Translator.zip
             plugin-dependencies.tar.gz

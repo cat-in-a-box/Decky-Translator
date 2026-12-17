@@ -1,5 +1,5 @@
 // src/SettingsContext.tsx
-import React, { createContext, useContext, useEffect, useReducer } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { call } from '@decky/api';
 import { GameTranslatorLogic } from './Translator';
 import { InputMode } from './Input';
@@ -41,12 +41,6 @@ export interface Settings {
     translationCacheEnabled: boolean;
 }
 
-// Define action types
-type SettingsAction =
-    | { type: 'INITIALIZE_SETTINGS', settings: Partial<Settings> }
-    | { type: 'UPDATE_SETTING', key: keyof Settings, value: any }
-    | { type: 'SET_INITIALIZED', initialized: boolean };
-
 // Define the initial state
 const initialSettings: Settings = {
     inputLanguage: "",
@@ -83,49 +77,68 @@ const initialSettings: Settings = {
     translationCacheEnabled: true,
 };
 
-// Create the reducer
-function settingsReducer(state: Settings, action: SettingsAction): Settings {
-    switch (action.type) {
-        case 'INITIALIZE_SETTINGS':
-            return { ...state, ...action.settings };
-        case 'UPDATE_SETTING':
-            return { ...state, [action.key]: action.value };
-        case 'SET_INITIALIZED':
-            return { ...state, initialized: action.initialized };
-        default:
-            return state;
+// Map frontend setting key to backend setting key (hoisted to module scope)
+const BACKEND_KEY_MAP: Record<keyof Settings, string> = {
+    inputLanguage: 'input_language',
+    targetLanguage: 'target_language',
+    inputMode: 'input_mode',
+    enabled: 'enabled',
+    initialized: 'initialized',
+    holdTimeTranslate: 'hold_time_translate',
+    holdTimeDismiss: 'hold_time_dismiss',
+    confidenceThreshold: 'confidence_threshold',
+    rapidocrConfidence: 'rapidocr_confidence',
+    rapidocrBoxThresh: 'rapidocr_box_thresh',
+    rapidocrUnclipRatio: 'rapidocr_unclip_ratio',
+    rapidocrPersistentMode: 'rapidocr_persistent_mode',
+    chromeScreenAiPersistentMode: 'chromescreenai_persistent_mode',
+    ct2PersistentMode: 'ct2_persistent_mode',
+    pauseGameOnOverlay: 'pause_game_on_overlay',
+    quickToggleEnabled: 'quick_toggle_enabled',
+    useFreeProviders: 'use_free_providers',
+    ocrProvider: 'ocr_provider',
+    translationProvider: 'translation_provider',
+    googleApiKey: 'google_api_key',
+    geminiApiKey: 'gemini_api_key',
+    geminiModel: 'gemini_model',
+    debugMode: 'debug_mode',
+    fontScale: 'font_scale',
+    groupingPower: 'grouping_power',
+    translatedTextAlignment: 'translated_text_alignment',
+    translatedTextFontFamily: 'translated_text_font_family',
+    translatedTextFontStyle: 'translated_text_font_style',
+    hideIdenticalTranslations: 'hide_identical_translations',
+    allowLabelGrowth: 'allow_label_growth',
+    customRecognitionSettings: 'custom_recognition_settings',
+    translationCacheEnabled: 'translation_cache_enabled'
+};
+
+// Shared module-level store so multiple Decky React roots (QAM + global components) stay in sync
+let sharedSettings: Settings = { ...initialSettings };
+let settingsLoadPromise: Promise<void> | null = null;
+const storeListeners = new Set<(next: Settings) => void>();
+
+function notifyStoreListeners() {
+    for (const listener of storeListeners) {
+        listener(sharedSettings);
     }
 }
 
-// Create the context
-interface SettingsContextType {
-    settings: Settings;
-    updateSetting: (key: keyof Settings, value: any, label?: string) => Promise<boolean>;
-    initialized: boolean;
+export function resetSettingsStore(): void {
+    sharedSettings = { ...initialSettings };
+    settingsLoadPromise = null;
+    storeListeners.clear();
 }
 
-const SettingsContext = createContext<SettingsContextType | undefined>(undefined);
+function loadSettingsOnce(logic: GameTranslatorLogic): Promise<void> {
+    if (settingsLoadPromise) return settingsLoadPromise;
 
-// Create the provider component
-interface SettingsProviderProps {
-    children: React.ReactNode;
-    logic: GameTranslatorLogic;
-}
-
-export const SettingsProvider: React.FC<SettingsProviderProps> = ({
-                                                                      children,
-                                                                      logic
-                                                                  }) => {
-    const [settings, dispatch] = useReducer(settingsReducer, initialSettings);
-
-    // Load all settings at once
-    const loadAllSettings = async () => {
+    settingsLoadPromise = (async () => {
         try {
             const serverSettings = await call<[], any>('get_all_settings');
 
             if (serverSettings) {
-
-                // Map backend settings to frontend settings
+                const confidenceThreshold = serverSettings.confidence_threshold ?? 0.6;
                 const mappedSettings: Partial<Settings> = {
                     inputLanguage: serverSettings.input_language,
                     targetLanguage: serverSettings.target_language,
@@ -133,22 +146,22 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                     enabled: serverSettings.enabled,
                     holdTimeTranslate: serverSettings.hold_time_translate,
                     holdTimeDismiss: serverSettings.hold_time_dismiss,
-                    confidenceThreshold: serverSettings.confidence_threshold || 0.6, // Add default if not present
-                    rapidocrConfidence: serverSettings.rapidocr_confidence ?? 0.5, // RapidOCR confidence (0.0-1.0)
-                    rapidocrBoxThresh: serverSettings.rapidocr_box_thresh ?? 0.5, // RapidOCR box threshold (0.0-1.0)
-                    rapidocrUnclipRatio: serverSettings.rapidocr_unclip_ratio ?? 1.6, // RapidOCR unclip ratio (1.0-3.0)
+                    confidenceThreshold,
+                    rapidocrConfidence: serverSettings.rapidocr_confidence ?? 0.5,
+                    rapidocrBoxThresh: serverSettings.rapidocr_box_thresh ?? 0.5,
+                    rapidocrUnclipRatio: serverSettings.rapidocr_unclip_ratio ?? 1.6,
                     rapidocrPersistentMode: serverSettings.rapidocr_persistent_mode ?? false,
                     chromeScreenAiPersistentMode: serverSettings.chromescreenai_persistent_mode ?? false,
                     ct2PersistentMode: serverSettings.ct2_persistent_mode ?? false,
-                    pauseGameOnOverlay: serverSettings.pause_game_on_overlay || false, // Add default if not present
-                    quickToggleEnabled: serverSettings.quick_toggle_enabled || false, // Add default if not present
-                    useFreeProviders: serverSettings.use_free_providers !== false, // Default to true (deprecated)
-                    ocrProvider: serverSettings.ocr_provider || "chromescreenai", // OCR provider setting
-                    translationProvider: serverSettings.translation_provider || "freegoogle", // Translation provider setting
-                    googleApiKey: serverSettings.google_api_key || "", // Google API key
-                    geminiApiKey: serverSettings.gemini_api_key || "", // Gemini API key
+                    pauseGameOnOverlay: serverSettings.pause_game_on_overlay ?? false,
+                    quickToggleEnabled: serverSettings.quick_toggle_enabled ?? false,
+                    useFreeProviders: serverSettings.use_free_providers !== false,
+                    ocrProvider: serverSettings.ocr_provider || "chromescreenai",
+                    translationProvider: serverSettings.translation_provider || "freegoogle",
+                    googleApiKey: serverSettings.google_api_key || "",
+                    geminiApiKey: serverSettings.gemini_api_key || "",
                     geminiModel: serverSettings.gemini_model || "gemini-2.5-flash",
-                    debugMode: serverSettings.debug_mode || false,
+                    debugMode: serverSettings.debug_mode ?? false,
                     fontScale: serverSettings.font_scale ?? 1.0,
                     groupingPower: serverSettings.grouping_power ?? 0.25,
                     translatedTextAlignment: serverSettings.translated_text_alignment ?? 'center',
@@ -160,22 +173,20 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                     translationCacheEnabled: serverSettings.translation_cache_enabled ?? true,
                 };
 
-                // Update settings in context
-                dispatch({ type: 'INITIALIZE_SETTINGS', settings: mappedSettings });
+                sharedSettings = { ...sharedSettings, ...mappedSettings };
 
-                // Update logic instance with settings
+                // Sync logic instance with loaded settings (without redundant backend writes)
                 logic.setInputLanguage(serverSettings.input_language);
                 logic.setTargetLanguage(serverSettings.target_language);
                 logic.setInputMode(serverSettings.input_mode);
-                logic.setEnabled(serverSettings.enabled);
+                logic.setEnabled(serverSettings.enabled, false);
                 logic.setHoldTimeTranslate(serverSettings.hold_time_translate);
                 logic.setHoldTimeDismiss(serverSettings.hold_time_dismiss);
-                logic.setConfidenceThreshold(serverSettings.confidence_threshold || 0.6); // Set in logic
-                logic.setPauseGameOnOverlay(serverSettings.pause_game_on_overlay || false); // Set pause on overlay setting
-                logic.setQuickToggleEnabled(serverSettings.quick_toggle_enabled || false); // Set quick toggle setting
-                logger.setEnabled(serverSettings.debug_mode || false); // Set debug mode for logger
+                logic.setConfidenceThreshold(confidenceThreshold);
+                logic.setPauseGameOnOverlay(serverSettings.pause_game_on_overlay ?? false);
+                logic.setQuickToggleEnabled(serverSettings.quick_toggle_enabled ?? false);
+                logger.setEnabled(serverSettings.debug_mode ?? false);
 
-                // Set provider settings for upfront API key validation
                 logic.setOcrProvider(serverSettings.ocr_provider || "chromescreenai");
                 logic.setTranslationProvider(serverSettings.translation_provider || "freegoogle");
                 logic.setHasGoogleApiKey(!!serverSettings.google_api_key);
@@ -196,57 +207,58 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
             }
         } catch (error) {
             logger.error('SettingsContext', 'Error loading settings', error);
+            settingsLoadPromise = null;
         } finally {
-            dispatch({ type: 'SET_INITIALIZED', initialized: true });
+            sharedSettings = { ...sharedSettings, initialized: true };
+            notifyStoreListeners();
         }
-    };
+    })();
+
+    return settingsLoadPromise;
+}
+
+// Create the context
+interface SettingsContextType {
+    settings: Settings;
+    updateSetting: (key: keyof Settings, value: any, label?: string) => Promise<boolean>;
+    initialized: boolean;
+}
+
+const SettingsContext = createContext<SettingsContextType | undefined>(undefined);
+
+// Create the provider component
+interface SettingsProviderProps {
+    children: React.ReactNode;
+    logic: GameTranslatorLogic;
+}
+
+export const SettingsProvider: React.FC<SettingsProviderProps> = ({
+    children,
+    logic
+}) => {
+    const [settings, setSettings] = useState<Settings>(() => sharedSettings);
+
+    useEffect(() => {
+        storeListeners.add(setSettings);
+        // Sync if store already updated between initial render and effect
+        setSettings(sharedSettings);
+        loadSettingsOnce(logic);
+        return () => {
+            storeListeners.delete(setSettings);
+        };
+    }, [logic]);
 
     // Update a single setting
-    const updateSetting = async (key: keyof Settings, value: any, label?: string): Promise<boolean> => {
+    const updateSetting = useCallback(async (key: keyof Settings, value: any, label?: string): Promise<boolean> => {
         try {
-            // Update local state
-            dispatch({ type: 'UPDATE_SETTING', key, value });
-
-            // Map frontend setting key to backend setting key
-            const backendKeyMap: Record<keyof Settings, string> = {
-                inputLanguage: 'input_language',
-                targetLanguage: 'target_language',
-                inputMode: 'input_mode',
-                enabled: 'enabled',
-                initialized: 'initialized',
-                holdTimeTranslate: 'hold_time_translate',
-                holdTimeDismiss: 'hold_time_dismiss',
-                confidenceThreshold: 'confidence_threshold',
-                rapidocrConfidence: 'rapidocr_confidence',
-                rapidocrBoxThresh: 'rapidocr_box_thresh',
-                rapidocrUnclipRatio: 'rapidocr_unclip_ratio',
-                rapidocrPersistentMode: 'rapidocr_persistent_mode',
-                chromeScreenAiPersistentMode: 'chromescreenai_persistent_mode',
-                ct2PersistentMode: 'ct2_persistent_mode',
-                pauseGameOnOverlay: 'pause_game_on_overlay',
-                quickToggleEnabled: 'quick_toggle_enabled',
-                useFreeProviders: 'use_free_providers',
-                ocrProvider: 'ocr_provider',
-                translationProvider: 'translation_provider',
-                googleApiKey: 'google_api_key',
-                geminiApiKey: 'gemini_api_key',
-                geminiModel: 'gemini_model',
-                debugMode: 'debug_mode',
-                fontScale: 'font_scale',
-                groupingPower: 'grouping_power',
-                translatedTextAlignment: 'translated_text_alignment',
-                translatedTextFontFamily: 'translated_text_font_family',
-                translatedTextFontStyle: 'translated_text_font_style',
-                hideIdenticalTranslations: 'hide_identical_translations',
-                allowLabelGrowth: 'allow_label_growth',
-                customRecognitionSettings: 'custom_recognition_settings',
-                translationCacheEnabled: 'translation_cache_enabled'
-            };
+            // Update shared store and notify all mounted providers
+            sharedSettings = { ...sharedSettings, [key]: value };
+            notifyStoreListeners();
 
             // Skip settings that don't need to be saved to backend
             if (key === 'initialized') return true;
 
-            const backendKey = backendKeyMap[key];
+            const backendKey = BACKEND_KEY_MAP[key];
 
             // Update logic based on setting type
             switch (key) {
@@ -260,7 +272,7 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                     logic.setInputMode(value);
                     break;
                 case 'enabled':
-                    logic.setEnabled(value);
+                    logic.setEnabled(value, false);
                     break;
                 case 'holdTimeTranslate':
                     logic.setHoldTimeTranslate(value);
@@ -319,7 +331,6 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
             const result = await call<[string, any], boolean>('set_setting', backendKey, value);
 
             if (result) {
-                // if (label) logic.notify(`${label} updated successfully`);
                 return true;
             } else {
                 logic.notify(`Failed to update ${label || key}`, 2000);
@@ -330,19 +341,16 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
             logic.notify(`Failed to update ${label || key}`, 2000);
             return false;
         }
-    };
+    }, [logic]);
 
-    // Initialize settings on mount
-    useEffect(() => {
-        loadAllSettings();
-    }, []);
+    const contextValue = useMemo<SettingsContextType>(() => ({
+        settings,
+        updateSetting,
+        initialized: settings.initialized
+    }), [settings, updateSetting]);
 
     return (
-        <SettingsContext.Provider value={{
-            settings,
-            updateSetting,
-            initialized: settings.initialized
-        }}>
+        <SettingsContext.Provider value={contextValue}>
             {children}
         </SettingsContext.Provider>
     );

@@ -1,9 +1,11 @@
 # Local OCR via Chrome Screen AI. The .so and TFLite models are
 # fetched on demand from Google's CIPD server, not bundled in the plugin.
 
+import asyncio
 import json
 import logging
 import os
+import select
 import subprocess
 import tempfile
 import threading
@@ -150,6 +152,8 @@ class ChromeScreenAIProvider(OCRProvider):
     def set_persistent_mode(self, enabled: bool) -> None:
         enabled = bool(enabled)
         if enabled == self._persistent_mode:
+            if enabled and not self._is_worker_alive():
+                threading.Thread(target=self._warmup_worker, daemon=True).start()
             return
         self._persistent_mode = enabled
         logger.info(f"Chrome Screen AI persistent mode: {enabled}")
@@ -231,6 +235,11 @@ class ChromeScreenAIProvider(OCRProvider):
             try:
                 self._worker_proc.stdin.write((json.dumps(init_msg) + "\n").encode())
                 self._worker_proc.stdin.flush()
+                ready_fds, _, _ = select.select([self._worker_proc.stdout], [], [], OCR_TIMEOUT_SECONDS)
+                if not ready_fds:
+                    logger.error(f"Chrome Screen AI worker init timed out after {OCR_TIMEOUT_SECONDS}s")
+                    self._kill_worker_unlocked()
+                    return False
                 ready_line = self._worker_proc.stdout.readline()
                 if not ready_line:
                     logger.error("Chrome Screen AI worker died before ready response")
@@ -298,25 +307,23 @@ class ChromeScreenAIProvider(OCRProvider):
             return []
 
         if self._persistent_mode:
-            result = self._recognize_via_worker(image_data)
+            result = await asyncio.to_thread(self._recognize_via_worker, image_data)
             if result is not None:
                 return result
             logger.warning("Chrome Screen AI worker unavailable, falling back to oneshot")
 
-        return self._recognize_oneshot(image_data)
+        return await asyncio.to_thread(self._recognize_oneshot, image_data)
 
     def _recognize_via_worker(self, image_data: bytes) -> Optional[List[TextRegion]]:
         if not self._is_worker_alive():
             if not self.start_worker():
                 return None
 
-        temp_path = os.path.join(
-            tempfile.gettempdir(),
-            f"chromescreenai_input_{os.getpid()}.png",
-        )
+        temp_path = None
         try:
-            with open(temp_path, 'wb') as f:
+            with tempfile.NamedTemporaryFile(prefix="chromescreenai_input_", suffix=".png", delete=False) as f:
                 f.write(image_data)
+                temp_path = f.name
 
             request = {"type": "recognize", "image_path": temp_path}
             start = time.time()
@@ -326,6 +333,11 @@ class ChromeScreenAIProvider(OCRProvider):
                 try:
                     self._worker_proc.stdin.write((json.dumps(request) + "\n").encode())
                     self._worker_proc.stdin.flush()
+                    ready_fds, _, _ = select.select([self._worker_proc.stdout], [], [], OCR_TIMEOUT_SECONDS)
+                    if not ready_fds:
+                        logger.error(f"Chrome Screen AI worker timed out after {OCR_TIMEOUT_SECONDS}s")
+                        self._kill_worker_unlocked()
+                        return None
                     response_line = self._worker_proc.stdout.readline()
                 except Exception as e:
                     logger.error(f"Chrome Screen AI worker I/O error: {e}")
@@ -360,7 +372,7 @@ class ChromeScreenAIProvider(OCRProvider):
             return regions
         finally:
             try:
-                if os.path.exists(temp_path):
+                if temp_path and os.path.exists(temp_path):
                     os.remove(temp_path)
             except Exception:
                 pass
@@ -369,12 +381,9 @@ class ChromeScreenAIProvider(OCRProvider):
         temp_path = None
         try:
             start = time.time()
-            temp_path = os.path.join(
-                tempfile.gettempdir(),
-                f"chromescreenai_input_{os.getpid()}.png",
-            )
-            with open(temp_path, 'wb') as f:
+            with tempfile.NamedTemporaryFile(prefix="chromescreenai_input_", suffix=".png", delete=False) as f:
                 f.write(image_data)
+                temp_path = f.name
 
             env = os.environ.copy()
             env['PYTHONPATH'] = self._py_modules_dir

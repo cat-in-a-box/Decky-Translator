@@ -200,9 +200,33 @@ class GeminiVisionProvider(OCRProvider):
         return prompt
 
     def _call_api(self, image_data: bytes, prompt: str) -> str:
-        url = f"{GEMINI_API_URL}/{self._model}:generateContent?key={self._api_key}"
+        url = f"{GEMINI_API_URL}/{self._model}:generateContent"
 
         image_b64 = base64.b64encode(image_data).decode('utf-8')
+
+        generation_config = {
+            "temperature": 0.1,
+            "maxOutputTokens": 32768,
+            "responseMimeType": "application/json",
+            "responseSchema": {
+                "type": "ARRAY",
+                "items": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "text": {"type": "STRING"},
+                        "translated_text": {"type": "STRING"},
+                        "box_2d": {
+                            "type": "ARRAY",
+                            "items": {"type": "NUMBER"},
+                        },
+                    },
+                    "required": ["text", "translated_text", "box_2d"],
+                },
+            },
+        }
+        # Only Gemini 2.5+ thinking models accept thinkingConfig.thinkingBudget
+        if self._model.startswith("gemini-2.5"):
+            generation_config["thinkingConfig"] = {"thinkingBudget": 0}
 
         payload = {
             "system_instruction": {
@@ -219,29 +243,7 @@ class GeminiVisionProvider(OCRProvider):
                     {"text": prompt},
                 ]
             }],
-            "generationConfig": {
-                "temperature": 0.1,
-                "maxOutputTokens": 32768,
-                "thinkingConfig": {
-                    "thinkingBudget": 0,
-                },
-                "responseMimeType": "application/json",
-                "responseSchema": {
-                    "type": "ARRAY",
-                    "items": {
-                        "type": "OBJECT",
-                        "properties": {
-                            "text": {"type": "STRING"},
-                            "translated_text": {"type": "STRING"},
-                            "box_2d": {
-                                "type": "ARRAY",
-                                "items": {"type": "NUMBER"},
-                            },
-                        },
-                        "required": ["text", "translated_text", "box_2d"],
-                    },
-                },
-            }
+            "generationConfig": generation_config,
         }
 
         try:
@@ -249,7 +251,10 @@ class GeminiVisionProvider(OCRProvider):
                 url,
                 json=payload,
                 timeout=REQUEST_TIMEOUT,
-                headers={"Content-Type": "application/json"}
+                headers={
+                    "Content-Type": "application/json",
+                    "x-goog-api-key": self._api_key,
+                }
             )
         except requests.ConnectionError as e:
             raise NetworkError(f"Cannot reach Gemini API: {e}")
@@ -366,8 +371,11 @@ class GeminiVisionProvider(OCRProvider):
             return []
 
         try:
-            url = f"{GEMINI_API_URL}?key={self._api_key}"
-            resp = requests.get(url, timeout=10)
+            resp = requests.get(
+                GEMINI_API_URL,
+                headers={"x-goog-api-key": self._api_key},
+                timeout=10,
+            )
             if resp.status_code != 200:
                 logger.warning(f"Failed to list Gemini models: {resp.status_code}")
                 return []
@@ -394,13 +402,18 @@ class GeminiVisionProvider(OCRProvider):
             return False, "No API key configured"
 
         def _check():
-            url = f"{GEMINI_API_URL}/{self._model}:generateContent?key={self._api_key}"
+            url = f"{GEMINI_API_URL}/{self._model}:generateContent"
             payload = {
                 "contents": [{"parts": [{"text": "Reply with just the word: ok"}]}],
                 "generationConfig": {"maxOutputTokens": 10}
             }
             try:
-                resp = requests.post(url, json=payload, timeout=10)
+                resp = requests.post(
+                    url,
+                    json=payload,
+                    headers={"x-goog-api-key": self._api_key},
+                    timeout=10,
+                )
                 if resp.status_code == 200:
                     return True, ""
                 return False, classify_google_error(resp.status_code, resp.text)
@@ -416,9 +429,13 @@ class GeminiVisionProvider(OCRProvider):
             return False, "API key required"
 
         def _probe():
-            url = f"{GEMINI_API_URL}?key={self._api_key}&pageSize=1"
             try:
-                resp = requests.get(url, timeout=4)
+                resp = requests.get(
+                    GEMINI_API_URL,
+                    params={"pageSize": "1"},
+                    headers={"x-goog-api-key": self._api_key},
+                    timeout=4,
+                )
             except (requests.ConnectionError, requests.Timeout):
                 return False, "Network unreachable"
             except Exception as e:

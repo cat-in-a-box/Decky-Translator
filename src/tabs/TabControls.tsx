@@ -9,7 +9,7 @@ import {
     Field
 } from "@decky/ui";
 
-import { VFC, useState } from "react";
+import { FC, useRef, useState } from "react";
 import { useSettings } from "../SettingsContext";
 import { InputMode } from "../Input";
 import { useFontOptions, isRemoteFont, loadRemoteFont } from "../fonts";
@@ -63,7 +63,7 @@ interface TabControlsProps {
     inputDiagnostics: any;
 }
 
-export const TabControls: VFC<TabControlsProps> = ({ inputDiagnostics }) => {
+export const TabControls: FC<TabControlsProps> = ({ inputDiagnostics }) => {
     const { settings, updateSetting } = useSettings();
     const { fontOptions, fontDescription, preloadWebFonts, unavailableDyslexiaFonts } = useFontOptions(
         settings.translatedTextFontFamily,
@@ -71,6 +71,7 @@ export const TabControls: VFC<TabControlsProps> = ({ inputDiagnostics }) => {
         () => updateSetting('translatedTextFontFamily', '', 'Text font'),
     );
     const [fontDropdownKey, setFontDropdownKey] = useState(0);
+    const fontLoadReqIdRef = useRef(0);
 
     return (
         <div>
@@ -79,7 +80,7 @@ export const TabControls: VFC<TabControlsProps> = ({ inputDiagnostics }) => {
                     <DropdownItem
                         layout="below"
                         label="Quick Translation Shortcut"
-                        description="Select which buttons to hold to start translaton"
+                        description="Select which buttons to hold to start translation"
                         rgOptions={inputModeOptions}
                         selectedOption={settings.inputMode}
                         onChange={(option) => updateSetting('inputMode', option.data, 'Input method')}
@@ -208,13 +209,21 @@ export const TabControls: VFC<TabControlsProps> = ({ inputDiagnostics }) => {
                             }
                             if (fontName && isRemoteFont(fontName)) {
                                 const previousFont = settings.translatedTextFontFamily;
+                                const reqId = ++fontLoadReqIdRef.current;
                                 updateSetting('translatedTextFontFamily', fontName, 'Text font');
-                                loadRemoteFont(fontName).then((ok) => {
-                                    if (!ok) {
-                                        updateSetting('translatedTextFontFamily', previousFont, 'Text font');
-                                    }
-                                });
+                                loadRemoteFont(fontName)
+                                    .then((ok) => {
+                                        if (!ok && fontLoadReqIdRef.current === reqId) {
+                                            updateSetting('translatedTextFontFamily', previousFont, 'Text font');
+                                        }
+                                    })
+                                    .catch(() => {
+                                        if (fontLoadReqIdRef.current === reqId) {
+                                            updateSetting('translatedTextFontFamily', previousFont, 'Text font');
+                                        }
+                                    });
                             } else {
+                                ++fontLoadReqIdRef.current;
                                 updateSetting('translatedTextFontFamily', fontName, 'Text font');
                             }
                         }}
