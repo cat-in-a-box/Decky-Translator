@@ -64,6 +64,17 @@ jobs:
         run: |
           pip install evdev-binary==1.9.3 -t dependencies_build/py_modules --no-cache-dir --python-version 3.11 --only-binary=:all: --platform manylinux_2_28_x86_64 --no-deps
 
+      # Decky Loader 3.3.0 and newer run plugins on Python 3.14, older ones on 3.11, and each picks its own files by name.
+      - name: Add cp314 evdev for newer Decky Loader versions
+        run: |
+          pip download evdev-binary==1.9.3 -d evdev_cp314 --no-cache-dir --python-version 3.14 --only-binary=:all: --platform manylinux_2_28_x86_64 --no-deps
+          unzip -j evdev_cp314/*.whl 'evdev/*.so' -d dependencies_build/py_modules/evdev
+          for py in 311 314; do
+            for part in _ecodes _input _uinput; do
+              test -f "dependencies_build/py_modules/evdev/$part.cpython-$py-x86_64-linux-gnu.so" || { echo "evdev $part for cp$py is missing"; exit 1; }
+            done
+          done
+
       - name: Strip unnecessary packages and test files
         run: |
           cd dependencies_build/py_modules
