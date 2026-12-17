@@ -1,14 +1,20 @@
 // Overlay.tsx - Handles overlay components and UI
 
 import { BsBook, BsCheckLg, BsPauseFill } from "react-icons/bs";
-import { VFC, useEffect, useState, useRef, useCallback, useMemo } from "react";
+import { VFC, useEffect, useLayoutEffect, useState, useRef, useCallback, useMemo } from "react";
 import { TranslatedRegion } from "./TextTranslator";
+import { regionLineCount, regionLineHeight } from "./TextRecognizer";
+import {
+    BOX_PAD_X, GROUND_COLS, LABEL_LINE_HEIGHT, LABEL_PAD_X, backdropMoved, eraseText, isErased, labelPaint, labelSpot, layoutLabels, lightStrokes, readBackdrop, sampleLook,
+    textIsLight, turnedRect,
+} from "./LabelLook";
+import type { Backdrop, LabelLook, LabelSpot, LabelStyle, LayoutMemory, Measure } from "./LabelLook";
 import { CompositionRequest, UIComposition } from "./UIComposition";
 import { logger } from "./Logger";
-import { buildTranslatedFontFamily, ensureFontLoaded, resolveFontStyleCSS } from "./fonts";
+import { autoFont, buildTranslatedFontFamily, ensureFontLoaded, resolveFontStyleCSS } from "./fonts";
 import type { FontStyleOption } from "./fonts";
 
-export type HorizontalTextAlignment = 'left' | 'right' | 'center' | 'justify';
+export type HorizontalTextAlignment = 'auto' | 'left' | 'right' | 'center' | 'justify';
 
 export type WordPick = { word: string; translation: string };
 
@@ -52,6 +58,38 @@ const KeyChip: VFC<{ label: string; holdSeconds?: number }> = ({ label, holdSeco
     </span>
 );
 
+const GLASS_PAD = 3;
+// The line is the same everywhere, but a shadow on a calm panel would only look like dirt around the plate.
+const glassEdge = ({ light, scene }: LabelSpot) => (light
+    ? `inset 0 0 0 0.67px rgba(255,255,255,0.22), inset 0 1.3px 0 rgba(255,255,255,${0.1 * scene}), 0 1px 4px rgba(0,0,0,${0.35 * scene})`
+    : `inset 0 0 0 0.67px rgba(0,0,0,0.18), 0 1px 4px rgba(0,0,0,${0.25 * scene})`);
+
+// The game behind an uneven label, blurred.
+const PlateGlass: VFC<{ spot: LabelSpot, wider: [number, number], opacity: number }> = ({ spot, wider, opacity }) => (
+    <div style={{
+        position: 'absolute',
+        inset: `0 ${-wider[1]}px 0 ${-wider[0]}px`,
+        borderRadius: 'inherit',
+        backgroundImage: `url(${spot.glass})`,
+        backgroundSize: '100% 100%',
+        opacity,
+        pointerEvents: 'none',
+        boxShadow: glassEdge(spot),
+    }} />
+);
+
+// Text without a plate has a shadow, never a glow: dark text stays as it is.
+const TEXT_SHADOW = '0 0 1.5px rgba(0,0,0,0.95), 0 0 2px rgba(0,0,0,0.9), 0 1px 3px rgba(0,0,0,0.8), 0 0 7px rgba(0,0,0,0.65)';
+const TEXT_SHADOW_ON_PANEL = '0 1px 2px rgba(0,0,0,0.6)';
+
+// What the screenshot looks like under its labels.
+interface ShotLook {
+    looks: Array<LabelLook | null>;
+    backdrop: Backdrop | null;
+}
+const NO_SHOT: ShotLook = { looks: [], backdrop: null };
+
+
 // Enhanced ImageState to handle translated text regions
 export class ImageState {
     private visible = false;
@@ -67,8 +105,13 @@ export class ImageState {
     private translationsVisible = true; // New property to track translation visibility
     private fontScale = 1.0;
     private allowLabelGrowth = false;
-    private translatedTextAlignment: HorizontalTextAlignment = 'center';
+    private translatedTextAlignment: HorizontalTextAlignment = 'auto';
     private translatedTextFontFamily = "";
+    private labelLanguage = "";
+    private labelOpacity = 1;
+    private shotLabelStyle: LabelStyle = 'none';
+    private liveLabelStyle: LabelStyle = 'glass';
+    private backdrop: Backdrop | null = null;
     private translatedTextFontStyle: FontStyleOption = 'normal';
     private liveMode: boolean = false;
     private liveFrameDims: { width: number; height: number } | null = null;
@@ -142,6 +185,7 @@ export class ImageState {
     setLiveMode(active: boolean): void {
         if (this.liveMode === active) return;
         this.liveMode = active;
+        this.backdrop = null;
         this.notifyListeners();
     }
 
@@ -230,6 +274,49 @@ export class ImageState {
         return this.translatedTextFontFamily;
     }
 
+    setLabelLanguage(language: string): void {
+        this.labelLanguage = language;
+        this.notifyListeners();
+    }
+
+    getLabelLanguage(): string {
+        return this.labelLanguage;
+    }
+
+    setLabelOpacity(opacity: number): void {
+        this.labelOpacity = opacity;
+        this.notifyListeners();
+    }
+
+    getLabelOpacity(): number {
+        return this.labelOpacity;
+    }
+
+    setLabelStyle(mode: 'screenshot' | 'live', style: LabelStyle): void {
+        if (mode === 'live') this.liveLabelStyle = style;
+        else this.shotLabelStyle = style;
+        this.notifyListeners();
+    }
+
+    getLabelStyle(): LabelStyle {
+        return this.liveMode ? this.liveLabelStyle : this.shotLabelStyle;
+    }
+
+    getBackdrop(): Backdrop | null {
+        return this.backdrop;
+    }
+
+    // Drawn with the next labels. Tells whether the game under those on screen looks different now.
+    setBackdrop(backdrop: Backdrop | null, newLabels: boolean): boolean {
+        const was = this.backdrop, dims = this.liveFrameDims;
+        const moved = newLabels || !was || !backdrop || !dims ? was !== backdrop : this.translatedRegions.some(r => !!r.look && !r.look.flat && !r.lost
+            && backdropMoved(was, backdrop, {
+                left: r.rect.left / dims.width, top: r.rect.top / dims.height,
+                width: (r.rect.right - r.rect.left) / dims.width, height: (r.rect.bottom - r.rect.top) / dims.height,
+            }));
+        if (moved) this.backdrop = backdrop;
+        return moved;
+    }
     setTranslatedTextFontStyle(style: FontStyleOption): void {
         this.translatedTextFontStyle = style;
         this.notifyListeners();
@@ -364,104 +451,34 @@ export class ImageState {
     }
 }
 
-// Redistribute text evenly across maxLines via binary search for minimum line width.
-// CJK (no spaces): splits by character count.
-function redistributeText(flat: string, maxLines: number): string {
-    if (maxLines <= 1 || flat.length === 0) return flat;
 
-    const hasSpaces = flat.includes(' ');
+const MEASURE_CACHE_MAX = 4000;
+const measureCaches = new WeakMap<Document, Map<string, Map<string, number>>>();
 
-    if (hasSpaces) {
-        const words = flat.split(/\s+/);
-        if (words.length <= maxLines) return words.join('\n');
-
-        // Binary search: find minimum max-line-width that fits in maxLines
-        const longestWord = Math.max(...words.map(w => w.length));
-        let lo = longestWord;
-        let hi = flat.length;
-
-        const canFit = (maxWidth: number): boolean => {
-            let lines = 1;
-            let lineLen = 0;
-            for (const word of words) {
-                if (lineLen === 0) {
-                    lineLen = word.length;
-                } else if (lineLen + 1 + word.length <= maxWidth) {
-                    lineLen += 1 + word.length;
-                } else {
-                    lines++;
-                    lineLen = word.length;
-                    if (lines > maxLines) return false;
-                }
-            }
-            return lines <= maxLines;
-        };
-
-        while (lo < hi) {
-            const mid = Math.floor((lo + hi) / 2);
-            if (canFit(mid)) {
-                hi = mid;
-            } else {
-                lo = mid + 1;
-            }
-        }
-
-        const optimalWidth = lo;
-        const lines: string[] = [];
-        let currentLine = '';
-        for (const word of words) {
-            if (currentLine.length === 0) {
-                currentLine = word;
-            } else if (currentLine.length + 1 + word.length <= optimalWidth) {
-                currentLine += ' ' + word;
-            } else {
-                lines.push(currentLine);
-                currentLine = word;
-            }
-        }
-        if (currentLine) lines.push(currentLine);
-
-        return lines.join('\n');
-    } else {
-        const charsPerLine = Math.ceil(flat.length / maxLines);
-        const lines: string[] = [];
-        for (let i = 0; i < flat.length; i += charsPerLine) {
-            lines.push(flat.slice(i, i + charsPerLine));
-        }
-        return lines.join('\n');
+// Widths come from a canvas in the overlay's own document, the only place where the label font is sure to be loaded.
+function labelMeasure(doc: Document, font: string): Measure {
+    let fonts = measureCaches.get(doc);
+    if (!fonts) measureCaches.set(doc, fonts = new Map());
+    let cache = fonts.get(font);
+    if (!cache) fonts.set(font, cache = new Map());
+    const widths = cache;
+    let ctx: CanvasRenderingContext2D | null = null;
+    try {
+        ctx = doc.createElement('canvas').getContext('2d');
+        if (ctx) ctx.font = font;
+    } catch {
+        ctx = null;
     }
-}
-
-// Area-based font sizing: picks a font size so the text fills the region
-function calculateFontSize(region: TranslatedRegion, scalingFactor: number, fontScale: number): number {
-    const regionWidth = (region.rect.right - region.rect.left) * scalingFactor;
-    const regionHeight = (region.rect.bottom - region.rect.top) * scalingFactor;
-    const text = region.translatedText || region.text;
-    const charCount = text.length;
-
-    if (charCount === 0) return 12;
-
-    const fillFactor = 0.7;
-    const charArea = (regionWidth * regionHeight) / charCount * fillFactor;
-    let fontSize = Math.sqrt(charArea);
-
-    const availableWidth = regionWidth - 4;
-    const availableHeight = regionHeight - 2;
-
-    if (availableWidth <= 0 || availableHeight <= 0) return 7;
-
-    const charsPerLine = Math.max(1, Math.floor(availableWidth / (fontSize * 0.6)));
-    const explicitLines = text.split('\n');
-    const lines = explicitLines.reduce((total, line) =>
-        total + Math.max(1, Math.ceil(line.length / charsPerLine)), 0);
-    const neededHeight = lines * fontSize * 1.15;
-
-    if (neededHeight > availableHeight) {
-        fontSize *= availableHeight / neededHeight;
-    }
-
-    fontSize *= fontScale;
-    return Math.max(7, Math.min(fontSize, 48));
+    return (text: string) => {
+        const hit = widths.get(text);
+        if (hit !== undefined) return hit;
+        const width = ctx
+            ? ctx.measureText(text).width / 100
+            : [...text].reduce((n, ch) => n + (ch.charCodeAt(0) > 0x2E7F ? 1 : ch === ' ' ? 0.28 : 0.55), 0);
+        if (widths.size >= MEASURE_CACHE_MAX) widths.clear();
+        widths.set(text, width);
+        return width;
+    };
 }
 
 // Overlay component to display translated text
@@ -479,6 +496,10 @@ export const TranslatedTextOverlay: VFC<{
     allowLabelGrowth: boolean,
     translatedTextAlignment: HorizontalTextAlignment,
     translatedTextFontFamily: string,
+    labelLanguage: string,
+    labelOpacity: number,
+    labelStyle: LabelStyle,
+    liveBackdrop: Backdrop | null,
     translatedTextFontStyle: FontStyleOption,
     liveMode: boolean,
     liveFrameDims: { width: number; height: number } | null,
@@ -498,7 +519,7 @@ export const TranslatedTextOverlay: VFC<{
     onExitSelection?: () => void,
     subscribeLiveHoldProgress?: (cb: (p: number | null) => void) => void,
     unsubscribeLiveHoldProgress?: (cb: (p: number | null) => void) => void
-}> = ({ visible, imageData, regions, loading, processingStep, processingDetail, processingIsError, processingCountdownMs, translationsVisible, fontScale, allowLabelGrowth, translatedTextAlignment, translatedTextFontFamily, translatedTextFontStyle, liveMode, liveFrameDims, labelsStale, liveStatus, userHidden, controlHints, onAddToDictionary, onRemoveFromDictionary, onGetSavedFlags, onCheckWordsSaved, onTranslateWord, subscribeSelectionMode, unsubscribeSelectionMode, subscribeNavButton, unsubscribeNavButton, onExitSelection, subscribeLiveHoldProgress, unsubscribeLiveHoldProgress }) => {
+}> = ({ visible, imageData, regions, loading, processingStep, processingIsError, processingCountdownMs, translationsVisible, fontScale, allowLabelGrowth, translatedTextAlignment, translatedTextFontFamily, labelLanguage, labelOpacity, labelStyle, liveBackdrop, translatedTextFontStyle, liveMode, liveFrameDims, labelsStale, liveStatus, userHidden, onAddToDictionary, onRemoveFromDictionary, onGetSavedFlags, onCheckWordsSaved, onTranslateWord, subscribeSelectionMode, unsubscribeSelectionMode, subscribeNavButton, unsubscribeNavButton, onExitSelection, processingDetail, controlHints, subscribeLiveHoldProgress, unsubscribeLiveHoldProgress }) => {
     // Composition layer is handled by CompositionRequest below -- only mounted when visible
 
     // Ref to the screenshot image element
@@ -530,6 +551,12 @@ export const TranslatedTextOverlay: VFC<{
     const confirmTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
     const labelRefs = useRef<Array<HTMLDivElement | null>>([]);
+    const layoutMemory = useRef<{ font: string; labels: LayoutMemory }>({ font: '', labels: new Map() });
+    // Screenshot mode: what is under each label, read from the screenshot itself.
+    const [shot, setShot] = useState<ShotLook>(NO_SHOT);
+    const erasedRef = useRef<HTMLCanvasElement>(null);
+    const spotsMade = useRef<{ backdrop: Backdrop | null; spots: Map<string, LabelSpot | null> }>({ backdrop: null, spots: new Map() });
+    const [, setFontEpoch] = useState(0);
 
     const clearConfirm = () => {
         if (confirmTimer.current) clearTimeout(confirmTimer.current);
@@ -785,14 +812,83 @@ export const TranslatedTextOverlay: VFC<{
         })()
         : null;
 
+    // Before the labels are painted, or they would show on plain plates first.
+    useLayoutEffect(() => {
+        const img = imgRef.current;
+        if (liveMode || !imageData || !img || !img.complete || !img.naturalWidth || regions.length === 0) {
+            setShot(NO_SHOT);
+            return;
+        }
+        try {
+            const canvas = img.ownerDocument.createElement('canvas');
+            const width = canvas.width = img.naturalWidth, height = canvas.height = img.naturalHeight;
+            const ctx = canvas.getContext('2d', { willReadFrequently: true });
+            if (!ctx) return;
+            ctx.drawImage(img, 0, 0);
+            const pixels = ctx.getImageData(0, 0, width, height).data;
+            // OCR boxes clip strokes, so the capture helper looks two pixels around them as well.
+            const texts = regions.map(({ rect }) => {
+                const wide = { left: rect.left - 2, top: rect.top - 2, right: rect.right + 2, bottom: rect.bottom + 2 };
+                return { rect: wide, look: sampleLook(pixels, width, height, wide) };
+            });
+            const erased = erasedRef.current;
+            if (erased) {
+                erased.width = width;
+                erased.height = height;
+            }
+            const out = erased?.getContext('2d');
+            const clean = out?.createImageData(width, height);
+            let trial: Uint8ClampedArray | undefined;
+            texts.forEach((text, i) => {
+                const { rect, look } = text;
+                if (!look || regions[i].silent) return;
+                const erase = (by: LabelLook, to: Uint8ClampedArray) => eraseText(pixels, width, height, regions[i].rect, regionLineCount(regions[i]), by, to, regions[i].angle);
+                if (!look.flat && look.fg && !textIsLight(look)) {
+                    erase(look, trial ??= new Uint8ClampedArray(pixels.length));
+                    const light = lightStrokes(pixels, trial, width, height, rect, look.bg);
+                    if (light) text.look = { ...look, fg: light };
+                }
+                if (clean && (!look.flat || look.fg)) erase(text.look!, clean.data);
+            });
+            if (out && clean) {
+                out.putImageData(clean, 0, 0);
+                for (let i = 0; i < pixels.length; i += 4) if (clean.data[i + 3]) pixels.set(clean.data.subarray(i, i + 3), i);
+            }
+            const uneven = texts.some(({ look }) => look && (!look.flat || (out && look.fg)));
+            setShot({
+                // An even ground is erased too, and only where pieces of letters are left the label keeps its plate.
+                looks: texts.map(({ rect, look }) => (out && look?.flat && look.fg && isErased(pixels, width, height, rect, look.bg) ? { ...look, erased: true } : look)),
+                backdrop: !uneven || labelStyle === 'solid' ? null
+                    : out ? readBackdrop(pixels, width, height, [], GROUND_COLS)
+                    : readBackdrop(pixels, width, height, texts.map(({ rect, look }, i) => ({ rect: turnedRect(rect, regions[i].angle ?? 0), look }))),
+            });
+        } catch (error) {
+            logger.debug('Overlay', 'Label colours could not be read from the screenshot', error);
+            setShot(NO_SHOT);
+        }
+    }, [liveMode, imageData, regions, imageDimensions.width, labelStyle]);
+
+    // A web font that arrives late changes every measured width.
+    useEffect(() => {
+        const doc = overlayRootRef.current?.ownerDocument;
+        const fonts = doc?.fonts;
+        if (!doc || !fonts || !fonts.addEventListener) return;
+        const onLoaded = () => {
+            measureCaches.delete(doc);
+            setFontEpoch(n => n + 1);
+        };
+        fonts.addEventListener('loadingdone', onLoaded);
+        return () => fonts.removeEventListener('loadingdone', onLoaded);
+    }, []);
+
     // Pure computation — no side-effects
     const translatedOverlayFontFamily = useMemo(
         () => {
-            const resolved = buildTranslatedFontFamily(translatedTextFontFamily);
+            const resolved = buildTranslatedFontFamily(translatedTextFontFamily, labelLanguage);
             logger.debug('Overlay', `Font resolved: "${translatedTextFontFamily}" → "${resolved}"`);
             return resolved;
         },
-        [translatedTextFontFamily]
+        [translatedTextFontFamily, labelLanguage]
     );
 
     const formattedImageData = imageData && imageData.startsWith('data:')
@@ -1114,27 +1210,45 @@ export const TranslatedTextOverlay: VFC<{
                     />
                     )}
 
+                    {/* The same screenshot without the letters under the labels. */}
+                    {imageData && !liveMode && labelStyle === 'none' && regions.length > 0 && (
+                        <canvas ref={erasedRef} style={{
+                            position: 'absolute',
+                            left: 0,
+                            top: 0,
+                            width: `${imageDimensions.width}px`,
+                            height: `${imageDimensions.height}px`,
+                            imageRendering: 'pixelated',
+                            visibility: translationsVisible && !peek ? 'visible' : 'hidden',
+                            pointerEvents: 'none',
+                        }} />
+                    )}
                     {/* Overlay translated text boxes with adaptive font sizing */}
                     {translationsVisible && (() => {
                         const { widthFactor, heightFactor, generalFactor } = getScalingFactor();
-                        const pad = 4;
+                        const padX = BOX_PAD_X;
                         const gap = 2;
                         const imgWidth = (liveBox ? liveBox.width : imageDimensions.width) || getViewport().vw;
                         const imgHeight = (liveBox ? liveBox.height : imageDimensions.height) || getViewport().vh;
                         const markerSize = Math.max(10, Math.round(11 * generalFactor));
 
                         // Pre-compute scaled rects for collision detection
-                        const scaled = regions.map(region => ({
-                            left: Math.round(region.rect.left * widthFactor - pad),
-                            top: Math.round(region.rect.top * heightFactor - pad),
-                            width: Math.round((region.rect.right - region.rect.left) * widthFactor + pad * 2),
-                            height: Math.round((region.rect.bottom - region.rect.top) * heightFactor + pad * 2),
-                        }));
+                        const scaled = regions.map(region => {
+                            // A taller pad makes the plates of neighbouring rows overlap.
+                            const padY = Math.max(1, Math.min(4, Math.round(regionLineHeight(region) * heightFactor * 0.15)));
+                            return {
+                                left: Math.round(region.rect.left * widthFactor - padX),
+                                top: Math.round(region.rect.top * heightFactor - padY),
+                                width: Math.round((region.rect.right - region.rect.left) * widthFactor + padX * 2),
+                                height: Math.round((region.rect.bottom - region.rect.top) * heightFactor + padY * 2),
+                            };
+                        });
 
                         // For each label, find how far it can grow in both directions
                         const expansionLimits = scaled.map((rect, i) => {
                             let maxRight = imgWidth;
                             let minLeft = 0;
+                            let maxBottom = imgHeight;
                             const rectBottom = rect.top + rect.height;
 
                             for (let j = 0; j < scaled.length; j++) {
@@ -1152,76 +1266,106 @@ export const TranslatedTextOverlay: VFC<{
                                         minLeft = Math.max(minLeft, other.left + other.width + gap);
                                     }
                                 }
+                                // Neighbor below, in the same columns
+                                if (other.top >= rect.top + rect.height / 2
+                                    && rect.left < other.left + other.width && rect.left + rect.width > other.left) {
+                                    maxBottom = Math.min(maxBottom, other.top - gap);
+                                }
                             }
 
                             const maxExpandRight = Math.max(0, maxRight - (rect.left + rect.width));
                             const maxExpandLeft = Math.max(0, rect.left - minLeft);
+                            const maxExpandDown = Math.max(0, maxBottom - rectBottom);
 
-                            return { maxExpandRight, maxExpandLeft };
+                            return { maxExpandRight, maxExpandLeft, maxExpandDown };
                         });
 
+                        const fontStyle = resolveFontStyleCSS(translatedTextFontStyle, !!autoFont(translatedTextFontFamily, labelLanguage));
+                        const labelFont = `${fontStyle.fontStyle} ${fontStyle.fontWeight} 100px ${translatedOverlayFontFamily}`;
+                        // The probe starts at the text, the room at the padded box around it.
+                        const reachOf = (i: number) => {
+                            const reach = (regions[i].look ?? shot.looks[i])?.reach;
+                            const padY = (scaled[i].height - (regions[i].rect.bottom - regions[i].rect.top) * heightFactor) / 2;
+                            return reach && {
+                                left: Math.max(0, reach.left * widthFactor - padX),
+                                right: Math.max(0, reach.right * widthFactor - padX),
+                                down: Math.max(0, reach.down * heightFactor - padY),
+                            };
+                        };
+                        const kept = layoutMemory.current;
+                        if (kept.font !== labelFont || !liveMode) kept.labels.clear();
+                        kept.font = labelFont;
+                        const layouts = layoutLabels(regions.map((region, i) => ({
+                            box: scaled[i],
+                            text: region.translatedText || region.text,
+                            source: region.text,
+                            lineCount: regionLineCount(region),
+                            rowsAlign: region.alignment,
+                            lineHeight: regionLineHeight(region) * heightFactor,
+                            room: {
+                                left: expansionLimits[i].maxExpandLeft,
+                                right: expansionLimits[i].maxExpandRight,
+                                down: expansionLimits[i].maxExpandDown,
+                            },
+                            reach: reachOf(i),
+                            fixed: region.pending,
+                            key: region.liveId !== undefined ? `${region.labelKey ?? region.liveId}` : undefined,
+                            hidden: region.lost || region.silent,
+                        })), {
+                            measure: labelMeasure(overlayRootRef.current?.ownerDocument ?? document, labelFont),
+                            fontScale,
+                            align: translatedTextAlignment,
+                            grow: allowLabelGrowth,
+                            bounds: { width: imgWidth, height: imgHeight },
+                            // The overlay page draws nothing smaller than 8px.
+                            minFont: 8,
+                            maxFont: 34,
+                            memory: liveMode ? kept.labels : undefined,
+                        });
+
+                        const backdrop = liveMode ? liveBackdrop : shot.backdrop;
+                        const made = spotsMade.current;
+                        if (made.backdrop !== backdrop) made.spots.clear();
+                        made.backdrop = backdrop;
+                        const spotFor = (look: LabelLook | null | undefined, left: number, top: number, width: number, height: number, angle: number) => {
+                            if (!backdrop || !look || (look.flat && !look.erased) || labelStyle === 'solid') return null;
+                            const key = [labelStyle, left, top, width, height, angle, look.bg, look.fg, !!look.reach].join();
+                            let spot = made.spots.get(key);
+                            if (spot === undefined) {
+                                const box = { left: left / imgWidth, top: top / imgHeight, width: width / imgWidth, height: height / imgHeight };
+                                made.spots.set(key, spot = labelSpot(look, backdrop, box, labelStyle, angle));
+                            }
+                            return spot;
+                        };
+
+                        // Text must not touch the line around its glass, so the plate takes a little room beside it where there is some.
+                        const widerBy = (index: number, side: -1 | 1) => layouts.reduce((most, other, j) => {
+                            const own = layouts[index];
+                            if (j === index || !other.lines.length || other.top >= own.top + own.height || other.top + other.height <= own.top) return most;
+                            const apart = side > 0 ? other.left - own.left - own.width : own.left - other.left - other.width;
+                            return apart < -own.width / 2 ? most : Math.max(0, Math.min(most, apart / 2));
+                        }, GLASS_PAD);
+
                         return regions.map((region, index) => {
-                            const fontSize = calculateFontSize(region, generalFactor, fontScale);
-                            let displayText = region.translatedText || region.text;
+                            const layout = layouts[index];
+                            if (region.lost || region.silent || layout.lines.length === 0) return null;
+                            // A label on a slope turns around the centre of its text, so it is centred there too.
+                            const tilt = region.angle ?? 0;
+                            const left = tilt ? scaled[index].left + (scaled[index].width - layout.width) / 2 : layout.left;
+                            const top = tilt ? scaled[index].top + (scaled[index].height - layout.height) / 2 : layout.top;
+                            const look = region.look ?? shot.looks[index];
+                            const spot = spotFor(look, left, top, layout.width, layout.height, tilt);
+                            // A plate that carries on the panel under the text has the panel's own colour.
+                            const paint = labelPaint(look?.reach && !spot && labelStyle === 'none' ? { ...look, flat: true } : look, labelOpacity);
                             // Labels in the bottom quarter get the word strip above them, and the confirm bubble moves below.
                             const stripAbove = scaled[index].top + scaled[index].height > imgHeight * 0.75;
 
-                            // Redistribute text to fill original block height, minimising width
-                            if (allowLabelGrowth && !region.pending) {
-                                const lineHeight = fontSize * 1.15;
-                                const availableHeight = scaled[index].height - 4;
-                                const maxLines = Math.max(1, Math.floor(availableHeight / lineHeight));
-
-                                const flatText = displayText.replace(/\n/g, ' ').trim();
-                                if (maxLines > 1 && flatText.length > 0) {
-                                    displayText = redistributeText(flatText, maxLines);
-                                    logger.debug('Overlay',
-                                        `[Redistribute] blockH=${scaled[index].height}px fontSize=${Math.round(fontSize)}px ` +
-                                        `maxLines=${maxLines} → ${displayText.split('\n').length} lines: "${displayText}"`
-                                    );
-                                }
-                            }
-
                             const alignmentStyles =
-                                translatedTextAlignment === 'right'
+                                layout.align === 'right'
                                     ? { textAlign: 'right' as const, justifyContent: 'flex-end' as const }
-                                    : translatedTextAlignment === 'center'
+                                    : layout.align === 'center'
                                         ? { textAlign: 'center' as const, justifyContent: 'center' as const }
-                                        : translatedTextAlignment === 'justify'
-                                            ? { textAlign: 'justify' as const, justifyContent: 'flex-start' as const }
-                                            : { textAlign: 'left' as const, justifyContent: 'flex-start' as const };
-
-                            // Compute label position and size based on alignment and expansion
-                            let labelMaxWidth = scaled[index].width;
-                            // Use max-content width for right/center/justify so single-line
-                            // blocks don't over-stretch while multi-line blocks still expand
-                            let useMaxContentWidth = false;
-                            // Position styles differ per alignment direction
-                            let positionStyles: Record<string, string> = {
-                                left: `${scaled[index].left}px`,
-                            };
-
-                            if (allowLabelGrowth && !region.pending) {
-                                const { maxExpandRight, maxExpandLeft } = expansionLimits[index];
-
-                                if (translatedTextAlignment === 'left') {
-                                    // Expand to the right — anchor left edge, auto-size width
-                                    labelMaxWidth = scaled[index].width + maxExpandRight;
-                                    positionStyles = { left: `${scaled[index].left}px` };
-                                } else if (translatedTextAlignment === 'right') {
-                                    // Expand to the left — anchor right edge
-                                    labelMaxWidth = scaled[index].width + maxExpandLeft;
-                                    useMaxContentWidth = true;
-                                    positionStyles = { right: `${imgWidth - (scaled[index].left + scaled[index].width)}px` };
-                                } else {
-                                    // Center or Justify — expand equally from center
-                                    const expandEach = Math.min(maxExpandLeft, maxExpandRight);
-                                    labelMaxWidth = scaled[index].width + expandEach * 2;
-                                    useMaxContentWidth = true;
-                                    const centerX = scaled[index].left + scaled[index].width / 2;
-                                    positionStyles = { left: `${centerX}px`, transform: 'translateX(-50%)' };
-                                }
-                            }
+                                        : { textAlign: 'start' as const, justifyContent: 'flex-start' as const };
 
                             return (
                                 <div
@@ -1236,29 +1380,28 @@ export const TranslatedTextOverlay: VFC<{
                                         display: 'flex',
                                         justifyContent: alignmentStyles.justifyContent,
                                         alignItems: 'center',
-                                        ...positionStyles,
-                                        top: `${scaled[index].top}px`,
-                                        minWidth: `${scaled[index].width}px`,
-                                        ...(useMaxContentWidth
-                                            ? { width: 'max-content', maxWidth: `${labelMaxWidth}px` }
-                                            : { maxWidth: `${labelMaxWidth}px` }),
-                                        minHeight: `${scaled[index].height}px`,
+                                        left: `${Math.round(left)}px`,
+                                        top: `${Math.round(top)}px`,
+                                        rotate: tilt ? `${tilt}deg` : undefined,
+                                        // The plate follows the text if the browser sets it wider than it was measured.
+                                        width: 'max-content',
+                                        minWidth: `${Math.ceil(layout.width)}px`,
+                                        minHeight: `${Math.ceil(layout.height)}px`,
                                         boxSizing: 'border-box',
                                         cursor: onAddToDictionary ? 'pointer' : undefined,
 
-                                        backgroundColor: "rgba(0, 0, 0, 0.8)",
-                                        color: "#FFFFFF",
+                                        backgroundColor: spot ? undefined : paint.plate,
+                                        color: spot?.text ?? paint.text,
 
-                                        padding: '1px 2px',
-                                        borderRadius: `${Math.round(6 * generalFactor)}px`,
+                                        padding: `0 ${LABEL_PAD_X}px`,
+                                        borderRadius: `${Math.max(4, Math.round(5 * generalFactor))}px`,
 
-                                        fontSize: `${Math.round(fontSize)}px`,
-                                        lineHeight: '1.15',
-                                        ...resolveFontStyleCSS(translatedTextFontStyle),
+                                        fontSize: `${Math.round(layout.fontSize * 10) / 10}px`,
+                                        lineHeight: layout.rowStep ? `${Math.round(layout.rowStep * 10) / 10}px` : `${LABEL_LINE_HEIGHT}`,
+                                        ...fontStyle,
                                         fontFamily: translatedOverlayFontFamily,
 
-                                        wordWrap: "break-word",
-                                        whiteSpace: "pre-wrap",
+                                        whiteSpace: "nowrap",
 
                                         opacity: labelsStale ? 0.55 : 1,
                                         // Not opacity: the fade-in animation's forwards fill would override an inline opacity.
@@ -1268,6 +1411,7 @@ export const TranslatedTextOverlay: VFC<{
                                         animation: "fadeInTranslation 0.2s ease-out forwards"
                                     }}
                                 >
+                                    {spot?.glass && <PlateGlass spot={spot} wider={[widerBy(index, -1), widerBy(index, 1)]} opacity={labelOpacity} />}
                                     {region.pending ? (
                                         <div style={{
                                             position: 'absolute',
@@ -1279,12 +1423,18 @@ export const TranslatedTextOverlay: VFC<{
                                             pointerEvents: 'none',
                                         }} />
                                     ) : (
-                                    <div style={{
+                                    <div dir="auto" style={{
+                                        position: 'relative',
                                         width: '100%',
                                         textAlign: alignmentStyles.textAlign,
-                                        textAlignLast: translatedTextAlignment === 'justify' ? 'justify' : alignmentStyles.textAlign,
+                                        textShadow: spot?.light && !spot.glass ? (spot.scene < 0.5 ? TEXT_SHADOW_ON_PANEL : TEXT_SHADOW) : undefined,
                                     }}>
-                                        {displayText}
+                                        {layout.lines.map((line, row) => (
+                                            <div key={row} style={
+                                                layout.align === 'justify' && row < layout.lines.length - 1
+                                                    ? { textAlignLast: 'justify' } : undefined
+                                            }>{line}</div>
+                                        ))}
                                     </div>
                                     )}
                                     {savedRegions[index] && !region.pending && (
@@ -1565,9 +1715,13 @@ export const ImageOverlay: VFC<{ state: ImageState, onDismiss: () => void, onAdd
     const [translationsVisible, setTranslationsVisible] = useState<boolean>(true);
     const [fontScale, setFontScale] = useState<number>(1.0);
     const [allowLabelGrowth, setAllowLabelGrowth] = useState<boolean>(false);
-    const [translatedTextAlignment, setTranslatedTextAlignment] = useState<HorizontalTextAlignment>('center');
+    const [translatedTextAlignment, setTranslatedTextAlignment] = useState<HorizontalTextAlignment>('auto');
     const [translatedTextFontFamily, setTranslatedTextFontFamily] = useState<string>("");
     const [translatedTextFontStyle, setTranslatedTextFontStyle] = useState<FontStyleOption>('normal');
+    const [labelLanguage, setLabelLanguage] = useState<string>("");
+    const [labelOpacity, setLabelOpacity] = useState<number>(1);
+    const [labelStyle, setLabelStyle] = useState<LabelStyle>('solid');
+    const [liveBackdrop, setLiveBackdrop] = useState<Backdrop | null>(null);
     const [liveMode, setLiveMode] = useState<boolean>(false);
     const [liveFrameDims, setLiveFrameDims] = useState<{ width: number; height: number } | null>(null);
     const [labelsStale, setLabelsStale] = useState<boolean>(false);
@@ -1617,6 +1771,10 @@ export const ImageOverlay: VFC<{ state: ImageState, onDismiss: () => void, onAdd
             setTranslatedTextAlignment(currentTranslatedTextAlignment);
             setTranslatedTextFontFamily(currentTranslatedTextFontFamily);
             setTranslatedTextFontStyle(currentTranslatedTextFontStyle);
+            setLabelLanguage(state.getLabelLanguage());
+            setLabelOpacity(state.getLabelOpacity());
+            setLabelStyle(state.getLabelStyle());
+            setLiveBackdrop(state.getBackdrop());
             setLiveMode(currentLiveMode);
             setLiveFrameDims(currentLiveFrameDims);
             setLabelsStale(currentLabelsStale);
@@ -1654,6 +1812,10 @@ export const ImageOverlay: VFC<{ state: ImageState, onDismiss: () => void, onAdd
             allowLabelGrowth={allowLabelGrowth}
             translatedTextAlignment={translatedTextAlignment}
             translatedTextFontFamily={translatedTextFontFamily}
+            labelLanguage={labelLanguage}
+            labelOpacity={labelOpacity}
+            labelStyle={labelStyle}
+            liveBackdrop={liveBackdrop}
             translatedTextFontStyle={translatedTextFontStyle}
             liveMode={liveMode}
             liveFrameDims={liveFrameDims}

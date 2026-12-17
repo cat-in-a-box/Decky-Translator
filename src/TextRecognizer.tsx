@@ -56,8 +56,22 @@ export interface TextRegion {
     lineNumber?: number;
     indent?: number;
     typographyType?: string;
-    alignment?: string;
+    alignment?: 'left' | 'center' | 'right';  // the edge the rows of this text share
     translatedText?: string;  // Pre-translated text from combined OCR+translation providers
+    lineCount?: number;  // screen lines the text took
+    lineHeight?: number;  // height of one of those lines in image px
+    angle?: number;  // degrees clockwise the text is turned around the centre of rect
+}
+
+export function regionLineCount(region: TextRegion): number {
+    return Math.max(1, region.lineCount ?? 1);
+}
+
+// Rows of a paragraph box are about a third of a row apart.
+export function regionLineHeight(region: TextRegion): number {
+    if (region.lineHeight) return region.lineHeight;
+    const rows = regionLineCount(region);
+    return (region.rect.bottom - region.rect.top) / (rows + (rows - 1) * 0.35);
 }
 
 // Union-Find with path compression and union by rank.

@@ -4,7 +4,13 @@ import { call } from '@decky/api';
 import { GameTranslatorLogic } from './Translator';
 import { InputMode, CustomBinding, buttonLabel, shortcutLabel, quickToggleLabel } from './Input';
 import type { ControlHint } from './Overlay';
+import type { LabelStyle } from './LabelLook';
 import { logger } from './Logger';
+
+// A style this version does not have falls back to the first one.
+const knownStyle = (saved: LabelStyle, styles: LabelStyle[]) => (styles.includes(saved) ? saved : styles[0]);
+const shotStyle = (saved: LabelStyle) => knownStyle(saved, ['none', 'glass', 'solid']);
+const liveStyle = (saved: LabelStyle) => knownStyle(saved, ['glass', 'solid']);
 
 // Define the settings interface
 export interface Settings {
@@ -39,8 +45,11 @@ export interface Settings {
     geminiModel: string; // Gemini model to use
     debugMode: boolean; // Debug mode for verbose console logging
     fontScale: number; // Overlay font scale multiplier for external monitors
+    labelOpacity: number; // How solid the background of a label is, in percent
+    labelStyle: LabelStyle; // What is behind a label over an uneven picture in screenshot mode
+    liveLabelStyle: LabelStyle; // The same in live mode, where the game's own text cannot be erased
     groupingPower: number; // Text grouping aggressiveness (0.25 normal - 1.0 huge)
-    translatedTextAlignment: 'left' | 'right' | 'center' | 'justify';
+    translatedTextAlignment: 'auto' | 'left' | 'right' | 'center' | 'justify';
     translatedTextFontFamily: string;
     translatedTextFontStyle: 'normal' | 'bold' | 'italic' | 'bolditalic';
     hideIdenticalTranslations: boolean;
@@ -91,8 +100,11 @@ const initialSettings: Settings = {
     geminiModel: "gemini-3.5-flash-lite", // Default Gemini model
     debugMode: false, // Debug mode off by default
     fontScale: 1.0,
+    labelOpacity: 100,
+    labelStyle: 'none',
+    liveLabelStyle: 'glass',
     groupingPower: 0.25,
-    translatedTextAlignment: 'center',
+    translatedTextAlignment: 'auto',
     translatedTextFontFamily: '',
     translatedTextFontStyle: 'normal',
     hideIdenticalTranslations: false,
@@ -194,8 +206,11 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                     geminiModel: serverSettings.gemini_model || "gemini-3.5-flash-lite",
                     debugMode: serverSettings.debug_mode || false,
                     fontScale: serverSettings.font_scale ?? 1.0,
+                    labelOpacity: serverSettings.label_opacity ?? 100,
+                    labelStyle: shotStyle(serverSettings.label_style),
+                    liveLabelStyle: liveStyle(serverSettings.live_label_style),
                     groupingPower: serverSettings.grouping_power ?? 0.25,
-                    translatedTextAlignment: serverSettings.translated_text_alignment ?? 'center',
+                    translatedTextAlignment: serverSettings.translated_text_alignment ?? 'auto',
                     translatedTextFontFamily: serverSettings.translated_text_font_family ?? '',
                     translatedTextFontStyle: serverSettings.translated_text_font_style ?? 'normal',
                     hideIdenticalTranslations: serverSettings.hide_identical_translations ?? false,
@@ -234,8 +249,11 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                 logic.setHasGeminiApiKey(!!serverSettings.gemini_api_key);
 
                 logic.setFontScale(serverSettings.font_scale ?? 1.0);
+                logic.setLabelOpacity(serverSettings.label_opacity ?? 100);
+                logic.setLabelStyle('screenshot', shotStyle(serverSettings.label_style));
+                logic.setLabelStyle('live', liveStyle(serverSettings.live_label_style));
                 logic.setGroupingPower(serverSettings.grouping_power ?? 0.25);
-                logic.setTranslatedTextAlignment(serverSettings.translated_text_alignment ?? 'center');
+                logic.setTranslatedTextAlignment(serverSettings.translated_text_alignment ?? 'auto');
                 logic.setTranslatedTextFontFamily(serverSettings.translated_text_font_family ?? '');
                 logic.setTranslatedTextFontStyle(serverSettings.translated_text_font_style ?? 'normal');
                 logic.setHideIdenticalTranslations(serverSettings.hide_identical_translations ?? false);
@@ -293,6 +311,9 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                 geminiModel: 'gemini_model',
                 debugMode: 'debug_mode',
                 fontScale: 'font_scale',
+                labelOpacity: 'label_opacity',
+                labelStyle: 'label_style',
+                liveLabelStyle: 'live_label_style',
                 groupingPower: 'grouping_power',
                 translatedTextAlignment: 'translated_text_alignment',
                 translatedTextFontFamily: 'translated_text_font_family',
@@ -357,6 +378,15 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                     break;
                 case 'fontScale':
                     logic.setFontScale(value);
+                    break;
+                case 'labelOpacity':
+                    logic.setLabelOpacity(value);
+                    break;
+                case 'labelStyle':
+                    logic.setLabelStyle('screenshot', value);
+                    break;
+                case 'liveLabelStyle':
+                    logic.setLabelStyle('live', value);
                     break;
                 case 'groupingPower':
                     logic.setGroupingPower(value);

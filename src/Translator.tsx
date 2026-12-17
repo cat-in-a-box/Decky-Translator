@@ -6,6 +6,7 @@ import { TextRecognizer, TextRegion, NetworkError, ApiKeyError, RateLimitError, 
 import { TextTranslator } from "./TextTranslator";
 import { Input, InputMode, ActionType, ProgressInfo, inputModeButtons } from "./Input";
 import { ImageState, ControlHint, rectTouchesBlocks } from "./Overlay";
+import type { LabelStyle } from "./LabelLook";
 import { logger } from "./Logger";
 
 // Screenshot response interface
@@ -1238,6 +1239,7 @@ export class GameTranslatorLogic {
 
     setTargetLanguage = (language: string): void => {
         this.textTranslator.setTargetLanguage(language);
+        this.imageState.setLabelLanguage(language);
     }
 
     getTargetLanguage = (): string => {
@@ -1301,6 +1303,14 @@ export class GameTranslatorLogic {
 
     setFontScale = (scale: number): void => {
         this.imageState.setFontScale(scale);
+    }
+
+    setLabelOpacity = (percent: number): void => {
+        this.imageState.setLabelOpacity(Math.max(0, Math.min(100, percent)) / 100);
+    }
+
+    setLabelStyle = (mode: 'screenshot' | 'live', style: LabelStyle): void => {
+        this.imageState.setLabelStyle(mode, style);
     }
 
     setAllowLabelGrowth = (allow: boolean): void => {

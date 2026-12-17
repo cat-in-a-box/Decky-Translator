@@ -3,6 +3,7 @@
 import { call } from "@decky/api";
 import { TextRegion, NetworkError, ApiKeyError, RateLimitError, ModelNotAvailableError, ErrorResponse } from "./TextRecognizer";
 import { logger } from "./Logger";
+import type { LabelLook } from "./LabelLook";
 
 // Type guard to check if response is an error
 function isErrorResponse(value: unknown): value is ErrorResponse {
@@ -14,6 +15,16 @@ export interface TranslatedRegion extends TextRegion {
     translatedText: string;
     // Live mode: box detected by OCR, translation still in flight -- rendered as a skeleton.
     pending?: boolean;
+    // Live mode: id under which the capture helper follows this label's strokes on screen.
+    liveId?: number;
+    // Live mode: stays the same when the label takes the strokes of a newer read, so the page keeps its element.
+    labelKey?: number;
+    // Live mode: the text is no longer on screen, so the label is not drawn.
+    lost?: boolean;
+    // Live mode: the translation says the same as the screen, so nothing is drawn over it.
+    silent?: boolean;
+    // Colours sampled where the text stood.
+    look?: LabelLook | null;
 }
 
 export class TextTranslator {

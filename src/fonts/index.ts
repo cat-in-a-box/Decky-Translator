@@ -5,6 +5,7 @@ export { WEB_FONTS, LANGUAGE_WEB_FONTS, getWebFontsForLanguage, isWebFont, loadG
 export {
     DEFAULT_TRANSLATED_FONT_FAMILY,
     resolveFontStyleCSS,
+    autoFont,
     quoteFontName,
     LOCAL_FONT_CANDIDATES,
     detectAvailableFonts,

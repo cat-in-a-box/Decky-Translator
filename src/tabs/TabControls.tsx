@@ -50,11 +50,19 @@ const secondaryButtonOptions = [
 ];
 
 const translatedTextAlignmentOptions = [
+    { label: "Auto", data: 'auto' },
     { label: "Left", data: 'left' },
     { label: "Right", data: 'right' },
     { label: "Center", data: 'center' },
     { label: "Stretch", data: 'justify' }
 ];
+
+const liveLabelStyleOptions = [
+    { label: "Frosted Glass", data: 'glass' },
+    { label: "Solid Color", data: 'solid' }
+];
+// Only a screenshot stands still, so only there the original text can be erased.
+const labelStyleOptions = [{ label: "No Background", data: 'none' }, ...liveLabelStyleOptions];
 
 const fontStyleLabels: Record<string, string> = {
     normal: 'Normal',
@@ -610,6 +618,44 @@ export const TabControls: VFC<TabControlsProps> = ({ inputDiagnostics }) => {
                 </PanelSectionRow>
 
                 <PanelSectionRow>
+                    <DropdownItem
+                        layout="below"
+                        label="Label Background in Screenshot Mode"
+                        description="What is behind translated text over a picture. On an even background a label always takes the color of that background"
+                        rgOptions={labelStyleOptions}
+                        selectedOption={settings.labelStyle}
+                        onChange={(option) => updateSetting('labelStyle', option.data, 'Label background')}
+                    />
+                </PanelSectionRow>
+
+                <PanelSectionRow>
+                    <DropdownItem
+                        layout="below"
+                        label="Label Background in Live Mode"
+                        description="Frosted glass shows the blurred game behind the text"
+                        rgOptions={liveLabelStyleOptions}
+                        selectedOption={settings.liveLabelStyle}
+                        onChange={(option) => updateSetting('liveLabelStyle', option.data, 'Live label background')}
+                    />
+                </PanelSectionRow>
+
+                <PanelSectionRow>
+                    <SliderField
+                        value={settings.labelOpacity}
+                        max={100}
+                        min={20}
+                        step={10}
+                        label="Label Background Opacity"
+                        description="Lower it to let the game show through behind translated text. The text itself stays solid"
+                        showValue={true}
+                        valueSuffix="%"
+                        onChange={(value) => {
+                            updateSetting('labelOpacity', Math.round(value), 'Label opacity');
+                        }}
+                    />
+                </PanelSectionRow>
+
+                <PanelSectionRow>
                     <SliderField
                         value={settings.groupingPower}
                         min={0.25}
@@ -706,7 +752,7 @@ export const TabControls: VFC<TabControlsProps> = ({ inputDiagnostics }) => {
                     <ToggleField
                         checked={settings.allowLabelGrowth}
                         label="Allow Labels to Expand"
-                        description="Let translated labels grow wider if the text doesn't fit the original box"
+                        description="Off: a label grows only as far as the background under its text goes, so it stays inside its bubble, button or panel. On: it may take any free room around it"
                         onChange={(value) => {
                             updateSetting('allowLabelGrowth', value, 'Allow label growth');
                         }}
