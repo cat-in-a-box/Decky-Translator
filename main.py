@@ -1595,28 +1595,23 @@ def get_cmd_output(cmd, log=True):
 
 
 def get_all_children(pid: int) -> list[str]:
-    pids = []
-    tmpPids = [str(pid)]
     try:
-        while tmpPids:
-            ppid = tmpPids.pop(0)
-            cmd = ["ps", "--ppid", ppid, "-o", "pid="]
-            with subprocess.Popen(cmd, stdout=subprocess.PIPE) as p:
-                lines = p.stdout.readlines()
-
-            for chldPid in lines:
-                if isinstance(chldPid, bytes):
-                    chldPid = chldPid.decode('utf-8')
-                chldPid = chldPid.strip()
-                if not chldPid:
-                    continue
-                pids.append(chldPid)
-                tmpPids.append(chldPid)
-
-        return pids
+        # One listing for all, because asking ps about every process on its own would delay the pause.
+        listing = subprocess.run(["ps", "-eo", "pid=,ppid="], stdout=subprocess.PIPE, text=True).stdout
     except Exception as e:
         logger.error(f"Error finding child processes for pid {pid}: {e}")
-        return pids
+        return []
+    children = {}
+    for line in listing.splitlines():
+        child, parent = line.split()
+        children.setdefault(parent, []).append(child)
+    pids = []
+    parents = [str(pid)]
+    while parents:
+        found = children.get(parents.pop(0), [])
+        pids += found
+        parents += found
+    return pids
 
 
 def signal_pids(pids, sig):
@@ -2964,7 +2959,11 @@ class Plugin:
         if not pid:
             logger.warning(f"No process to pause for AppId={appid}")
             return False
-        pids = [pid, *(int(p) for p in get_all_children(pid))]
+        children = get_all_children(pid)
+        if not children:
+            logger.warning(f"Nothing runs under pid {pid}, the game of AppId={appid} was not found")
+            return False
+        pids = [pid, *(int(p) for p in children)]
         self._stopped_pids = self._stopped_pids + pids
         stopped = signal_pids(pids, signal.SIGSTOP)
         logger.info(f"Paused AppId={appid}: {stopped} of {len(pids)} processes")
@@ -3006,13 +3005,14 @@ class Plugin:
     async def pid_from_appid(self, appid: int) -> int:
         pid = ""
         try:
-            cmd = ["pgrep", "--full", "--oldest", f"/reaper\\s.*\\bAppId={appid}\\b"]
+            # Steam starts games through helpers that carry this whole command in their own arguments, so only the program name counts.
+            cmd = ["pgrep", "--full", "--oldest", f"^[^ ]*/reaper\\s.*\\bAppId={appid}\\b"]
             with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as p:
                 stdout, stderr = p.communicate()
                 pid = stdout.strip()
 
             if not pid:
-                cmd = ["pgrep", "-f", f"GameId={appid}"]
+                cmd = ["pgrep", "--full", "--oldest", f"GameId={appid}"]
                 with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as p:
                     stdout, stderr = p.communicate()
                     pid = stdout.strip()
