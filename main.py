@@ -1251,9 +1251,11 @@ class ButtonCalibrator:
         self._controller_state_fn = controller_state_fn
         self._evdev_devices = {}
         self._baseline_keys = set()
+        self._resting_pads = set()
 
     def start(self):
         self._teardown()
+        self._resting_pads = set(self._controller_state_fn()) & self._PAD_TOUCH_TOKENS
         with self.lock:
             self.phase = "WAITING"
             self.detected = None
@@ -1411,6 +1413,9 @@ class ButtonCalibrator:
         except Exception:
             tokens = set()
         tokens.discard("CUSTOM_SHORTCUT")
+        # A thumb that was already on a pad when the window opened is not a choice, so the pad counts only once it was let go.
+        self._resting_pads &= tokens
+        tokens -= self._resting_pads
         # A thumb resting on a pad during calibration would otherwise end up inside the binding.
         if tokens - self._PAD_TOUCH_TOKENS:
             tokens -= self._PAD_TOUCH_TOKENS
