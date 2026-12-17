@@ -2231,7 +2231,7 @@ class Plugin:
                     await asyncio.to_thread(self._provider_manager.set_capture_persistent_mode, False, apply_to_provider=True)
                     await asyncio.to_thread(self._provider_manager.stop_capture_worker)
                     # A tick cancelled mid-flight can leave the last live frame behind.
-                    for name in ("live_capture.png", "live_capture.dtraw", "base_plane.png"):
+                    for name in ("live_capture.png", "live_capture.jpg", "live_capture.dtraw", "base_plane.png"):
                         try:
                             os.remove(f"{self._screenshotPath}/{name}")
                         except OSError:
@@ -2270,11 +2270,51 @@ class Plugin:
 
     # Called after live labels repaint so the repaint itself doesn't register as motion.
     async def notify_live_labels_updated(self) -> bool:
-        self._live_warmup = self._LIVE_WARMUP_TICKS
         self._live_in_motion = False
         self._live_motion_ticks = 0
         self._live_stable_count = 0
+        # Game-only frames never show our labels, so the gate can compare against the frame OCR read and see what changed since.
+        if (self._provider_manager and self._provider_manager.capture_live_ready()
+                and self._live_sig_at_capture is not None):
+            self._live_anchor_sig = self._live_sig_at_capture
+            self._live_prev_sig = self._live_sig_at_capture
+            self._live_warmup = 0
+        else:
+            self._live_warmup = self._LIVE_WARMUP_TICKS
         return True
+
+    # labels: [[id, left, top, right, bottom], ...] in frame pixels. Returns {id: percent of the label's strokes still on screen}.
+    async def sync_live_labels(self, labels: list, with_backdrop: bool = False):
+        try:
+            if not self._provider_manager or not self._provider_manager.capture_live_ready():
+                return None
+            self._live_last_activity = time.monotonic()
+            rows = [tuple(int(v) for v in row[:5]) for row in labels if len(row) >= 5]
+            ink = await asyncio.to_thread(self._provider_manager.sync_live_labels, rows)
+            if ink is None:
+                return None
+            return {
+                "ink": ink,
+                "looks": self._provider_manager.live_label_looks(),
+                "backdrop": self._provider_manager.live_backdrop() if with_backdrop else None,
+            }
+        except Exception as e:
+            logger.error(f"sync_live_labels error: {e}")
+            return None
+
+    async def live_label_ink(self):
+        try:
+            if not self._provider_manager or not self._provider_manager.capture_live_ready():
+                return None
+            self._live_last_activity = time.monotonic()
+            res = {"ink": self._provider_manager.live_label_ink()}
+            hint = self._provider_manager.live_new_text_box()
+            if hint:
+                res["new_box"], res["width"], res["height"] = hint
+            return res
+        except Exception as e:
+            logger.error(f"live_label_ink error: {e}")
+            return None
 
     @staticmethod
     def _changed_blocks(a: bytes, b: bytes) -> list:
@@ -2399,10 +2439,19 @@ class Plugin:
                 cur_sig, frame_stamp = frame
                 # Same worker frame as the previous tick carries no new information.
                 if frame_stamp == self._live_last_frame_stamp:
-                    return {"path": "", "motion": "pending"}
-                self._live_last_frame_stamp = frame_stamp
-                res = self._classify_quick_with_sig(cur_sig)
+                    res = {"motion": "pending"}
+                else:
+                    self._live_last_frame_stamp = frame_stamp
+                    res = self._classify_quick_with_sig(cur_sig)
                 res["path"] = ""
+                ink = self._provider_manager.live_label_ink()
+                if ink:
+                    res["ink"] = ink
+                if self._provider_manager.live_new_text():
+                    res["new_text"] = True
+                    hint = self._provider_manager.live_new_text_box()
+                    if hint:
+                        res["new_box"], res["width"], res["height"] = hint
                 return res
 
             # Poll: skip capture+OCR when the game-only signature barely moved since the last capture.
@@ -2434,12 +2483,18 @@ class Plugin:
             xdg_runtime = find_runtime_dir()
 
             if mode == "clean":
+                if self._provider_manager:
+                    # Labels read from a frame the helper did not capture cannot be followed.
+                    await asyncio.to_thread(self._provider_manager.wait_capture_live)
                 # The pipewire helper serves the newest game-only frame straight from memory.
                 if self._provider_manager and self._provider_manager.capture_live_ready():
                     # Raw RGBA lets the Screen AI worker skip PNG decode; cloud OCR gets a compressed PNG made from it.
                     capture_path = screenshot_path
-                    compress_for_cloud = self._ocr_provider in ("googlecloud", "gemini_vision", "ocrspace")
-                    if self._ocr_provider == "chromescreenai" or compress_for_cloud:
+                    compress_for_cloud = self._ocr_provider in ("gemini_vision", "ocrspace")
+                    if self._ocr_provider == "googlecloud":
+                        # Vision reads JPEG as well as PNG, and the upload is about five times smaller.
+                        capture_path = screenshot_path[:-4] + ".jpg"
+                    elif self._ocr_provider == "chromescreenai" or compress_for_cloud:
                         capture_path = screenshot_path[:-4] + ".dtraw"
                     res = await asyncio.to_thread(
                         self._provider_manager.capture_live_frame, capture_path
@@ -2451,12 +2506,14 @@ class Plugin:
                         cur_sig = frame[0] if frame else None
                         self._live_sig_at_capture = cur_sig
                         result_path = screenshot_path if compress_for_cloud else capture_path
+                        # How much of each label's rect still looks as it did when the label was read.
+                        same = self._provider_manager.live_label_same()
                         if frame_seq == self._live_last_capture_seq:
                             # The previous OCR deleted the cloud PNG, and a frontend with dirty labels re-reads this frame.
                             if compress_for_cloud and not os.path.exists(screenshot_path):
                                 if await asyncio.to_thread(dtraw_to_png, capture_path, screenshot_path, 1) is None:
                                     return {"path": "", "base64": ""}
-                            return {"path": result_path, "width": width, "height": height, "unchanged": True}
+                            return {"path": result_path, "width": width, "height": height, "unchanged": True, "same": same}
                         encoded = True
                         if compress_for_cloud:
                             # The helper's own PNG is uncompressed, about 3 MB at 1280x800, too much to upload every phase 2.
@@ -2465,7 +2522,7 @@ class Plugin:
                             self._live_last_capture_seq = frame_seq
                             # Per-block change info lets the frontend ignore OCR noise on pixel-stable areas.
                             changed = self._changed_blocks(prev_sig, cur_sig) if (prev_sig and cur_sig) else None
-                            return {"path": result_path, "width": width, "height": height, "changed_blocks": changed}
+                            return {"path": result_path, "width": width, "height": height, "changed_blocks": changed, "same": same}
                     logger.warning("pipewire capture failed, falling back to screenshot")
 
                 env = system_binary_env()
@@ -4107,7 +4164,7 @@ class Plugin:
             if self._provider_manager:
                 self._provider_manager.shutdown()
 
-            for name in ("live_capture.png", "live_capture.dtraw", "base_plane.png"):
+            for name in ("live_capture.png", "live_capture.jpg", "live_capture.dtraw", "base_plane.png"):
                 try:
                     os.remove(f"{self._screenshotPath}/{name}")
                 except OSError:

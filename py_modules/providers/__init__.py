@@ -355,8 +355,35 @@ class ProviderManager:
     def capture_live_ready(self) -> bool:
         return self._pw_capture.is_locked() and self._pw_capture.get_hash() is not None
 
+    def wait_capture_live(self) -> None:
+        self._pw_capture.wait_first_frame()
+
     def capture_live_frame(self, path: str):
         return self._pw_capture.capture_frame(path)
+
+    def sync_live_labels(self, labels):
+        return self._pw_capture.sync_labels(labels)
+
+    def live_label_ink(self):
+        return self._pw_capture.get_ink()
+
+    def live_label_same(self):
+        return self._pw_capture.get_same()
+
+    def live_label_looks(self):
+        return self._pw_capture.get_looks()
+
+    def live_backdrop(self):
+        return self._pw_capture.get_backdrop()
+
+    def live_new_text(self):
+        return self._pw_capture.new_text_seen()
+
+    def live_new_text_box(self):
+        """Frame-pixel box of the new text and the frame size, or None."""
+        box = self._pw_capture.new_text_box()
+        width, height = self._pw_capture.frame_size()
+        return (box, width, height) if box and width > 0 and height > 0 else None
 
     def set_ct2_persistent_mode(
         self, enabled: bool, apply_to_provider: bool = True
