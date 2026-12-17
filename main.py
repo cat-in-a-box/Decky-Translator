@@ -94,7 +94,7 @@ import requests
 
 # Import provider system
 from providers import ProviderManager, TextRegion, NetworkError, ApiKeyError, RateLimitError
-from providers.capture_provider import find_runtime_dir
+from providers.capture_provider import GAMESCOPE_SOURCE, find_runtime_dir, system_binary_env
 from providers.gemini_vision import DEFAULT_MODEL as GEMINI_DEFAULT_MODEL
 from providers.translation_cache import TranslationCache, PROVIDER_TIERS, normalize
 from providers.translation_postprocess import split_units, assemble, finalize
@@ -1806,17 +1806,9 @@ class Plugin:
             return result
         return {}
 
-    def _clean_system_binary_env(self, env):
-        clean = dict(env)
-        for k in ("LD_LIBRARY_PATH", "LD_PRELOAD", "PYTHONHOME", "PYTHONPATH", "_MEIPASS", "_MEIPASS2"):
-            clean.pop(k, None)
-        orig = env.get("LD_LIBRARY_PATH_ORIG")
-        if orig:
-            clean["LD_LIBRARY_PATH"] = orig
-        return clean
-
     async def _select_capture_backend(self, env):
-        has_video_source = False
+        # Webcams are Video/Source nodes too, so only gamescope's own name will do.
+        has_gamescope = False
         try:
             proc = await asyncio.create_subprocess_exec(
                 '/usr/bin/pw-dump', stdout=PIPE, stderr=PIPE, env=env
@@ -1825,13 +1817,13 @@ class Plugin:
             nodes = json.loads(out)
             for n in nodes:
                 props = (n.get('info') or {}).get('props') or {}
-                if props.get('media.class') == 'Video/Source':
-                    has_video_source = True
+                if props.get('media.class') == 'Video/Source' and props.get('node.name') == 'gamescope':
+                    has_gamescope = True
                     break
         except Exception as e:
             logger.warning(f"pw-dump backend probe failed: {e}")
 
-        if has_video_source:
+        if has_gamescope:
             backend = "pipewire"
         elif "KDE" in env.get("XDG_CURRENT_DESKTOP", "") and os.path.exists("/usr/bin/spectacle"):
             backend = "spectacle"
@@ -1850,24 +1842,17 @@ class Plugin:
             )
             out, _ = await asyncio.wait_for(proc.communicate(), timeout=2.0)
             nodes = json.loads(out)
-            gamescope_dims = None
-            first_dims = None
             for n in nodes:
                 info = n.get('info') or {}
                 props = info.get('props') or {}
-                if props.get('media.class') != 'Video/Source':
+                if props.get('media.class') != 'Video/Source' or props.get('node.name') != 'gamescope':
                     continue
                 for fmt in (info.get('params') or {}).get('EnumFormat', []):
                     sz = fmt.get('size') or {}
                     w, h = sz.get('width'), sz.get('height')
-                    if not (w and h):
-                        continue
-                    if props.get('node.name') == 'gamescope':
-                        gamescope_dims = (w, h)
-                    if first_dims is None:
-                        first_dims = (w, h)
-                    break
-            return gamescope_dims or first_dims
+                    if w and h:
+                        return (w, h)
+            return None
         except Exception as e:
             logger.warning(f"pw-dump dimension probe failed: {e}")
             return None
@@ -2356,10 +2341,10 @@ class Plugin:
         try:
             proc = await asyncio.create_subprocess_exec(
                 gamescopectl, 'screenshot', capture_path,
-                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.DEVNULL, stderr=PIPE,
                 env=env,
             )
-            await asyncio.wait_for(proc.wait(), timeout=2.0)
+            _, err = await asyncio.wait_for(proc.communicate(), timeout=2.0)
         except Exception as e:
             logger.error(f"gamescopectl screenshot failed: {e}")
             if proc is not None and proc.returncode is None:
@@ -2369,7 +2354,7 @@ class Plugin:
                     pass
             return False
         if proc.returncode != 0:
-            logger.warning(f"gamescopectl screenshot exited with {proc.returncode} (gamescope not reachable?)")
+            logger.warning(f"gamescopectl screenshot exited with {proc.returncode}: {err.decode(errors='ignore').strip()[-300:]}")
             return False
 
         # gamescopectl returns before the PNG lands; the IEND trailer marks a complete file.
@@ -2483,7 +2468,7 @@ class Plugin:
                             return {"path": result_path, "width": width, "height": height, "changed_blocks": changed}
                     logger.warning("pipewire capture failed, falling back to screenshot")
 
-                env = os.environ.copy()
+                env = system_binary_env()
                 env.setdefault("XDG_RUNTIME_DIR", xdg_runtime)
                 ok = await self._capture_base_plane(env, screenshot_path)
                 if not ok:
@@ -2512,6 +2497,7 @@ class Plugin:
                 env = os.environ.copy()
                 for k, v in self._session_env.items():
                     env.setdefault(k, v)
+                env = system_binary_env(env)
                 env.setdefault("XDG_RUNTIME_DIR", xdg_runtime)
                 env.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path={xdg_runtime}/bus")
                 env.setdefault("WAYLAND_DISPLAY", "wayland-0")
@@ -2564,7 +2550,7 @@ class Plugin:
             try:
                 probe = await asyncio.create_subprocess_exec(
                     '/usr/bin/gst-inspect-1.0', '--exists', 'pngenc',
-                    stdout=PIPE, stderr=PIPE
+                    stdout=PIPE, stderr=PIPE, env=env
                 )
                 await asyncio.wait_for(probe.communicate(), timeout=2.0)
                 self._has_pngenc = (probe.returncode == 0)
@@ -2578,29 +2564,16 @@ class Plugin:
                 self._fallback_dims = await self._probe_fallback_dims(env)
                 logger.info(f"Fallback capture dims: {self._fallback_dims}")
             if self._fallback_dims is None:
-                logger.error("Cannot run Pillow fallback: pw-dump did not return a Video/Source resolution")
+                logger.error("Cannot run Pillow fallback: pw-dump did not return gamescope's resolution")
                 return {"path": "", "base64": ""}
 
         if self._has_pngenc:
-            cmd = (
-                f"GST_PLUGIN_PATH={GSTPLUGINSPATH} "
-                f"LD_LIBRARY_PATH={DEPSPATH} "
-                f"gst-launch-1.0 -e "
-                f"pipewiresrc do-timestamp=true num-buffers=5 ! "
-                f"videoconvert ! "
-                f"pngenc snapshot=true ! "
-                f"filesink location=\"{screenshot_path}\""
-            )
+            cmd = ['gst-launch-1.0', '-e', *GAMESCOPE_SOURCE, 'do-timestamp=true', 'num-buffers=5', '!',
+                   'videoconvert', '!', 'pngenc', 'snapshot=true', '!', 'filesink', f'location={screenshot_path}']
         else:
-            cmd = (
-                f"GST_PLUGIN_PATH={GSTPLUGINSPATH} "
-                f"LD_LIBRARY_PATH={DEPSPATH} "
-                f"gst-launch-1.0 -q -e "
-                f"pipewiresrc do-timestamp=true num-buffers={FALLBACK_NUM_BUFFERS} ! "
-                f"videoconvert ! video/x-raw,format=RGB ! "
-                f"fdsink fd=1"
-            )
-        logger.debug(f"GStreamer command: {cmd}")
+            cmd = ['gst-launch-1.0', '-q', '-e', *GAMESCOPE_SOURCE, 'do-timestamp=true', f'num-buffers={FALLBACK_NUM_BUFFERS}', '!',
+                   'videoconvert', '!', 'video/x-raw,format=RGB', '!', 'fdsink', 'fd=1']
+        logger.debug(f"GStreamer command: {' '.join(cmd)}")
 
         # Set when pipewire delivered nothing or only a flat frame; gamescopectl then takes the shot instead.
         no_frames = False
@@ -2617,44 +2590,7 @@ class Plugin:
                 except OSError as e:
                     logger.warning(f"Could not remove stale screenshot file: {e}")
 
-            if self._has_pngenc:
-                proc = await asyncio.create_subprocess_exec(
-                    'gst-launch-1.0',
-                    '-e',
-                    'pipewiresrc',
-                    'do-timestamp=true',
-                    'num-buffers=5',
-                    '!',
-                    'videoconvert',
-                    '!',
-                    'pngenc',
-                    'snapshot=true',
-                    '!',
-                    'filesink',
-                    f'location={screenshot_path}',
-                    stdout=PIPE,
-                    stderr=PIPE,
-                    env=env
-                )
-            else:
-                proc = await asyncio.create_subprocess_exec(
-                    'gst-launch-1.0',
-                    '-q',
-                    '-e',
-                    'pipewiresrc',
-                    'do-timestamp=true',
-                    f'num-buffers={FALLBACK_NUM_BUFFERS}',
-                    '!',
-                    'videoconvert',
-                    '!',
-                    'video/x-raw,format=RGB',
-                    '!',
-                    'fdsink',
-                    'fd=1',
-                    stdout=PIPE,
-                    stderr=PIPE,
-                    env=env
-                )
+            proc = await asyncio.create_subprocess_exec(*cmd, stdout=PIPE, stderr=PIPE, env=env)
 
             timed_out = False
             try:
@@ -2746,7 +2682,7 @@ class Plugin:
             why = "no frames from pipewire" if no_frames else "flat frame from pipewire"
             logger.info(f"{why}, taking a base-plane screenshot instead")
             # Same plain env the live path hands gamescopectl, without the gst library overrides.
-            base_env = os.environ.copy()
+            base_env = system_binary_env()
             base_env["XDG_RUNTIME_DIR"] = env.get("XDG_RUNTIME_DIR") or find_runtime_dir()
             if await self._capture_base_plane(base_env, screenshot_path):
                 base64_data = get_base64_image(screenshot_path)
@@ -2770,8 +2706,6 @@ class Plugin:
         return {"path": "", "base64": ""}
 
     async def _take_screenshot_spectacle(self, env, screenshot_path, MIN_VALID_SIZE):
-        # PyInstaller injects LD_LIBRARY_PATH=/tmp/_MEIxxx/ which has older libs that break Qt-linked binaries.
-        env = self._clean_system_binary_env(env)
         proc = await asyncio.create_subprocess_exec(
             '/usr/bin/spectacle', '-b', '-n', '-f', '-o', screenshot_path,
             stdout=PIPE, stderr=PIPE, env=env
@@ -2807,7 +2741,6 @@ class Plugin:
 
     async def _take_screenshot_portal(self, env, screenshot_path, MIN_VALID_SIZE):
         # Result arrives as a Request.Response signal; start gdbus monitor before issuing the call to avoid a race.
-        env = self._clean_system_binary_env(env)
         handle_token = f"deckytr_{int(time.time() * 1000)}"
 
         # stdbuf -oL: gdbus block-buffers when stdout is a pipe, so the Response signal stays unread until exit.

@@ -8,7 +8,7 @@ import time
 from collections import deque
 from typing import Optional, Tuple
 
-from .capture_provider import find_runtime_dir
+from .capture_provider import find_runtime_dir, system_binary_env
 
 logger = logging.getLogger(__name__)
 
@@ -45,7 +45,7 @@ class PipewireCaptureProvider:
             if not os.path.exists(binp):
                 logger.info("[pwcap] helper binary not present, using legacy capture")
                 return False
-            env = os.environ.copy()
+            env = system_binary_env()
             env["XDG_RUNTIME_DIR"] = find_runtime_dir()
             self._appid = int(appid or 0)
             self._sig = None

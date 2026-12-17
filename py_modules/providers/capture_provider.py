@@ -36,6 +36,20 @@ def find_runtime_dir() -> str:
     return "/run/user/1000"
 
 
+def system_binary_env(env=None) -> dict:
+    """Environment for programs of the distro: Decky's own library path breaks those that need a newer libstdc++."""
+    env = dict(os.environ if env is None else env)
+    for k in ("LD_LIBRARY_PATH", "LD_PRELOAD", "PYTHONHOME", "PYTHONPATH", "_MEIPASS", "_MEIPASS2"):
+        env.pop(k, None)
+    if env.get("LD_LIBRARY_PATH_ORIG"):
+        env["LD_LIBRARY_PATH"] = env["LD_LIBRARY_PATH_ORIG"]
+    return env
+
+
+# dont-fallback keeps a webcam out, linger keeps the stream alive while the session manager loses sight of gamescope.
+GAMESCOPE_SOURCE = ["pipewiresrc", "target-object=gamescope", "stream-properties=props,node.dont-fallback=(string)true,node.linger=(string)true"]
+
+
 class CaptureProvider:
     """Long-lived gst-launch pipeline; block signatures served from disk on demand."""
 
@@ -50,7 +64,7 @@ class CaptureProvider:
         self._max_worker_exits = 3
 
     def _build_env(self) -> dict:
-        env = os.environ.copy()
+        env = system_binary_env()
         env["XDG_RUNTIME_DIR"] = find_runtime_dir()
         env["XDG_SESSION_TYPE"] = "wayland"
         env.setdefault("HOME", os.environ.get("HOME", "/home/deck"))
@@ -119,7 +133,7 @@ class CaptureProvider:
 
             cmd = [
                 'gst-launch-1.0', '-q',
-                'pipewiresrc', 'do-timestamp=true', '!',
+                *GAMESCOPE_SOURCE, 'do-timestamp=true', '!',
                 'videoconvert', '!',
                 'videorate', '!',
                 'video/x-raw,framerate=30/1', '!',
