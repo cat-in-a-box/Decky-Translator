@@ -12,6 +12,7 @@ import time
 from typing import List, Optional
 
 from .base import OCRProvider, ProviderType, TextRegion
+from .ocr_text_filter import language_scripts
 from . import python_runtime
 
 logger = logging.getLogger(__name__)
@@ -26,6 +27,9 @@ _WORKER_ENV_STRIP = (
     "VECLIB_MAXIMUM_THREADS",
     "NUMEXPR_NUM_THREADS",
 )
+
+
+_LIGHT_MODEL_SCRIPTS = frozenset({"latin", "cyrillic"})
 
 
 class ChromeScreenAIProvider(OCRProvider):
@@ -58,6 +62,7 @@ class ChromeScreenAIProvider(OCRProvider):
 
         self._persistent_mode = False
         self._light_mode = False
+        self._light_wanted = False
         self._worker_proc: Optional[subprocess.Popen] = None
         self._worker_lock = threading.Lock()
 
@@ -297,7 +302,11 @@ class ChromeScreenAIProvider(OCRProvider):
 
     # Chromium's smaller/faster OCR model for live translation
     def set_light_mode(self, enabled: bool) -> None:
-        enabled = bool(enabled)
+        self._light_wanted = bool(enabled)
+        if not self._light_wanted:
+            self._apply_light(False)
+
+    def _apply_light(self, enabled: bool) -> None:
         if self._light_mode == enabled:
             return
         self._light_mode = enabled
@@ -323,7 +332,10 @@ class ChromeScreenAIProvider(OCRProvider):
             return []
 
         if self._persistent_mode:
-            # In a thread: a read takes up to a second, and the plugin answers no other call while its loop waits.
+            # The light model turns every other script into Latin lookalikes.
+            scripts = language_scripts(language)
+            self._apply_light(self._light_wanted and scripts is not None and scripts <= _LIGHT_MODEL_SCRIPTS)
+            # In a thread, because the plugin answers no other call while its loop waits for a read.
             result = await asyncio.to_thread(self._recognize_via_worker, image_data, source_path)
             if result is not None:
                 return result

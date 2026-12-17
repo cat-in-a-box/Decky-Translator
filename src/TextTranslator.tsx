@@ -19,10 +19,35 @@ export interface TranslatedRegion extends TextRegion {
     liveId?: number;
     // Live mode: stays the same when the label takes the strokes of a newer read, so the page keeps its element.
     labelKey?: number;
+    // Live mode: the helper can follow this label, false leaves it to the coarse block signal.
+    tracked?: boolean;
     // Live mode: the text is no longer on screen, so the label is not drawn.
     lost?: boolean;
+    // Live mode: when the text's strokes went missing.
+    lostAt?: number;
+    // Live mode: times the strokes went missing while the text stayed.
+    inkFlaps?: number;
+    // Live mode: the helper never saw this text, so only reads can vouch for it.
+    unseen?: boolean;
+    // Live mode: reads in a row that found nothing where this label sits.
+    misses?: number;
+    // Live mode: the last read found the same words with other numbers on this label's place.
+    renumbered?: boolean;
+    // Live mode: reads in a row that left out the number at the edge of this label's text.
+    numberMisses?: number;
+    // Live mode: box of the last read, when it was a little off this label's own.
+    reread?: TextRegion['rect'];
     // Live mode: the translation says the same as the screen, so nothing is drawn over it.
     silent?: boolean;
+    // Live mode: the line grew and its own translation is on the way, so this one is of the shorter read.
+    carried?: boolean;
+    // Live mode: the text moves on screen, so its strokes cannot be followed and only reads vouch for it.
+    adrift?: boolean;
+    // The translator gave nothing back for this text, so translatedText is the source.
+    failed?: boolean;
+    // Live mode: failed requests so far, and when to ask again.
+    tries?: number;
+    retryAt?: number;
     // Colours sampled where the text stood.
     look?: LabelLook | null;
 }
@@ -120,7 +145,8 @@ export class TextTranslator {
                     // Return original text on error
                     return textRegions.map(region => ({
                         ...region,
-                        translatedText: region.text
+                        translatedText: region.text,
+                        failed: true
                     }));
                 }
 
@@ -132,7 +158,8 @@ export class TextTranslator {
             // If translation fails, at least return the original text
             return textRegions.map(region => ({
                 ...region,
-                translatedText: region.text
+                translatedText: region.text,
+                failed: true
             }));
         } catch (error) {
             // Re-throw known errors to be handled by caller

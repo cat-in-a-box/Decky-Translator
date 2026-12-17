@@ -2002,6 +2002,8 @@ class Plugin:
                 pass  # frontend-only, just persist to settings file
             elif key == "allow_label_growth":
                 pass  # frontend-only, just persist to settings file
+            elif key == "live_keep_translation":
+                pass  # frontend-only, just persist to settings file
             elif key == "translated_text_alignment":
                 pass  # frontend-only, just persist to settings file
             elif key == "translated_text_font_family":
@@ -2139,11 +2141,14 @@ class Plugin:
                 "translated_text_font_style": self._settings.get_setting("translated_text_font_style", "normal"),
                 "hide_identical_translations": self._settings.get_setting("hide_identical_translations", False),
                 "allow_label_growth": self._settings.get_setting("allow_label_growth", False),
+                "live_keep_translation": self._settings.get_setting("live_keep_translation", False),
                 "custom_recognition_settings": self._settings.get_setting("custom_recognition_settings", False),
                 "translation_cache_enabled": self._translation_cache_enabled,
                 "custom_binding": self._settings.get_setting("custom_binding", None),
                 # No UI toggle and no default written to the file: the dictionary stays hidden unless set by hand.
                 "dictionary_enabled": self._settings.get_setting("dictionary_enabled", False),
+                # Also set by hand only: test hooks for live mode.
+                "live_debug": self._settings.get_setting("live_debug", False),
             }
             return settings
         except Exception as e:

@@ -9,6 +9,8 @@ import {
     textIsLight, turnedRect,
 } from "./LabelLook";
 import type { Backdrop, LabelLook, LabelSpot, LabelStyle, LayoutMemory, Measure } from "./LabelLook";
+import { applyLabelInk, rectTouchesBlocks } from "./LiveLabels";
+import type { LabelPercents } from "./LiveLabels";
 import { CompositionRequest, UIComposition } from "./UIComposition";
 import { logger } from "./Logger";
 import { autoFont, buildTranslatedFontFamily, ensureFontLoaded, resolveFontStyleCSS } from "./fonts";
@@ -21,17 +23,6 @@ export type WordPick = { word: string; translation: string };
 // Words a learner would look up: letters and digits, with inner apostrophes and hyphens kept and surrounding punctuation dropped.
 export const tokenizeWords = (text: string): string[] =>
     (text.match(/[\p{L}\p{N}]+(?:['’\-][\p{L}\p{N}]+)*/gu) || []).filter(t => /\p{L}/u.test(t));
-
-export function rectTouchesBlocks(rect: TranslatedRegion['rect'], blocks: number[], dims: { width: number; height: number }): boolean {
-    const G = 16;
-    const bw = dims.width / G;
-    const bh = dims.height / G;
-    return blocks.some(b => {
-        const bx = (b % G) * bw;
-        const by = Math.floor(b / G) * bh;
-        return rect.left < bx + bw && rect.right > bx && rect.top < by + bh && rect.bottom > by;
-    });
-}
 
 // One row of the hidden-labels reminder: the button to press, how long to hold it, and what it does.
 export type ControlHint = { key: string; holdSeconds?: number; action: string };
@@ -89,6 +80,8 @@ interface ShotLook {
 }
 const NO_SHOT: ShotLook = { looks: [], backdrop: null };
 
+// Frame-pixel box of text the capture helper saw before OCR has read it.
+export type LiveHint = TranslatedRegion['rect'];
 
 // Enhanced ImageState to handle translated text regions
 export class ImageState {
@@ -117,16 +110,17 @@ export class ImageState {
     private liveFrameDims: { width: number; height: number } | null = null;
     private labelsStale: boolean = false;
     private liveStatus: 'starting' | 'on' | null = null;
+    private liveHint: LiveHint | null = null;
     private userHidden: boolean = false;
     private dictionaryEnabled: boolean = false;
     private controlHints: ControlHint[] = [];
-    private onStateChangedListeners: Array<(visible: boolean, imageData: string, regions: TranslatedRegion[], loading: boolean, processingStep: string, processingDetail: string, processingIsError: boolean, translationsVisible: boolean, fontScale: number, allowLabelGrowth: boolean, translatedTextAlignment: HorizontalTextAlignment, translatedTextFontFamily: string, translatedTextFontStyle: FontStyleOption, liveMode: boolean, liveFrameDims: { width: number; height: number } | null, labelsStale: boolean, liveStatus: 'starting' | 'on' | null, userHidden: boolean, dictionaryEnabled: boolean, controlHints: ControlHint[], processingCountdownMs: number) => void> = [];
+    private onStateChangedListeners: Array<(visible: boolean, imageData: string, regions: TranslatedRegion[], loading: boolean, processingStep: string, processingDetail: string, processingIsError: boolean, translationsVisible: boolean, fontScale: number, allowLabelGrowth: boolean, translatedTextAlignment: HorizontalTextAlignment, translatedTextFontFamily: string, translatedTextFontStyle: FontStyleOption, liveMode: boolean, liveFrameDims: { width: number; height: number } | null, labelsStale: boolean, liveStatus: 'starting' | 'on' | null, userHidden: boolean, dictionaryEnabled: boolean, controlHints: ControlHint[], processingCountdownMs: number, liveHint: LiveHint | null) => void> = [];
 
-    onStateChanged(callback: (visible: boolean, imageData: string, regions: TranslatedRegion[], loading: boolean, processingStep: string, processingDetail: string, processingIsError: boolean, translationsVisible: boolean, fontScale: number, allowLabelGrowth: boolean, translatedTextAlignment: HorizontalTextAlignment, translatedTextFontFamily: string, translatedTextFontStyle: FontStyleOption, liveMode: boolean, liveFrameDims: { width: number; height: number } | null, labelsStale: boolean, liveStatus: 'starting' | 'on' | null, userHidden: boolean, dictionaryEnabled: boolean, controlHints: ControlHint[], processingCountdownMs: number) => void): void {
+    onStateChanged(callback: (visible: boolean, imageData: string, regions: TranslatedRegion[], loading: boolean, processingStep: string, processingDetail: string, processingIsError: boolean, translationsVisible: boolean, fontScale: number, allowLabelGrowth: boolean, translatedTextAlignment: HorizontalTextAlignment, translatedTextFontFamily: string, translatedTextFontStyle: FontStyleOption, liveMode: boolean, liveFrameDims: { width: number; height: number } | null, labelsStale: boolean, liveStatus: 'starting' | 'on' | null, userHidden: boolean, dictionaryEnabled: boolean, controlHints: ControlHint[], processingCountdownMs: number, liveHint: LiveHint | null) => void): void {
         this.onStateChangedListeners.push(callback);
     }
 
-    offStateChanged(callback: (visible: boolean, imageData: string, regions: TranslatedRegion[], loading: boolean, processingStep: string, processingDetail: string, processingIsError: boolean, translationsVisible: boolean, fontScale: number, allowLabelGrowth: boolean, translatedTextAlignment: HorizontalTextAlignment, translatedTextFontFamily: string, translatedTextFontStyle: FontStyleOption, liveMode: boolean, liveFrameDims: { width: number; height: number } | null, labelsStale: boolean, liveStatus: 'starting' | 'on' | null, userHidden: boolean, dictionaryEnabled: boolean, controlHints: ControlHint[], processingCountdownMs: number) => void): void {
+    offStateChanged(callback: (visible: boolean, imageData: string, regions: TranslatedRegion[], loading: boolean, processingStep: string, processingDetail: string, processingIsError: boolean, translationsVisible: boolean, fontScale: number, allowLabelGrowth: boolean, translatedTextAlignment: HorizontalTextAlignment, translatedTextFontFamily: string, translatedTextFontStyle: FontStyleOption, liveMode: boolean, liveFrameDims: { width: number; height: number } | null, labelsStale: boolean, liveStatus: 'starting' | 'on' | null, userHidden: boolean, dictionaryEnabled: boolean, controlHints: ControlHint[], processingCountdownMs: number, liveHint: LiveHint | null) => void): void {
         const index = this.onStateChangedListeners.indexOf(callback);
         if (index !== -1) {
             this.onStateChangedListeners.splice(index, 1);
@@ -185,6 +179,7 @@ export class ImageState {
     setLiveMode(active: boolean): void {
         if (this.liveMode === active) return;
         this.liveMode = active;
+        this.liveHint = null;
         this.backdrop = null;
         this.notifyListeners();
     }
@@ -206,13 +201,39 @@ export class ImageState {
         return this.liveStatus;
     }
 
+    // The capture helper reports per label whether its text is still on screen.
+    applyLiveInk(ink: LabelPercents): void {
+        if (!this.liveMode || this.translatedRegions.length === 0) return;
+        const regions = applyLabelInk(this.translatedRegions, ink, Date.now());
+        if (regions !== this.translatedRegions) {
+            this.translatedRegions = regions;
+            this.notifyListeners();
+        }
+    }
+
+    // The frame size comes along because a hint may be the first thing live mode draws.
+    getLiveHint(): LiveHint | null {
+        return this.liveHint;
+    }
+
+    setLiveHint(hint: LiveHint | null, frameDims: { width: number; height: number } | null = null): boolean {
+        const was = this.liveHint;
+        if (!hint && !was) return false;
+        if (hint && was && hint.left === was.left && hint.top === was.top && hint.right === was.right && hint.bottom === was.bottom) return false;
+        this.liveHint = hint;
+        if (hint && frameDims && !this.liveFrameDims) this.liveFrameDims = frameDims;
+        this.notifyListeners();
+        return true;
+    }
+
     // OCR is about 300 ms behind, so labels over a changed block are stale until it catches up.
     markLiveRegionsPendingInBlocks(blocks: number[]): boolean {
         if (!this.liveMode || !this.liveFrameDims || this.translatedRegions.length === 0) return false;
         const dims = this.liveFrameDims;
         let changed = false;
         const next = this.translatedRegions.map(r => {
-            if (r.pending) return r;
+            // Tracked labels are hidden by their own strokes, which a moving background does not fool.
+            if (r.pending || r.tracked) return r;
             if (!rectTouchesBlocks(r.rect, blocks, dims)) return r;
             changed = true;
             // translatedText stays so reconciliation can restore the label if the text didn't really change.
@@ -421,6 +442,7 @@ export class ImageState {
         this.liveFrameDims = null;
         this.labelsStale = false;
         this.liveStatus = null;
+        this.liveHint = null;
         this.userHidden = false;
 
         // Important: Clear the image data and regions to prevent reuse
@@ -434,7 +456,7 @@ export class ImageState {
 
     private notifyListeners(): void {
         for (const callback of this.onStateChangedListeners) {
-            callback(this.visible, this.imageData, this.translatedRegions, this.loading, this.processingStep, this.processingDetail, this.processingIsError, this.translationsVisible, this.fontScale, this.allowLabelGrowth, this.translatedTextAlignment, this.translatedTextFontFamily, this.translatedTextFontStyle, this.liveMode, this.liveFrameDims, this.labelsStale, this.liveStatus, this.userHidden, this.dictionaryEnabled, this.controlHints, this.processingCountdownMs);
+            callback(this.visible, this.imageData, this.translatedRegions, this.loading, this.processingStep, this.processingDetail, this.processingIsError, this.translationsVisible, this.fontScale, this.allowLabelGrowth, this.translatedTextAlignment, this.translatedTextFontFamily, this.translatedTextFontStyle, this.liveMode, this.liveFrameDims, this.labelsStale, this.liveStatus, this.userHidden, this.dictionaryEnabled, this.controlHints, this.processingCountdownMs, this.liveHint);
         }
     }
 
@@ -505,6 +527,7 @@ export const TranslatedTextOverlay: VFC<{
     liveFrameDims: { width: number; height: number } | null,
     labelsStale: boolean,
     liveStatus: 'starting' | 'on' | null,
+    liveHint: LiveHint | null,
     userHidden: boolean,
     controlHints: ControlHint[],
     onAddToDictionary?: (region: TranslatedRegion, pick?: WordPick) => Promise<boolean> | void,
@@ -519,7 +542,7 @@ export const TranslatedTextOverlay: VFC<{
     onExitSelection?: () => void,
     subscribeLiveHoldProgress?: (cb: (p: number | null) => void) => void,
     unsubscribeLiveHoldProgress?: (cb: (p: number | null) => void) => void
-}> = ({ visible, imageData, regions, loading, processingStep, processingIsError, processingCountdownMs, translationsVisible, fontScale, allowLabelGrowth, translatedTextAlignment, translatedTextFontFamily, labelLanguage, labelOpacity, labelStyle, liveBackdrop, translatedTextFontStyle, liveMode, liveFrameDims, labelsStale, liveStatus, userHidden, onAddToDictionary, onRemoveFromDictionary, onGetSavedFlags, onCheckWordsSaved, onTranslateWord, subscribeSelectionMode, unsubscribeSelectionMode, subscribeNavButton, unsubscribeNavButton, onExitSelection, processingDetail, controlHints, subscribeLiveHoldProgress, unsubscribeLiveHoldProgress }) => {
+}> = ({ visible, imageData, regions, loading, processingStep, processingIsError, processingCountdownMs, translationsVisible, fontScale, allowLabelGrowth, translatedTextAlignment, translatedTextFontFamily, labelLanguage, labelOpacity, labelStyle, liveBackdrop, translatedTextFontStyle, liveMode, liveFrameDims, labelsStale, liveStatus, liveHint, userHidden, onAddToDictionary, onRemoveFromDictionary, onGetSavedFlags, onCheckWordsSaved, onTranslateWord, subscribeSelectionMode, unsubscribeSelectionMode, subscribeNavButton, unsubscribeNavButton, onExitSelection, processingDetail, controlHints, subscribeLiveHoldProgress, unsubscribeLiveHoldProgress }) => {
     // Composition layer is handled by CompositionRequest below -- only mounted when visible
 
     // Ref to the screenshot image element
@@ -596,6 +619,8 @@ export const TranslatedTextOverlay: VFC<{
     };
 
     const toggleDictionary = (index: number, region: TranslatedRegion) => {
+        // A carried translation belongs to a shorter text.
+        if (region.carried) return;
         if (savedRegions[index]) handleRemoveFromDictionary(index, region);
         else handleAddToDictionary(index, region);
     };
@@ -1034,6 +1059,9 @@ export const TranslatedTextOverlay: VFC<{
                 @keyframes dtLiveIndeterminate {
                     0% { transform: translateX(-120%); }
                     100% { transform: translateX(430%); }
+                @keyframes dtHintPulse {
+                    0%, 100% { opacity: 0.6; }
+                    50% { opacity: 1; }
                 }
             `}</style>
 
@@ -1223,6 +1251,35 @@ export const TranslatedTextOverlay: VFC<{
                             pointerEvents: 'none',
                         }} />
                     )}
+
+                    {/* New text the helper has seen and OCR has not read yet: drawn first, so labels stay on top. */}
+                    {liveMode && liveHint && translationsVisible && !userHidden && !selectionActive && !peek && (() => {
+                        const { widthFactor, heightFactor } = getScalingFactor();
+                        return (
+                            <div style={{
+                                position: 'absolute',
+                                left: `${Math.round(liveHint.left * widthFactor)}px`,
+                                top: `${Math.round(liveHint.top * heightFactor)}px`,
+                                width: `${Math.round((liveHint.right - liveHint.left) * widthFactor)}px`,
+                                height: `${Math.round((liveHint.bottom - liveHint.top) * heightFactor)}px`,
+                                borderRadius: '4px',
+                                // See-through: the game's own text stays readable until its translation is there.
+                                backgroundColor: 'rgba(12, 14, 18, 0.45)',
+                                overflow: 'hidden',
+                                pointerEvents: 'none',
+                                animation: 'dtHintPulse 1.2s ease-in-out infinite',
+                            }}>
+                                <div style={{
+                                    position: 'absolute',
+                                    inset: 0,
+                                    background: 'linear-gradient(90deg, rgba(255,255,255,0.04) 25%, rgba(255,255,255,0.22) 50%, rgba(255,255,255,0.04) 75%)',
+                                    backgroundSize: '200% 100%',
+                                    animation: 'dtSkeletonSweep 1.1s linear infinite',
+                                }} />
+                            </div>
+                        );
+                    })()}
+
                     {/* Overlay translated text boxes with adaptive font sizing */}
                     {translationsVisible && (() => {
                         const { widthFactor, heightFactor, generalFactor } = getScalingFactor();
@@ -1252,7 +1309,7 @@ export const TranslatedTextOverlay: VFC<{
                             const rectBottom = rect.top + rect.height;
 
                             for (let j = 0; j < scaled.length; j++) {
-                                if (i === j) continue;
+                                if (i === j || regions[j].lost) continue;
                                 const other = scaled[j];
 
                                 // Check vertical overlap
@@ -1369,7 +1426,7 @@ export const TranslatedTextOverlay: VFC<{
 
                             return (
                                 <div
-                                    key={index}
+                                    key={region.liveId !== undefined ? `live${region.labelKey ?? region.liveId}` : index}
                                     ref={(el) => { labelRefs.current[index] = el; }}
                                     onClick={(onAddToDictionary && !region.pending) ? (ev) => {
                                         ev.stopPropagation();
@@ -1408,7 +1465,7 @@ export const TranslatedTextOverlay: VFC<{
                                         visibility: peek ? 'hidden' : 'visible',
                                         transition: "opacity 0.15s ease",
 
-                                        animation: "fadeInTranslation 0.2s ease-out forwards"
+                                        animation: liveMode ? "fadeInLabel 0.12s ease-out forwards" : "fadeInTranslation 0.2s ease-out forwards"
                                     }}
                                 >
                                     {spot?.glass && <PlateGlass spot={spot} wider={[widerBy(index, -1), widerBy(index, 1)]} opacity={labelOpacity} />}
@@ -1726,6 +1783,7 @@ export const ImageOverlay: VFC<{ state: ImageState, onDismiss: () => void, onAdd
     const [liveFrameDims, setLiveFrameDims] = useState<{ width: number; height: number } | null>(null);
     const [labelsStale, setLabelsStale] = useState<boolean>(false);
     const [liveStatus, setLiveStatus] = useState<'starting' | 'on' | null>(null);
+    const [liveHint, setLiveHint] = useState<LiveHint | null>(null);
     const [userHidden, setUserHidden] = useState<boolean>(false);
     const [dictionaryEnabled, setDictionaryEnabled] = useState<boolean>(false);
     const [controlHints, setControlHints] = useState<ControlHint[]>([]);
@@ -1755,7 +1813,8 @@ export const ImageOverlay: VFC<{ state: ImageState, onDismiss: () => void, onAdd
             currentUserHidden: boolean,
             currentDictionaryEnabled: boolean,
             currentControlHints: ControlHint[],
-            currentProcessingCountdownMs: number
+            currentProcessingCountdownMs: number,
+            currentLiveHint: LiveHint | null
         ) => {
             logger.debug('ImageOverlay', `State changed - visible=${isVisible}, imgData.length=${imgData?.length || 0}, regions=${textRegions?.length || 0}`);
             setVisible(isVisible);
@@ -1783,6 +1842,7 @@ export const ImageOverlay: VFC<{ state: ImageState, onDismiss: () => void, onAdd
             setDictionaryEnabled(currentDictionaryEnabled);
             setControlHints(currentControlHints);
             setProcessingCountdownMs(currentProcessingCountdownMs);
+            setLiveHint(currentLiveHint);
         };
 
         state.onStateChanged(handleStateChanged);
@@ -1821,6 +1881,7 @@ export const ImageOverlay: VFC<{ state: ImageState, onDismiss: () => void, onAdd
             liveFrameDims={liveFrameDims}
             labelsStale={labelsStale}
             liveStatus={liveStatus}
+            liveHint={liveHint}
             userHidden={userHidden}
             controlHints={controlHints}
             onAddToDictionary={dictionaryEnabled ? onAddToDictionary : undefined}

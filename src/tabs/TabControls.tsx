@@ -771,6 +771,17 @@ export const TabControls: VFC<TabControlsProps> = ({ inputDiagnostics }) => {
                         }}
                     />
                 </PanelSectionRow>
+
+                <PanelSectionRow>
+                    <ToggleField
+                        checked={settings.liveKeepTranslation}
+                        label="Keep Translation While Text Types Out"
+                        description="Live mode: a line that is still being typed keeps its last translation until the longer one is ready, instead of showing the placeholder"
+                        onChange={(value) => {
+                            updateSetting('liveKeepTranslation', value, 'Keep translation while text types out');
+                        }}
+                    />
+                </PanelSectionRow>
             </PanelSection>
 
             <PanelSection title="Miscellaneous">

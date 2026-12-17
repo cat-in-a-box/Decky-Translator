@@ -4,9 +4,15 @@ import { call, toaster } from "@decky/api";
 import { Router } from "@decky/ui";
 import { TextRecognizer, TextRegion, NetworkError, ApiKeyError, RateLimitError, ModelNotAvailableError } from "./TextRecognizer";
 import { TextTranslator } from "./TextTranslator";
+import type { TranslatedRegion } from "./TextTranslator";
 import { Input, InputMode, ActionType, ProgressInfo, inputModeButtons } from "./Input";
-import { ImageState, ControlHint, rectTouchesBlocks } from "./Overlay";
-import type { LabelStyle } from "./LabelLook";
+import { ImageState, ControlHint } from "./Overlay";
+import {
+    LiveDebug, LiveOcrPacer, applyLabelInk, applyLabelLooks, keepLabelKeys, latinRowsAreDecor, livePacingFor, reconcileLiveRegions, toBackdrop,
+    toLabelLooks, toLabelPercents, translationAddsNothing,
+} from "./LiveLabels";
+import type { BackdropWire, LabelLooks, LabelLooksWire, LabelPercents, LabelSides } from "./LiveLabels";
+import type { Backdrop, LabelStyle } from "./LabelLook";
 import { logger } from "./Logger";
 
 // Screenshot response interface
@@ -18,6 +24,12 @@ export interface ScreenshotResponse {
     blocks?: number[];
     changed_blocks?: number[] | null;
     unchanged?: boolean;
+    // Per live label id, in percent: strokes still on screen (ink) and rect pixels unchanged since the label was read (same).
+    ink?: Record<string, number>;
+    same?: Record<string, number>;
+    new_text?: boolean;
+    // Frame-pixel box of that new text, width and height then give the frame size.
+    new_box?: number[];
     width?: number;
     height?: number;
 }
@@ -42,45 +54,13 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
     });
 }
 
-function rectIoU(a: TranslatedRegion['rect'], b: TranslatedRegion['rect']): number {
-    const ix = Math.min(a.right, b.right) - Math.max(a.left, b.left);
-    const iy = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
-    if (ix <= 0 || iy <= 0) return 0;
-    const inter = ix * iy;
-    const areaA = (a.right - a.left) * (a.bottom - a.top);
-    const areaB = (b.right - b.left) * (b.bottom - b.top);
-    return inter / (areaA + areaB - inter);
-}
-
-const normalizeForMatch = (s: string): string => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
-
-// OCR rereads of the same pixels wobble slightly; fuzzy matching keeps settled labels untouched.
-function textSimilarity(a: string, b: string): number {
-    const x = normalizeForMatch(a);
-    const y = normalizeForMatch(b);
-    if (!x.length && !y.length) return 1;
-    if (!x.length || !y.length) return 0;
-    if (x === y) return 1;
-    const la = x.length, lb = y.length;
-    if (Math.abs(la - lb) / Math.max(la, lb) > 0.25) return 0;
-    let prev = new Array(lb + 1);
-    let cur = new Array(lb + 1);
-    for (let j = 0; j <= lb; j++) prev[j] = j;
-    for (let i = 1; i <= la; i++) {
-        cur[0] = i;
-        for (let j = 1; j <= lb; j++) {
-            cur[j] = Math.min(
-                prev[j] + 1,
-                cur[j - 1] + 1,
-                prev[j - 1] + (x[i - 1] === y[j - 1] ? 0 : 1)
-            );
-        }
-        [prev, cur] = [cur, prev];
-    }
-    return 1 - prev[lb] / Math.max(la, lb);
-}
-
 const RETRY_NOTICE_MS = 1000;
+const LIVE_INK_POLL_MS = 100;
+// Two reads count as running one after the other only this close together.
+const LIVE_VANISHED_MS = 2500;
+// A failed translation is asked for again after this long, then twice as long each time, this many times.
+const LIVE_RETRY_MS = 3000;
+const LIVE_RETRY_MAX = 3;
 
 // Main app logic
 export class GameTranslatorLogic {
@@ -109,8 +89,23 @@ export class GameTranslatorLogic {
     private liveNextGap: number = 100;
     private livePhase2Failures: number = 0;
     private liveLastPhase2At: number = 0;
+    private liveHintAt: number = 0;
     private liveLastActivityAt: number = 0;
     private liveRegionsDirty: boolean = false;
+    // A label is in doubt: idle polls read the screen even when it has not changed.
+    private liveDoubted: boolean = false;
+    private liveSettleRead: boolean = false;
+    private liveVanished: { regions: TranslatedRegion[]; at: number } | null = null;
+    private liveKeepTranslation: boolean = false;
+    // True while the capture helper follows each label's strokes. Labels then hide one by one and the pacer schedules OCR.
+    private liveTracking: boolean = false;
+    private liveLastInk: LabelPercents | null = null;
+    private liveLooks: LabelLooks | null = null;
+    private liveBackdrop: Backdrop | null = null;
+    private liveSides: LabelSides = new Map();
+    private liveLabelSeq: number = 0;
+    private livePacer: LiveOcrPacer = new LiveOcrPacer(livePacingFor(''), 0);
+    private liveDebug: LiveDebug | null = null;
     private liveVerifyAt: number | null = null;
     private liveWasUserHidden: boolean = false;
     private liveQuickUnavailable: number = 0;
@@ -381,6 +376,7 @@ export class GameTranslatorLogic {
     // Clean up resources when plugin is unmounted
     cleanup(): void {
         this.dismiss();
+        this.setLiveDebug(false);
 
         if (this.shortcutInput) {
             this.shortcutInput.unregister();
@@ -586,6 +582,16 @@ export class GameTranslatorLogic {
         this.liveLastKeepaliveAt = 0;
         this.liveLastPhase2At = 0;
         this.liveRegionsDirty = false;
+        this.liveDoubted = false;
+        this.liveSettleRead = false;
+        this.liveVanished = null;
+        this.liveTracking = false;
+        this.liveLastInk = null;
+        this.liveLooks = null;
+        this.liveSides.clear();
+        const pacing = { ...livePacingFor(this.ocrProvider), ...this.liveDebug?.switches.pacing };
+        this.livePacer = new LiveOcrPacer(pacing, Date.now());
+        this.liveDebug?.log('start', { provider: this.ocrProvider, pacing, switches: this.liveDebug.switches });
         this.liveVerifyAt = null;
         this.liveWasUserHidden = false;
         this.imageState.setLiveMode(true);
@@ -639,6 +645,7 @@ export class GameTranslatorLogic {
             }
         }
         logger.info('Translator', 'Live translation loop ended');
+        this.liveDebug?.log('stop', { starved: this.livePacer.starved });
     }
 
     stopLiveLoop = (): void => {
@@ -667,6 +674,11 @@ export class GameTranslatorLogic {
 
     // Before commit, hold the latest labels back so nothing shows until the user finishes the hold.
     private renderLiveRegions = (regions: TranslatedRegion[], frameDims: { width: number; height: number }): void => {
+        if (this.liveLooks) regions = applyLabelLooks(regions, this.liveLooks, this.liveLastInk, this.liveSides);
+        // Text that left while OCR or translation ran must not flash its label.
+        if (this.liveLastInk) regions = applyLabelInk(regions, this.liveLastInk, Date.now());
+        regions = keepLabelKeys(this.imageState.getRegions(), regions);
+        this.livePacer.labelsShown(regions.flatMap(r => r.liveId === undefined ? [] : [r.liveId]), Date.now());
         if (!this.liveCommitted) {
             this.livePendingRender = { regions, frameDims };
             return;
@@ -674,6 +686,20 @@ export class GameTranslatorLogic {
         // A tick that was already in flight when selection started must not move the labels under the highlight.
         if (this.selectionModeActive) return;
         this.imageState.showTranslatedImage("", regions, true, frameDims);
+        // A placeholder that went up after this read's capture marks text the read has not seen.
+        if (this.liveHintAt <= this.liveLastPhase2At) this.imageState.setLiveHint(null);
+    }
+
+    // Marks where the helper saw new text, so the wait for OCR and translation is visible on screen.
+    private showLiveHint = (seen: { new_box?: number[]; width?: number; height?: number } | null, now: number): void => {
+        const b = seen?.new_box;
+        const off = this.liveDebug?.switches.noHint || this.liveDebug?.switches.noNewText;
+        if (!seen || !b || b.length !== 4 || !seen.width || !seen.height || off || !this.livePacer.trustsNewText(now)) {
+            this.imageState.setLiveHint(null);
+            return;
+        }
+        const rect = { left: b[0], top: b[1], right: b[2], bottom: b[3] };
+        if (this.imageState.setLiveHint(rect, { width: seen.width, height: seen.height })) this.liveHintAt = now;
     }
 
     private runOneLiveTick = async (runId: number): Promise<boolean> => {
@@ -689,6 +715,7 @@ export class GameTranslatorLogic {
 
         // Selection mode freezes the labels: don't capture or re-OCR so they stay put under the highlight.
         if (this.selectionModeActive) {
+            this.imageState.setLiveHint(null);
             this.liveNextGap = 200;
             return true;
         }
@@ -699,6 +726,7 @@ export class GameTranslatorLogic {
 
         // User toggled labels off: idle the whole loop so hidden time can't spend OCR or translation quota.
         if (this.imageState.isUserHidden()) {
+            this.imageState.setLiveHint(null);
             this.liveWasUserHidden = true;
             this.liveSuspectedMotionAt = null;
             this.liveMotionStartAt = null;
@@ -726,10 +754,28 @@ export class GameTranslatorLogic {
         this.liveQuickUnavailable = 0;
         if (motion !== 'pending') this.livePendingTicks = 0;
 
+        const now = Date.now();
+        let paced = false;
+        if (this.liveTracking) {
+            const ink = toLabelPercents(result?.ink);
+            if (ink) {
+                this.liveLastInk = ink;
+                this.imageState.applyLiveInk(ink);
+            }
+            // A yes from the pacer has already paid for the OCR call out of the budget.
+            const newText = !!result?.new_text && !this.liveDebug?.switches.noNewText;
+            paced = this.livePacer.tick(now, motion ?? 'pending', this.liveLastPhase2At, this.imageState.getRegions(), newText);
+            if (paced) this.liveDebug?.log('paced', { why: this.livePacer.lastCall });
+        }
+        this.liveDebug?.change('probe', { motion, newText: !!result?.new_text, box: result?.new_box ?? null });
+        this.showLiveHint(this.liveTracking && result?.new_text ? result : null, now);
+
         if (motion === 'settled') {
             this.liveMotionStartAt = null;
             this.liveVerifyAt = null;
             this.liveNextGap = 100;
+            // On an empty budget the read waits, and the pacer fires it once a call is free again.
+            if (this.liveTracking && !paced) return true;
             return await this.runPhase2Tick(runId);
         }
         // Selection may have started while the probe was in flight; leave the labels exactly as they are.
@@ -745,6 +791,10 @@ export class GameTranslatorLogic {
                 if (this.imageState.markLiveRegionsPendingInBlocks(result.blocks)) {
                     this.liveRegionsDirty = true;
                 }
+            }
+            // Tracked labels hide by their own strokes, so the rest stay up while the scene keeps moving.
+            if (this.liveTracking) {
+                return paced ? await this.runPhase2Tick(runId) : true;
             }
             if (this.liveMotionStartAt === null) {
                 this.liveMotionStartAt = Date.now();
@@ -764,6 +814,8 @@ export class GameTranslatorLogic {
                 && Date.now() - this.liveSuspectedMotionAt > 300
                 && Date.now() - this.liveLastPhase2At > 700) {
                 this.imageState.setLabelsStale(true);
+                // A press gets its read even on an empty budget.
+                if (this.liveTracking && !paced) this.livePacer.spend(now);
                 const ok = await this.runPhase2Tick(runId);
                 if (ok && runId === this.liveLoopRunId) {
                     // One converging recheck catches typewriter text that was still animating.
@@ -775,8 +827,10 @@ export class GameTranslatorLogic {
                 this.liveVerifyAt = null;
                 return await this.runPhase2Tick(runId, true);
             }
+            if (paced || this.liveRetryDue()) return await this.runPhase2Tick(runId);
             // Idle poll: base-plane frames see under our labels, catching changes the gate can't.
-            const pollMs = this.livePollIntervalMs();
+            // The second read of new text does not wait for the slow poll.
+            const pollMs = this.livePollIntervalMs(this.liveSettleRead);
             if (pollMs > 0 && Date.now() - this.liveLastPhase2At > pollMs) {
                 return await this.runPhase2Tick(runId, true);
             }
@@ -784,6 +838,7 @@ export class GameTranslatorLogic {
         }
         // 'pending': the worker had no fresh frame; keep state and retry soon.
         this.livePendingTicks++;
+        if (paced || this.liveRetryDue()) return await this.runPhase2Tick(runId);
         // A stalled stream (paused or frozen game) never delivers the settle that restores hidden labels; recheck directly.
         if (this.livePendingTicks >= 6 && (this.liveAutoHidden || this.liveRegionsDirty)
             && Date.now() - this.liveLastPhase2At > 700) {
@@ -800,9 +855,13 @@ export class GameTranslatorLogic {
         return true;
     }
 
+    // A still screen gets no read by itself, so a translation that failed there would never be asked for again.
+    private liveRetryDue = (): boolean => Date.now() - this.liveLastPhase2At > 700
+        && this.imageState.getRegions().some(r => r.retryAt !== undefined && Date.now() >= r.retryAt);
+
     // On-device OCR only (cloud would burn quota); fast cadence within 10 s of activity, a dead screen rarely changes by itself.
-    private livePollIntervalMs = (): number => {
-        const active = Date.now() - this.liveLastActivityAt < 10_000;
+    private livePollIntervalMs = (soon = false): number => {
+        const active = soon || Date.now() - this.liveLastActivityAt < 10_000;
         if (this.ocrProvider === 'chromescreenai') return active ? 1000 : 4000;
         if (this.ocrProvider === 'rapidocr') return active ? 4000 : 8000;
         return 0;
@@ -811,11 +870,15 @@ export class GameTranslatorLogic {
     // Phase 2: silent base-plane capture, then OCR + translate. quiet=true (idle poll) skips skeletons.
     private runPhase2Tick = async (runId: number, quiet: boolean = false): Promise<boolean> => {
         if (runId !== this.liveLoopRunId) return false;
+        // An unchanged frame is read again only for dirty labels.
+        if (this.liveRetryDue()) this.liveRegionsDirty = true;
         this.liveLastPhase2At = Date.now();
 
         const appName = Router.MainRunningApp?.display_name || "";
+        // A line caught while it was typing out leaves the screen too still for the poll to notice, so new text gets one more read.
+        const settle = quiet && this.liveSettleRead;
         // Polls let the backend skip capture+OCR when the frame signature barely moved.
-        const captureMode = (quiet && !this.liveRegionsDirty) ? 'poll' : 'clean';
+        const captureMode = (quiet && !settle && !this.liveRegionsDirty && !this.liveDoubted) ? 'poll' : 'clean';
         let result: ScreenshotResponse | null = null;
         try {
             result = await call<[string, string], ScreenshotResponse>('take_screenshot', appName, captureMode);
@@ -827,6 +890,8 @@ export class GameTranslatorLogic {
         if (!result || (!result.path && !result.unchanged)) {
             return this.countPhase2Failure('Screen capture keeps failing');
         }
+        this.liveSettleRead = false;
+        this.liveDebug?.log('pass', { quiet, mode: captureMode, settle, unchanged: !!result.unchanged, askedAt: this.liveLastPhase2At });
         this.liveHasBootstrapped = true;
         this.liveSuspectedMotionAt = null;
 
@@ -845,21 +910,66 @@ export class GameTranslatorLogic {
         let skeletonShown = false;
         let keptOnError: TranslatedRegion[] = [];
         try {
-            const textRegions = await this.textRecognizer.recognizeTextFile(result.path);
+            const textRegions = await this.watchInkDuring(runId, this.textRecognizer.recognizeTextFile(result.path));
             if (runId !== this.liveLoopRunId) return false;
 
             const prev = this.imageState.getRegions();
-            const { merged, fresh, freshSet, changed } = this.reconcileRegions(prev, textRegions, result.changed_blocks, frameDims);
+            const reads = textRegions.map(r => ({ ...r, liveId: ++this.liveLabelSeq })) as TranslatedRegion[];
+            // The helper takes the strokes of the new reads from the frame it just captured and says which labels still show.
+            const ink = await this.syncLiveLabels([...reads, ...prev]);
+            if (runId !== this.liveLoopRunId) return false;
+            this.liveTracking = ink !== null;
+            if (!ink) {
+                this.liveLastInk = null;
+                this.liveLooks = null;
+            }
+            const same = toLabelPercents(result.same);
+            const lately = this.liveVanished && Date.now() - this.liveVanished.at <= LIVE_VANISHED_MS ? this.liveVanished.regions : [];
+            const { merged, fresh, freshSet, grown, changed, counted, doubted, vanished, unread } = reconcileLiveRegions({
+                prev,
+                next: reads,
+                changedBlocks: result.changed_blocks,
+                frameDims,
+                ink,
+                same,
+                vanished: this.liveDebug?.switches.noAdrift ? undefined : lately,
+                latinIsDecor: latinRowsAreDecor(this.getInputLanguage()) && !this.liveDebug?.switches.noDecor,
+                steadyBox: !this.liveDebug?.switches.noSteadyBox,
+            });
+            let backdropMoved = false;
+            if (ink) {
+                await this.syncLiveLabels(merged, true);
+                if (runId !== this.liveLoopRunId) return false;
+                backdropMoved = this.imageState.setBackdrop(this.liveBackdrop, changed || fresh.length > 0);
+            }
             keptOnError = merged.filter(r => !freshSet.has(r) && !r.pending);
+            this.liveVanished = { regions: vanished, at: Date.now() };
+            this.liveDoubted = doubted && !this.liveDebug?.switches.noDoubtReads;
+            this.liveSettleRead = fresh.length > 0 && (!settle || grown.size > 0) && this.livePollIntervalMs() > 0 && !this.liveDebug?.switches.noSettleRead;
+            // A label whose translation failed is invisible, so nothing else would ever ask for it again.
+            const retry = merged.filter(r => !freshSet.has(r) && r.retryAt !== undefined && Date.now() >= r.retryAt);
+            retry.forEach(r => freshSet.add(r));
+            const wanted = [...fresh, ...retry];
+            // The backend skips a region that already carries a translation.
+            const asked = wanted.map(r => r.retryAt === undefined ? r : { ...r, translatedText: undefined } as unknown as TranslatedRegion);
+            const waiting = (r: TranslatedRegion): TranslatedRegion => ({ ...r, translatedText: "", pending: true });
+            this.livePacer.passDone(Date.now(), changed, !!this.liveDebug?.switches.noWaitReset);
+            this.liveDebug?.log('read', {
+                regions: reads.length, fresh: fresh.length, changed, vanished: vanished.length,
+                unread: unread.map(k => [k.liveId, ink?.get(k.liveId as number) ?? null, same?.get(k.liveId as number) ?? null, k.misses ?? 0]),
+            });
+            // A highlight that moved to another menu row changes colours, not text.
+            const repainted = !!this.liveLooks && applyLabelLooks(merged, this.liveLooks, ink, this.liveSides) !== merged;
 
-            if (!this.liveRegionsDirty && !changed) {
+            if (!this.liveRegionsDirty && !changed && !repainted && retry.length === 0) {
+                if (counted || backdropMoved) this.renderLiveRegions(merged, frameDims);
                 this.livePhase2Failures = 0;
                 this.restoreAutoHiddenLabels();
                 this.imageState.setLabelsStale(false);
                 return true;
             }
 
-            if (fresh.length === 0) {
+            if (wanted.length === 0) {
                 // Only removals or shimmer-restores: nothing to translate.
                 this.renderLiveRegions(merged, frameDims);
                 this.liveRegionsDirty = false;
@@ -871,21 +981,28 @@ export class GameTranslatorLogic {
             }
 
             // Instant preview: settled labels stay put, cached new text renders now, the rest shimmer.
-            if (!fresh.every(r => r.translatedText)) {
-                const instant = await this.textTranslator.translateCachedOnly(fresh);
+            if (!wanted.every(r => r.translatedText)) {
+                const instant = await this.textTranslator.translateCachedOnly(asked);
                 if (runId !== this.liveLoopRunId) return false;
                 const preview = merged.map(r => {
-                    if (!freshSet.has(r)) return r;
-                    const inst = instant ? instant[fresh.indexOf(r)] : null;
-                    return (inst && inst.translatedText) ? inst : { ...r, translatedText: "", pending: true };
+                    // A label that is asked for again stays hidden, or it would pulse at every try.
+                    if (!freshSet.has(r) || r.retryAt !== undefined) return r;
+                    const inst = instant ? instant[wanted.indexOf(r)] : null;
+                    if (inst && inst.translatedText) {
+                        return { ...inst, liveId: r.liveId, tracked: r.tracked, unseen: r.unseen, adrift: r.adrift, silent: translationAddsNothing(inst.text, inst.translatedText) };
+                    }
+                    // A line that is typing out keeps its last translation until the longer one arrives, so it does not blink.
+                    const keep = this.liveDebug?.switches.carry ?? this.liveKeepTranslation;
+                    const last = keep ? grown.get(r) : undefined;
+                    return last ? { ...r, translatedText: last, carried: true } : waiting(r);
                 });
-                skeletonShown = preview.some(r => r.pending);
+                skeletonShown = preview.some(r => r.pending || r.carried);
                 this.renderLiveRegions(preview, frameDims);
                 this.restoreAutoHiddenLabels();
                 this.imageState.setLabelsStale(false);
             }
 
-            const translatedFresh = await this.textTranslator.translateText(fresh);
+            const translatedFresh = await this.watchInkDuring(runId, this.textTranslator.translateText(asked));
             if (runId !== this.liveLoopRunId) return false;
 
             const finalRegions: TranslatedRegion[] = [];
@@ -894,11 +1011,13 @@ export class GameTranslatorLogic {
                     finalRegions.push(r);
                     continue;
                 }
-                const t = translatedFresh[fresh.indexOf(r)];
+                const t = translatedFresh[wanted.indexOf(r)];
                 if (!t) continue;
-                if (this.hideIdenticalTranslations
-                    && t.translatedText.trim().toLowerCase() === t.text.trim().toLowerCase()) continue;
-                finalRegions.push(t);
+                // Kept but not drawn, so the next pass does not take the same text for new again.
+                const silent = translationAddsNothing(t.text, t.translatedText);
+                const tries = t.failed ? (r.tries ?? 0) + 1 : undefined;
+                const retryAt = tries !== undefined && tries <= LIVE_RETRY_MAX ? Date.now() + LIVE_RETRY_MS * 2 ** (tries - 1) : undefined;
+                finalRegions.push({ ...t, failed: undefined, liveId: r.liveId, tracked: r.tracked, unseen: r.unseen, adrift: r.adrift, silent, tries, retryAt });
             }
 
             this.renderLiveRegions(finalRegions, frameDims);
@@ -916,6 +1035,7 @@ export class GameTranslatorLogic {
                 this.renderLiveRegions(keptOnError, frameDims);
             }
             logger.error('Translator', 'Live OCR/translate failed', err);
+            this.liveDebug?.log('error', { message: String(err) });
             const msg = err instanceof NetworkError ? 'No internet connection'
                 : err instanceof ApiKeyError ? (err.message || 'Invalid API key')
                 : err instanceof RateLimitError ? (err.message || 'Rate limit reached')
@@ -941,84 +1061,50 @@ export class GameTranslatorLogic {
         return false;
     }
 
-    // Matched labels are reused verbatim; on pixel-stable areas OCR is overridden entirely (keep missed labels, drop noise reads).
-    private reconcileRegions = (
-        prev: TranslatedRegion[],
-        next: TranslatedRegion[],
-        changedBlocks: number[] | null | undefined,
-        frameDims: { width: number; height: number },
-    ) => {
-        const pixelStable = (rect: TranslatedRegion['rect']): boolean =>
-            Array.isArray(changedBlocks) && !rectTouchesBlocks(rect, changedBlocks, frameDims);
-
-        const usedPrev = new Set<number>();
-        let merged: TranslatedRegion[] = [];
-        const freshSet = new Set<TranslatedRegion>();
-        let restored = 0;
-        for (const n of next) {
-            let bestIdx = -1;
-            let bestScore = 0;
-            for (let i = 0; i < prev.length; i++) {
-                if (usedPrev.has(i)) continue;
-                const p = prev[i];
-                if (!p.translatedText) continue;
-                const overlap = rectIoU(p.rect, n.rect);
-                if (overlap < 0.5) continue;
-                const sim = textSimilarity(p.text, n.text);
-                if (sim < 0.85) continue;
-                const score = overlap + sim;
-                if (score > bestScore) {
-                    bestScore = score;
-                    bestIdx = i;
-                }
+    // Makes these labels the set the capture helper follows, null when it is not tracking.
+    private syncLiveLabels = async (regions: TranslatedRegion[], withBackdrop = false): Promise<LabelPercents | null> => {
+        const rows = regions.flatMap(r => r.liveId === undefined ? [] : [[
+            r.liveId, Math.round(r.rect.left), Math.round(r.rect.top), Math.round(r.rect.right), Math.round(r.rect.bottom),
+        ]]);
+        try {
+            const synced = await call<[number[][], boolean], { ink: Record<string, number>; looks?: LabelLooksWire; backdrop?: BackdropWire | null } | null>('sync_live_labels', rows, withBackdrop);
+            const ink = toLabelPercents(synced?.ink);
+            if (ink) {
+                this.liveLastInk = ink;
+                this.liveLooks = toLabelLooks(synced?.looks);
+                this.liveBackdrop = toBackdrop(synced?.backdrop);
             }
-            if (bestIdx >= 0) {
-                usedPrev.add(bestIdx);
-                const p = prev[bestIdx];
-                if (p.pending) {
-                    restored++;
-                    merged.push({ ...p, pending: false });
-                } else {
-                    merged.push(p);
+            return ink;
+        } catch (err) {
+            logger.warn('Translator', 'sync_live_labels failed', err);
+            return null;
+        }
+    }
+
+    // The loop is blocked during an OCR or translation request, but labels must still hide when their text leaves.
+    private watchInkDuring = async <T,>(runId: number, work: Promise<T>): Promise<T> => {
+        if (!this.liveTracking) return work;
+        let busy = true;
+        const done = () => { busy = false; };
+        work.then(done, done);
+        while (busy) {
+            await new Promise(r => setTimeout(r, LIVE_INK_POLL_MS));
+            if (!busy || runId !== this.liveLoopRunId) break;
+            try {
+                const seen = await call<[], { ink?: Record<string, number>; new_box?: number[]; width?: number; height?: number } | null>('live_label_ink');
+                if (!busy || runId !== this.liveLoopRunId) break;
+                const ink = toLabelPercents(seen?.ink);
+                if (ink && !this.selectionModeActive) {
+                    this.liveLastInk = ink;
+                    this.imageState.applyLiveInk(ink);
                 }
-            } else {
-                freshSet.add(n);
-                merged.push(n);
+                // Text that turns up while this read is still running gets its placeholder right away.
+                if (seen?.new_box && !this.selectionModeActive) this.showLiveHint(seen, Date.now());
+            } catch (err) {
+                break;
             }
         }
-
-        // Unmatched old labels on unchanged pixels: the text is still there, OCR just misread it.
-        let dropped = 0;
-        for (let i = 0; i < prev.length; i++) {
-            if (usedPrev.has(i)) continue;
-            const p = prev[i];
-            if (p.translatedText && pixelStable(p.rect)) {
-                if (p.pending) {
-                    restored++;
-                    merged.push({ ...p, pending: false });
-                } else {
-                    merged.push(p);
-                }
-            } else {
-                dropped++;
-            }
-        }
-
-        // New reads on unchanged pixels that collide with a kept label are OCR noise.
-        merged = merged.filter(r => {
-            if (!freshSet.has(r)) return true;
-            if (!pixelStable(r.rect)) return true;
-            const conflicts = merged.some(m => !freshSet.has(m) && rectIoU(m.rect, r.rect) > 0.2);
-            if (conflicts) {
-                freshSet.delete(r);
-                return false;
-            }
-            return true;
-        });
-
-        const fresh = merged.filter(r => freshSet.has(r));
-        const changed = fresh.length > 0 || dropped > 0 || restored > 0;
-        return { merged, fresh, freshSet, changed };
+        return work;
     }
 
     private notifyLabelsUpdated = async (): Promise<void> => {
@@ -1313,8 +1399,41 @@ export class GameTranslatorLogic {
         this.imageState.setLabelStyle(mode, style);
     }
 
+    setLiveKeepTranslation = (keep: boolean): void => {
+        this.liveKeepTranslation = keep;
+    }
+
     setAllowLabelGrowth = (allow: boolean): void => {
         this.imageState.setAllowLabelGrowth(allow);
+    }
+
+    // Hand-set test switch: puts the live loop's log and A/B switches where a debugger can reach them.
+    setLiveDebug = (enabled: boolean): void => {
+        if (enabled === !!this.liveDebug) return;
+        const host = window as unknown as { __dtLiveDebug?: LiveDebug };
+        if (!enabled) {
+            this.imageState.offStateChanged(this.logLiveState);
+            this.liveDebug = null;
+            delete host.__dtLiveDebug;
+            return;
+        }
+        this.liveDebug = new LiveDebug(this);
+        host.__dtLiveDebug = this.liveDebug;
+        this.imageState.onStateChanged(this.logLiveState);
+    }
+
+    private logLiveState = (): void => {
+        if (!this.liveDebug || !this.liveLoopActive) return;
+        const s = this.imageState;
+        this.liveDebug.change('state', {
+            shown: s.areTranslationsVisible() && !s.isUserHidden(),
+            status: s.getLiveStatus(),
+            hint: s.getLiveHint(),
+            labels: s.getRegions().map(r => ({
+                id: r.liveId, key: r.labelKey ?? r.liveId, s: r.text, tr: r.translatedText, p: !!r.pending, l: !!r.lost, q: !!r.silent, k: !!r.tracked, u: r.unseen, m: r.misses, a: !!r.adrift,
+                x: [r.rect.left, r.rect.top, r.rect.right, r.rect.bottom].map(Math.round),
+            })),
+        });
     }
 
     setDictionaryEnabled = (enabled: boolean): void => {
