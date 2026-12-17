@@ -1,11 +1,9 @@
 // Overlay.tsx - Handles overlay components and UI
 
-import { findModuleChild } from "@decky/ui";
 import { BsBook, BsCheckLg, BsPauseFill } from "react-icons/bs";
-
-
 import { VFC, useEffect, useState, useRef, useCallback, useMemo } from "react";
 import { TranslatedRegion } from "./TextTranslator";
+import { CompositionRequest, UIComposition } from "./UIComposition";
 import { logger } from "./Logger";
 import { buildTranslatedFontFamily, ensureFontLoaded, resolveFontStyleCSS } from "./fonts";
 import type { FontStyleOption } from "./fonts";
@@ -28,40 +26,6 @@ export function rectTouchesBlocks(rect: TranslatedRegion['rect'], blocks: number
         return rect.left < bx + bw && rect.right > bx && rect.top < by + bh && rect.bottom > by;
     });
 }
-
-// UI Composition for overlay
-enum UIComposition {
-    Hidden = 0,
-    Notification = 1,
-    Overlay = 2,
-    Opaque = 3,
-    OverlayKeyboard = 4,
-}
-
-const useUIComposition: (composition: UIComposition) => void = findModuleChild(
-    (m) => {
-        if (typeof m !== "object") return undefined;
-        for (let prop in m) {
-            if (
-                typeof m[prop] === "function" &&
-                m[prop].toString().includes("AddMinimumCompositionStateRequest") &&
-                m[prop].toString().includes("ChangeMinimumCompositionStateRequest") &&
-                m[prop].toString().includes("RemoveMinimumCompositionStateRequest") &&
-                !m[prop].toString().includes("m_mapCompositionStateRequests")
-            ) {
-                return m[prop];
-            }
-        }
-    }
-);
-
-// Mountable component that holds a composition state request.
-// When unmounted, the hook cleanup calls RemoveMinimumCompositionStateRequest,
-// fully releasing the request so Steam's own UI sections can get input focus.
-const CompositionRequest: VFC<{ level: UIComposition }> = ({ level }) => {
-    useUIComposition(level);
-    return null;
-};
 
 // One row of the hidden-labels reminder: the button to press, how long to hold it, and what it does.
 export type ControlHint = { key: string; holdSeconds?: number; action: string };
