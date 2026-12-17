@@ -30,7 +30,7 @@
   "devDependencies": {
     "@decky/api": "^1.1.3",
     "@decky/rollup": "^1.0.1",
-    "@decky/ui": "^4.11.1",
+    "@decky/ui": "^5.0.4",
     "@types/react": "16.14.0",
     "@types/react-dom": "^19.1.2",
     "@types/webpack": "^5.28.0",

@@ -1,11 +1,12 @@
 // Overlay.tsx - Handles overlay components and UI
 
+import { EUIComposition } from "@decky/ui/dist/globals/steam-client/shared";
 import { VFC, useEffect, useState, useRef, useCallback, useMemo } from "react";
 import { TranslatedRegion } from "./TextTranslator";
 import { logger } from "./Logger";
 import { buildTranslatedFontFamily, ensureFontLoaded, resolveFontStyleCSS } from "./fonts";
 import type { FontStyleOption } from "./fonts";
-import { useUIComposition, EUIComposition } from "./useUIComposition";
+import { useUIComposition } from "./useUIComposition";
 
 export type HorizontalTextAlignment = 'left' | 'right' | 'center' | 'justify';
 

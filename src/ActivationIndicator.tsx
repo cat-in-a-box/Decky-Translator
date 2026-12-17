@@ -1,5 +1,6 @@
+import { EUIComposition } from "@decky/ui/dist/globals/steam-client/shared";
 import { VFC } from "react";
-import { useUIComposition, EUIComposition } from "./useUIComposition";
+import { useUIComposition } from "./useUIComposition";
 
 interface ActivationIndicatorProps {
     visible: boolean;
