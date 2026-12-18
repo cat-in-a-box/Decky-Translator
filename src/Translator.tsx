@@ -6,7 +6,9 @@ import { TextRecognizer, TextRegion, NetworkError, ApiKeyError, RateLimitError, 
 import { TextTranslator } from "./TextTranslator";
 import type { TranslatedRegion } from "./TextTranslator";
 import { Input, InputMode, ActionType, ProgressInfo, inputModeButtons } from "./Input";
-import { ImageState, ControlHint } from "./Overlay";
+import { ImageState } from "./Overlay";
+import { RECOGNIZING } from "./StatusTab";
+import type { ControlKeys } from "./StatusTab";
 import {
     LiveDebug, LiveOcrPacer, applyLabelInk, applyLabelLooks, keepLabelKeys, latinRowsAreDecor, livePacingFor, reconcileLiveRegions, toBackdrop,
     toLabelLooks, toLabelPercents, translationAddsNothing,
@@ -55,6 +57,10 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 }
 
 const RETRY_NOTICE_MS = 1000;
+// Holding the hide button this long makes it a peek: the labels come back on release.
+const PEEK_HOLD_MS = 400;
+// The status tab fits about this much of an error.
+const ERROR_TEXT_MAX = 48;
 const LIVE_INK_POLL_MS = 100;
 // Two reads count as running one after the other only this close together.
 const LIVE_VANISHED_MS = 2500;
@@ -117,9 +123,6 @@ export class GameTranslatorLogic {
     // Live loads during the hold but stays hidden until the hold commits; renders buffer here meanwhile.
     private liveCommitted: boolean = true;
     private livePendingRender: { regions: TranslatedRegion[]; frameDims: { width: number; height: number } } | null = null;
-    // Fills the "Starting live translation" bar over the hold time (null when not holding).
-    private liveHoldProgress: number | null = null;
-    private liveHoldProgressListeners: Array<(p: number | null) => void> = [];
 
     private selectionModeActive: boolean = false;
     private selectionModeListeners: Array<(active: boolean) => void> = [];
@@ -128,6 +131,9 @@ export class GameTranslatorLogic {
     private pauseButton: string = 'none';
     private toggleLabelsButton: string = 'none';
     private retryButton: string = 'none';
+    // The label toggle whose button is still down.
+    private togglePress: { at: number; hid: boolean } | null = null;
+    private toggleHeldListeners: Array<(held: boolean) => void> = [];
 
     // Provider settings for upfront validation
     private ocrProvider: string = "rapidocr";
@@ -161,11 +167,11 @@ export class GameTranslatorLogic {
             if (actionType === ActionType.DISMISS) {
                 this.dismiss();
             } else if (actionType === ActionType.TOGGLE_TRANSLATIONS) {
-                // Toggle translations action
-                if (this.imageState.isVisible() && !this.imageState.isLoading()) {
-                    logger.debug('Translator', 'Toggling translation visibility');
-                    this.imageState.toggleTranslationsVisibility();
-                }
+                this.pressToggle();
+            } else if (actionType === ActionType.TOGGLE_RELEASED) {
+                this.releaseToggle();
+            } else if (actionType === ActionType.TOGGLE_CANCELLED) {
+                this.cancelToggle();
             } else if (actionType === ActionType.PREWARM_LIVE) {
                 // Hold began in live mode: start loading now, but stay hidden until the hold commits.
                 if (this.translationMode !== 'live' || this.liveLoopActive) return;
@@ -202,10 +208,6 @@ export class GameTranslatorLogic {
         // Set up progress listener
         this.shortcutInput.onProgress((progressInfo: ProgressInfo) => {
             this.notifyProgressListeners(progressInfo);
-            // Live-start hold: fill the "Starting live translation" bar from the same hold clock.
-            if (progressInfo.forLive) {
-                this.setLiveHoldProgress(progressInfo.active ? progressInfo.progress : null);
-            }
         });
 
         // A button press may advance text hidden under a label, invisible to the motion gate -- recheck.
@@ -220,6 +222,9 @@ export class GameTranslatorLogic {
 
         // The separately-bound pause and hide-labels buttons fire on a single press.
         this.shortcutInput.onButtonDown((name: string) => this.handleAssignedButton(name));
+        this.shortcutInput.onButtonUp((name: string) => {
+            if (name === this.toggleLabelsButton) this.releaseToggle();
+        });
 
         // A UI reload forgets the holds, but the backend may still keep a game frozen from before it.
         call<[], boolean>('resume_game').catch(err => logger.error('Translator', 'Error resuming game', err));
@@ -345,13 +350,18 @@ export class GameTranslatorLogic {
             return;
         }
         call<[number], boolean>('pause_game', appid).then(paused => {
-            if (paused) logger.info('Translator', `Game paused, appid ${appid}`);
-            else logger.error('Translator', `Failed to pause game, appid ${appid}`);
+            if (!paused) {
+                logger.error('Translator', `Failed to pause game, appid ${appid}`);
+                return;
+            }
+            logger.info('Translator', `Game paused, appid ${appid}`);
+            if (this.gameHolds.size > 0) this.imageState.setGameFrozen(true);
         }).catch(err => logger.error('Translator', 'Error pausing game', err));
     }
 
     private releaseGame = (by: GameHold): void => {
         if (!this.gameHolds.delete(by) || this.gameHolds.size > 0) return;
+        this.imageState.setGameFrozen(false);
         call<[], boolean>('resume_game').catch(err => logger.error('Translator', 'Error resuming game', err));
     }
 
@@ -365,6 +375,22 @@ export class GameTranslatorLogic {
         if (index !== -1) {
             this.progressListeners.splice(index, 1);
         }
+    }
+
+    onToggleHeld(callback: (held: boolean) => void): void {
+        this.toggleHeldListeners.push(callback);
+    }
+
+    offToggleHeld(callback: (held: boolean) => void): void {
+        const index = this.toggleHeldListeners.indexOf(callback);
+        if (index !== -1) {
+            this.toggleHeldListeners.splice(index, 1);
+        }
+    }
+
+    private setTogglePress(press: { at: number; hid: boolean } | null): void {
+        this.togglePress = press;
+        for (const callback of this.toggleHeldListeners) callback(press !== null);
     }
 
     private notifyProgressListeners(progressInfo: ProgressInfo): void {
@@ -408,7 +434,6 @@ export class GameTranslatorLogic {
             this.liveLoopRunId++;
             this.liveCommitted = true;
             this.livePendingRender = null;
-            this.setLiveHoldProgress(null);
             this.liveMotionStartAt = null;
             this.liveAutoHidden = false;
             this.imageState.setLiveStatus(null);
@@ -424,6 +449,7 @@ export class GameTranslatorLogic {
         this.currentRunId++;
         this.isProcessing = false;
         this.lastShot = null;
+        this.setTogglePress(null);
         if (this.imageState.isVisible()) {
             this.imageState.hideImage();
             this.shortcutInput.setOverlayVisible(false);
@@ -449,21 +475,6 @@ export class GameTranslatorLogic {
 
     private notifyLiveModeListeners(): void {
         for (const cb of this.liveModeListeners) cb(this.liveLoopActive);
-    }
-
-    onLiveHoldProgress(cb: (p: number | null) => void): void {
-        this.liveHoldProgressListeners.push(cb);
-    }
-
-    offLiveHoldProgress(cb: (p: number | null) => void): void {
-        const i = this.liveHoldProgressListeners.indexOf(cb);
-        if (i !== -1) this.liveHoldProgressListeners.splice(i, 1);
-    }
-
-    private setLiveHoldProgress(p: number | null): void {
-        if (this.liveHoldProgress === p) return;
-        this.liveHoldProgress = p;
-        for (const cb of this.liveHoldProgressListeners) cb(p);
     }
 
     isSelectionModeActive = (): boolean => this.selectionModeActive;
@@ -550,10 +561,29 @@ export class GameTranslatorLogic {
             return;
         }
         if (this.toggleLabelsButton !== 'none' && name === this.toggleLabelsButton) {
-            if (this.imageState.isVisible() && !this.imageState.isLoading() && !this.selectionModeActive) {
-                this.imageState.toggleTranslationsVisibility();
-            }
+            this.pressToggle();
         }
+    }
+
+    private pressToggle = (): void => {
+        this.setTogglePress(null);
+        if (!this.imageState.isVisible() || this.imageState.isLoading() || this.selectionModeActive) return;
+        this.imageState.toggleTranslationsVisibility();
+        this.setTogglePress({ at: Date.now(), hid: !this.imageState.areTranslationsVisible() });
+    }
+
+    private releaseToggle = (): void => {
+        const press = this.togglePress;
+        this.setTogglePress(null);
+        if (!press?.hid || Date.now() - press.at < PEEK_HOLD_MS) return;
+        if (this.imageState.isVisible() && !this.imageState.areTranslationsVisible()) this.imageState.toggleTranslationsVisibility();
+    }
+
+    // The press turned into the shortcut combo, so put the labels back the way they were.
+    private cancelToggle = (): void => {
+        const press = this.togglePress;
+        this.setTogglePress(null);
+        if (press && this.imageState.isVisible()) this.imageState.toggleTranslationsVisibility();
     }
 
     startLiveLoop = async (prewarm: boolean = false): Promise<void> => {
@@ -1160,8 +1190,8 @@ export class GameTranslatorLogic {
             this.imageState.showImage(result.base64);
             const recognizingStep = this.ocrProvider === 'gemini_vision'
                 ? "Recognizing and Translating"
-                : "Recognizing";
-            this.imageState.updateProcessingStep(recognizingStep, false, this.ocrMethodHint());
+                : RECOGNIZING;
+            this.imageState.updateProcessingStep(recognizingStep);
 
             const textRegions = await this.textRecognizer.recognizeTextFile(result.path);
             if (isCancelled()) {
@@ -1173,7 +1203,7 @@ export class GameTranslatorLogic {
             if (textRegions.length > 0) {
                 const alreadyTranslated = textRegions.every(r => r.translatedText);
                 if (!alreadyTranslated) {
-                    this.imageState.updateProcessingStep("Translating text", false, this.translationMethodHint());
+                    this.imageState.updateProcessingStep("Translating text");
                 }
 
                 // Translate text (skips backend call if already translated by OCR provider)
@@ -1197,13 +1227,7 @@ export class GameTranslatorLogic {
                 this.imageState.showTranslatedImage(result.base64, translatedRegions);
                 this.lastShot = { image: result.base64, regions: textRegions };
             } else {
-                // No text found, show message
-                this.imageState.updateProcessingStep("No text found");
-
-                // Hide overlay after a short delay
-                setTimeout(() => {
-                    this.imageState.hideImage();
-                }, 2000); // 2 seconds delay
+                this.showError("No text found", 2000);
             }
         } catch (error) {
             if (isCancelled()) {
@@ -1213,31 +1237,12 @@ export class GameTranslatorLogic {
 
             logger.error('Translator', 'Screenshot and translation error', error);
 
-            // Check if this is a network error
             if (error instanceof NetworkError) {
-                const msg = error.message || "No internet connection";
-                this.imageState.updateProcessingStep(msg, true);
-                // Hide overlay after showing the error message
-                setTimeout(() => {
-                    this.imageState.hideImage();
-                }, 2500); // 2.5 seconds delay for network error
+                this.showError(error.message || "No internet connection", 2500);
             } else if (error instanceof ApiKeyError) {
-                this.imageState.updateProcessingStep(error.message || "Invalid API key", true);
-                // Hide overlay after showing the error message
-                setTimeout(() => {
-                    this.imageState.hideImage();
-                }, 2500); // 2.5 seconds delay for API key error
-            } else if (error instanceof ModelNotAvailableError) {
-                this.imageState.updateProcessingStep(error.message, true);
-                setTimeout(() => {
-                    this.imageState.hideImage();
-                }, 3000);
-            } else if (error instanceof RateLimitError) {
-                this.imageState.updateProcessingStep(error.message, true);
-                // Hide overlay after showing the error message
-                setTimeout(() => {
-                    this.imageState.hideImage();
-                }, 3000); // 3 seconds delay for rate limit error
+                this.showError(error.message || "Invalid API key", 2500);
+            } else if (error instanceof ModelNotAvailableError || error instanceof RateLimitError) {
+                this.showError(error.message, 3000);
             } else if (error instanceof CaptureTimeoutError) {
                 this.notify(error.message, 2500, 'Wait a few seconds and try again');
                 this.releaseGame('overlay');
@@ -1250,6 +1255,15 @@ export class GameTranslatorLogic {
                 this.isProcessing = false;
             }
         }
+    }
+
+    // Shows the reason in the status tab, then closes the overlay. What does not fit there goes to a toast.
+    private showError = (message: string, ms: number): void => {
+        const first = message.split('\n')[0].split('. ')[0].replace(/\.$/, '');
+        const text = first.length > ERROR_TEXT_MAX ? `${first.slice(0, ERROR_TEXT_MAX - 1)}…` : first;
+        this.imageState.updateProcessingStep(text, true);
+        if (message.length > text.length + 1) this.notify('Translation failed', 5000, message);
+        setTimeout(() => this.imageState.hideImage(), ms);
     }
 
     // Redoes the shown translation on the same frame; the overlay stays up, so a paused game stays paused.
@@ -1276,13 +1290,12 @@ export class GameTranslatorLogic {
             this.imageState.updateProcessingStep(
                 "Translating again without cache",
                 false,
-                viaOcr ? this.ocrMethodHint() : this.translationMethodHint(),
                 RETRY_NOTICE_MS
             );
             // Old labels would read as the result, so the screenshot stays bare until the new ones are ready.
             this.imageState.showImage(shot.image);
-            // A retry often finishes in a fraction of a second; start only once the bar (which begins a frame late) is full.
-            await new Promise(resolve => setTimeout(resolve, RETRY_NOTICE_MS + 100));
+            // A retry often finishes in a fraction of a second, too short to read what is going on.
+            await new Promise(resolve => setTimeout(resolve, RETRY_NOTICE_MS));
             if (isCancelled()) return;
 
             await this.textTranslator.evictCached(shot.regions.map(r => r.text));
@@ -1290,7 +1303,7 @@ export class GameTranslatorLogic {
             if (isCancelled()) return;
             if (!regions.length) {
                 this.notify('Retry found no text', 2000);
-                this.imageState.showTranslatedImage(shot.image, previous);
+                this.imageState.showTranslatedImage(shot.image, previous, false, null, true);
                 return;
             }
 
@@ -1307,7 +1320,7 @@ export class GameTranslatorLogic {
             if (isCancelled()) return;
             logger.error('Translator', 'Retry failed', error);
             this.notify('Retry failed', 2500, error instanceof Error ? error.message : undefined);
-            this.imageState.showTranslatedImage(shot.image, previous);
+            this.imageState.showTranslatedImage(shot.image, previous, false, null, true);
         } finally {
             if (!isCancelled()) {
                 this.isProcessing = false;
@@ -1392,6 +1405,10 @@ export class GameTranslatorLogic {
         this.imageState.setFontScale(scale);
     }
 
+    setStatusBorder = (shown: boolean): void => {
+        this.imageState.setStatusBorder(shown);
+    }
+
     setLabelOpacity = (percent: number): void => {
         this.imageState.setLabelOpacity(Math.max(0, Math.min(100, percent)) / 100);
     }
@@ -1441,8 +1458,8 @@ export class GameTranslatorLogic {
         this.imageState.setDictionaryEnabled(enabled);
     }
 
-    setControlHints = (hints: ControlHint[]): void => {
-        this.imageState.setControlHints(hints);
+    setControlKeys = (keys: ControlKeys): void => {
+        this.imageState.setControlKeys(keys);
     }
 
     setTranslatedTextAlignment = (alignment: 'left' | 'right' | 'center' | 'justify'): void => {
@@ -1473,34 +1490,11 @@ export class GameTranslatorLogic {
         logger.debug('Translator', `CT2 model set to: ${model}`);
     }
 
-    private translationMethodHint(): string {
-        if (this.translationProvider === 'ct2' && this.ct2Model === 'sugoi') {
-            return "On-Device (Sugoi)";
-        }
-        const labels: Record<string, string> = {
-            ct2: "On-Device",
-            freegoogle: "Google Translate",
-            googlecloud: "Google Cloud",
-        };
-        return labels[this.translationProvider] || this.translationProvider;
-    }
-
     // Same id the backend writes into the cache; single words go through the translation provider even when Gemini Vision did the line.
     getProviderId = (viaTranslator: boolean = false): string => {
         if (!viaTranslator && this.ocrProvider === 'gemini_vision') return 'gemini_vision';
         if (this.translationProvider === 'ct2' && this.ct2Model === 'sugoi') return 'ct2_sugoi';
         return this.translationProvider;
-    }
-
-    private ocrMethodHint(): string {
-        const labels: Record<string, string> = {
-            rapidocr: "On-Device",
-            chromescreenai: "On-Device",
-            ocrspace: "OCR.space",
-            googlecloud: "Google Cloud",
-            gemini_vision: "Gemini Vision",
-        };
-        return labels[this.ocrProvider] || this.ocrProvider;
     }
 
     setHasGoogleApiKey = (hasKey: boolean): void => {

@@ -26,8 +26,6 @@ import { BsTranslate } from "react-icons/bs";
 import { ImageState, ImageOverlay } from "./Overlay";
 import { GameTranslatorLogic } from "./Translator";
 import { cleanupAllFontDOM } from "./fonts";
-import { ProgressInfo } from "./Input";
-import { ActivationIndicator } from "./ActivationIndicator";
 import { SettingsProvider, useSettings } from "./SettingsContext";
 import { logger } from "./Logger";
 
@@ -225,101 +223,11 @@ const GameTranslator: VFC<{ logic: GameTranslatorLogic }> = ({ logic }) => {
     );
 };
 
-// Activation Indicator component
-const HoldActivationIndicator: VFC<{ logic: GameTranslatorLogic }> = ({logic}) => {
-    const {settings} = useSettings();
-    const [progressInfo, setProgressInfo] = useState<ProgressInfo>({
-        active: false,
-        progress: 0,
-        forDismiss: false
-    });
-
-    useEffect(() => {
-        logger.debug('HoldActivationIndicator', 'useEffect mounting, registering progress listener');
-        let hideTimeout: ReturnType<typeof setTimeout> | null = null;
-
-        const handleProgress = (info: ProgressInfo) => {
-            // Live-hold progress drives the overlay's live bar, not this circle.
-            if (info.forLive) {
-                if (hideTimeout) { clearTimeout(hideTimeout); hideTimeout = null; }
-                setProgressInfo({ active: false, progress: 0, forDismiss: info.forDismiss });
-                return;
-            }
-            // Clear any pending hide timeout
-            if (hideTimeout) {
-                clearTimeout(hideTimeout);
-                hideTimeout = null;
-            }
-
-            // Delay hiding when progress reaches 100% to allow overlay to take over UI composition
-            // This prevents Steam UI from flashing between progress bar and overlay
-            if (info.active && info.progress >= 1.0) {
-                // Keep showing at 100% briefly, then hide after overlay has initialized
-                setProgressInfo({
-                    active: true,
-                    progress: 1.0,
-                    forDismiss: info.forDismiss
-                });
-                hideTimeout = setTimeout(() => {
-                    setProgressInfo({
-                        active: false,
-                        progress: 0,
-                        forDismiss: info.forDismiss
-                    });
-                }, 600); // 600ms delay - covers screenshot capture time
-            } else {
-                setProgressInfo(info);
-            }
-        };
-
-        logic.onProgress(handleProgress);
-        return () => {
-            logic.offProgress(handleProgress);
-            if (hideTimeout) {
-                clearTimeout(hideTimeout);
-            }
-        };
-    }, [logic]);
-
-    // Generate appropriate text based on action and progress
-    const getActivationText = () => {
-        if (!progressInfo.active) return "";
-
-        const action = progressInfo.forDismiss ? "Dismiss" : "Translate";
-        const timeRequired = `${(progressInfo.forDismiss ? settings.holdTimeDismiss : settings.holdTimeTranslate) / 1000}s`;
-
-        return `Hold to ${action} (${timeRequired})`;
-    };
-
-    // Only show the indicator if the plugin is enabled
-    if (!settings.enabled) {
-        return null;
-    }
-
-    return (
-        <ActivationIndicator
-            visible={progressInfo.active}
-            progress={progressInfo.progress}
-            text={getActivationText()}
-            forDismiss={progressInfo.forDismiss}
-        />
-    );
-};
-
 // Main App wrapped with Settings provider
 const TranslatorApp: VFC<{ logic: GameTranslatorLogic }> = ({ logic }) => {
     return (
         <SettingsProvider logic={logic}>
             <GameTranslator logic={logic}/>
-        </SettingsProvider>
-    );
-};
-
-// Indicator wrapped with Settings provider
-const ActivationIndicatorWithSettings: VFC<{ logic: GameTranslatorLogic }> = ({ logic }) => {
-    return (
-        <SettingsProvider logic={logic}>
-            <HoldActivationIndicator logic={logic}/>
         </SettingsProvider>
     );
 };
@@ -332,8 +240,9 @@ export default definePlugin(() => {
     // Create logic instance
     const logic = new GameTranslatorLogic(imageState);
 
-    // Add image overlay as a global component
+    // Add image overlay as a global component. Its settings provider loads the settings without the menu ever being opened.
     routerHook.addGlobalComponent("ImageOverlay", () => (
+        <SettingsProvider logic={logic}>
         <ImageOverlay
             state={imageState}
             onDismiss={logic.dismiss}
@@ -390,14 +299,12 @@ export default definePlugin(() => {
             subscribeNavButton={(cb) => logic.onNavButton(cb)}
             unsubscribeNavButton={(cb) => logic.offNavButton(cb)}
             onExitSelection={() => logic.exitSelectionMode()}
-            subscribeLiveHoldProgress={(cb) => logic.onLiveHoldProgress(cb)}
-            unsubscribeLiveHoldProgress={(cb) => logic.offLiveHoldProgress(cb)}
+            subscribeProgress={(cb) => logic.onProgress(cb)}
+            unsubscribeProgress={(cb) => logic.offProgress(cb)}
+            subscribeToggleHeld={(cb) => logic.onToggleHeld(cb)}
+            unsubscribeToggleHeld={(cb) => logic.offToggleHeld(cb)}
         />
-    ));
-
-    // Add activation indicator as a global component
-    routerHook.addGlobalComponent("HoldActivationIndicator", () => (
-        <ActivationIndicatorWithSettings logic={logic}/>
+        </SettingsProvider>
     ));
 
     return {
@@ -409,7 +316,6 @@ export default definePlugin(() => {
             logic.cleanup();
             cleanupAllFontDOM();
             routerHook.removeGlobalComponent("ImageOverlay");
-            routerHook.removeGlobalComponent("HoldActivationIndicator");
         },
         alwaysRender: true
     };

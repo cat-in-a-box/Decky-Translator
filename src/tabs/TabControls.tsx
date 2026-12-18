@@ -493,7 +493,7 @@ export const TabControls: VFC<TabControlsProps> = ({ inputDiagnostics }) => {
                 <PanelSectionRow>
                     <Field
                         label="Hide / Show Labels"
-                        description="Toggles the translation labels on or off while the overlay is up. Press + to bind any button or keyboard key. Touchpad touches can misfire if you touch the pads in-game. Buttons used by another action are hidden."
+                        description="Toggles the translation labels on or off while the overlay is up. Hold the button to peek at the original. Press + to bind any button or keyboard key. Touchpad touches can misfire if you touch the pads in-game. Buttons used by another action are hidden."
                         childrenLayout="below"
                         focusable={false}
                     >
@@ -589,7 +589,7 @@ export const TabControls: VFC<TabControlsProps> = ({ inputDiagnostics }) => {
                             label="Quick toggle with Right Button"
                             description={quickToggleClash
                                 ? `Unavailable: ${quickToggleLabel(settings.inputMode)} is assigned to ${quickToggleClash.name}`
-                                : "If double buttons combination is selected, press right button to toggle overlay visibility"}
+                                : "If double buttons combination is selected, press right button to toggle overlay visibility, or hold it to peek at the original"}
                             onChange={(value) => {
                                 updateSetting('quickToggleEnabled', value, 'Quick toggle');
                             }}
@@ -755,6 +755,28 @@ export const TabControls: VFC<TabControlsProps> = ({ inputDiagnostics }) => {
                         description="Off: a label grows only as far as the background under its text goes, so it stays inside its bubble, button or panel. On: it may take any free room around it"
                         onChange={(value) => {
                             updateSetting('allowLabelGrowth', value, 'Allow label growth');
+                        }}
+                    />
+                </PanelSectionRow>
+
+                <PanelSectionRow>
+                    <ToggleField
+                        checked={settings.showStatusBorder}
+                        label="Show Colored Border"
+                        description="Frames the translated screenshot in the color of its current state. When off, only the tab at the top of the screen is colored"
+                        onChange={(value) => {
+                            updateSetting('showStatusBorder', value, 'Colored border');
+                        }}
+                    />
+                </PanelSectionRow>
+
+                <PanelSectionRow>
+                    <ToggleField
+                        checked={settings.showButtonHints}
+                        label="Show Button Hints"
+                        description="Lists the buttons that work at the moment on the bottom edge of the screen, in both modes"
+                        onChange={(value) => {
+                            updateSetting('showButtonHints', value, 'Button hints');
                         }}
                     />
                 </PanelSectionRow>

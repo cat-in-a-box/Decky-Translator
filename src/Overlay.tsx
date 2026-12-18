@@ -1,7 +1,7 @@
 // Overlay.tsx - Handles overlay components and UI
 
-import { BsBook, BsCheckLg, BsPauseFill } from "react-icons/bs";
-import { VFC, useEffect, useLayoutEffect, useState, useRef, useCallback, useMemo } from "react";
+import { BsCheckLg } from "react-icons/bs";
+import { VFC, useEffect, useLayoutEffect, useState, useReducer, useRef, useCallback, useMemo } from "react";
 import { TranslatedRegion } from "./TextTranslator";
 import { regionLineCount, regionLineHeight } from "./TextRecognizer";
 import {
@@ -11,7 +11,10 @@ import {
 import type { Backdrop, LabelLook, LabelSpot, LabelStyle, LayoutMemory, Measure } from "./LabelLook";
 import { applyLabelInk, rectTouchesBlocks } from "./LiveLabels";
 import type { LabelPercents } from "./LiveLabels";
+import { StatusFrame, StatusTab } from "./StatusTab";
+import type { ControlKeys, ScreenRect, TabStatus } from "./StatusTab";
 import { CompositionRequest, UIComposition } from "./UIComposition";
+import type { ProgressInfo } from "./Input";
 import { logger } from "./Logger";
 import { autoFont, buildTranslatedFontFamily, ensureFontLoaded, resolveFontStyleCSS } from "./fonts";
 import type { FontStyleOption } from "./fonts";
@@ -24,15 +27,11 @@ export type WordPick = { word: string; translation: string };
 export const tokenizeWords = (text: string): string[] =>
     (text.match(/[\p{L}\p{N}]+(?:['’\-][\p{L}\p{N}]+)*/gu) || []).filter(t => /\p{L}/u.test(t));
 
-// One row of the hidden-labels reminder: the button to press, how long to hold it, and what it does.
-export type ControlHint = { key: string; holdSeconds?: number; action: string };
-
-const KeyChip: VFC<{ label: string; holdSeconds?: number }> = ({ label, holdSeconds }) => (
+const KeyChip: VFC<{ label: string }> = ({ label }) => (
     <span style={{
         display: "inline-flex",
         alignItems: "center",
         justifyContent: "center",
-        gap: "8px",
         minWidth: "20px",
         height: "20px",
         padding: "0 8px",
@@ -40,12 +39,10 @@ const KeyChip: VFC<{ label: string; holdSeconds?: number }> = ({ label, holdSeco
         background: "rgba(255,255,255,0.16)",
         fontSize: "11px",
         fontWeight: 600,
-        // Both text sizes center on their em boxes instead of their font's default line gap.
         lineHeight: 1,
         whiteSpace: "nowrap",
     }}>
         {label}
-        {holdSeconds !== undefined && <span style={{ color: "#67c1f5", fontSize: "10px", fontWeight: 400 }}>hold {holdSeconds}s</span>}
     </span>
 );
 
@@ -90,9 +87,8 @@ export class ImageState {
     private translatedRegions: TranslatedRegion[] = [];
     private loading = false;
     private processingStep = ""; // Added to track current processing step
-    private processingDetail = "";
     private processingIsError = false;
-    // Non-zero swaps the spinner for a bar that fills over this many ms, then runs until the step ends.
+    // Non-zero fills the tab's strip over this many ms.
     private processingCountdownMs = 0;
     private loadingIndicatorTimer: ReturnType<typeof setTimeout> | null = null; // Timer for delayed indicator
     private translationsVisible = true; // New property to track translation visibility
@@ -105,6 +101,7 @@ export class ImageState {
     private shotLabelStyle: LabelStyle = 'none';
     private liveLabelStyle: LabelStyle = 'glass';
     private backdrop: Backdrop | null = null;
+    private statusBorder = true;
     private translatedTextFontStyle: FontStyleOption = 'normal';
     private liveMode: boolean = false;
     private liveFrameDims: { width: number; height: number } | null = null;
@@ -112,15 +109,16 @@ export class ImageState {
     private liveStatus: 'starting' | 'on' | null = null;
     private liveHint: LiveHint | null = null;
     private userHidden: boolean = false;
+    private gameFrozen: boolean = false;
     private dictionaryEnabled: boolean = false;
-    private controlHints: ControlHint[] = [];
-    private onStateChangedListeners: Array<(visible: boolean, imageData: string, regions: TranslatedRegion[], loading: boolean, processingStep: string, processingDetail: string, processingIsError: boolean, translationsVisible: boolean, fontScale: number, allowLabelGrowth: boolean, translatedTextAlignment: HorizontalTextAlignment, translatedTextFontFamily: string, translatedTextFontStyle: FontStyleOption, liveMode: boolean, liveFrameDims: { width: number; height: number } | null, labelsStale: boolean, liveStatus: 'starting' | 'on' | null, userHidden: boolean, dictionaryEnabled: boolean, controlHints: ControlHint[], processingCountdownMs: number, liveHint: LiveHint | null) => void> = [];
+    private controlKeys: ControlKeys = { toggle: [], retry: [], close: [], closeNeedsHold: false };
+    private onStateChangedListeners: Array<(visible: boolean, imageData: string, regions: TranslatedRegion[], loading: boolean, processingStep: string, processingIsError: boolean, translationsVisible: boolean, fontScale: number, allowLabelGrowth: boolean, translatedTextAlignment: HorizontalTextAlignment, translatedTextFontFamily: string, translatedTextFontStyle: FontStyleOption, liveMode: boolean, liveFrameDims: { width: number; height: number } | null, labelsStale: boolean, liveStatus: 'starting' | 'on' | null, userHidden: boolean, dictionaryEnabled: boolean, controlKeys: ControlKeys, processingCountdownMs: number, liveHint: LiveHint | null) => void> = [];
 
-    onStateChanged(callback: (visible: boolean, imageData: string, regions: TranslatedRegion[], loading: boolean, processingStep: string, processingDetail: string, processingIsError: boolean, translationsVisible: boolean, fontScale: number, allowLabelGrowth: boolean, translatedTextAlignment: HorizontalTextAlignment, translatedTextFontFamily: string, translatedTextFontStyle: FontStyleOption, liveMode: boolean, liveFrameDims: { width: number; height: number } | null, labelsStale: boolean, liveStatus: 'starting' | 'on' | null, userHidden: boolean, dictionaryEnabled: boolean, controlHints: ControlHint[], processingCountdownMs: number, liveHint: LiveHint | null) => void): void {
+    onStateChanged(callback: (visible: boolean, imageData: string, regions: TranslatedRegion[], loading: boolean, processingStep: string, processingIsError: boolean, translationsVisible: boolean, fontScale: number, allowLabelGrowth: boolean, translatedTextAlignment: HorizontalTextAlignment, translatedTextFontFamily: string, translatedTextFontStyle: FontStyleOption, liveMode: boolean, liveFrameDims: { width: number; height: number } | null, labelsStale: boolean, liveStatus: 'starting' | 'on' | null, userHidden: boolean, dictionaryEnabled: boolean, controlKeys: ControlKeys, processingCountdownMs: number, liveHint: LiveHint | null) => void): void {
         this.onStateChangedListeners.push(callback);
     }
 
-    offStateChanged(callback: (visible: boolean, imageData: string, regions: TranslatedRegion[], loading: boolean, processingStep: string, processingDetail: string, processingIsError: boolean, translationsVisible: boolean, fontScale: number, allowLabelGrowth: boolean, translatedTextAlignment: HorizontalTextAlignment, translatedTextFontFamily: string, translatedTextFontStyle: FontStyleOption, liveMode: boolean, liveFrameDims: { width: number; height: number } | null, labelsStale: boolean, liveStatus: 'starting' | 'on' | null, userHidden: boolean, dictionaryEnabled: boolean, controlHints: ControlHint[], processingCountdownMs: number, liveHint: LiveHint | null) => void): void {
+    offStateChanged(callback: (visible: boolean, imageData: string, regions: TranslatedRegion[], loading: boolean, processingStep: string, processingIsError: boolean, translationsVisible: boolean, fontScale: number, allowLabelGrowth: boolean, translatedTextAlignment: HorizontalTextAlignment, translatedTextFontFamily: string, translatedTextFontStyle: FontStyleOption, liveMode: boolean, liveFrameDims: { width: number; height: number } | null, labelsStale: boolean, liveStatus: 'starting' | 'on' | null, userHidden: boolean, dictionaryEnabled: boolean, controlKeys: ControlKeys, processingCountdownMs: number, liveHint: LiveHint | null) => void): void {
         const index = this.onStateChangedListeners.indexOf(callback);
         if (index !== -1) {
             this.onStateChangedListeners.splice(index, 1);
@@ -133,7 +131,6 @@ export class ImageState {
         this.visible = true;
         this.loading = true;
         this.processingStep = step;
-        this.processingDetail = "";
         this.processingIsError = false;
         this.processingCountdownMs = 0;
         this.translationsVisible = true; // Reset to visible when starting new translation
@@ -245,6 +242,17 @@ export class ImageState {
         return true;
     }
 
+    // Silent while the overlay is closed: listeners take a hidden overlay as the sign to let the game go.
+    setGameFrozen(frozen: boolean): void {
+        if (this.gameFrozen === frozen) return;
+        this.gameFrozen = frozen;
+        if (this.visible) this.notifyListeners();
+    }
+
+    isGameFrozen(): boolean {
+        return this.gameFrozen;
+    }
+
     setFontScale(scale: number): void {
         this.fontScale = scale;
         this.notifyListeners();
@@ -272,8 +280,8 @@ export class ImageState {
         return this.dictionaryEnabled;
     }
 
-    setControlHints(hints: ControlHint[]): void {
-        this.controlHints = hints;
+    setControlKeys(keys: ControlKeys): void {
+        this.controlKeys = keys;
         this.notifyListeners();
     }
 
@@ -338,6 +346,16 @@ export class ImageState {
         if (moved) this.backdrop = backdrop;
         return moved;
     }
+
+    setStatusBorder(shown: boolean): void {
+        this.statusBorder = shown;
+        this.notifyListeners();
+    }
+
+    hasStatusBorder(): boolean {
+        return this.statusBorder;
+    }
+
     setTranslatedTextFontStyle(style: FontStyleOption): void {
         this.translatedTextFontStyle = style;
         this.notifyListeners();
@@ -348,9 +366,8 @@ export class ImageState {
     }
 
     // Update the current processing step
-    updateProcessingStep(step: string, isError: boolean = false, detail: string = "", countdownMs: number = 0): void {
+    updateProcessingStep(step: string, isError: boolean = false, countdownMs: number = 0): void {
         this.processingStep = step;
-        this.processingDetail = detail;
         this.processingIsError = isError;
         this.processingCountdownMs = countdownMs;
         // Update the loading state and keep the current image displayed
@@ -387,7 +404,7 @@ export class ImageState {
         this.notifyListeners();
     }
 
-    showTranslatedImage(imageData: string, regions: TranslatedRegion[], preserveVisibilityState: boolean = false, liveFrameDims: { width: number; height: number } | null = null): void {
+    showTranslatedImage(imageData: string, regions: TranslatedRegion[], preserveVisibilityState: boolean = false, liveFrameDims: { width: number; height: number } | null = null, failed: boolean = false): void {
         if (liveFrameDims) {
             this.liveFrameDims = liveFrameDims;
         }
@@ -414,8 +431,7 @@ export class ImageState {
         // Turn off loading state and clear processing step
         this.loading = false;
         this.processingStep = "";
-        this.processingDetail = "";
-        this.processingIsError = false;
+        this.processingIsError = failed;
         this.processingCountdownMs = 0;
 
         logger.info('ImageState', `Showing translated image with ${regions.length} text regions`);
@@ -434,7 +450,6 @@ export class ImageState {
         this.visible = false;
         this.loading = false;
         this.processingStep = "";
-        this.processingDetail = "";
         this.processingIsError = false;
         this.processingCountdownMs = 0;
         this.translationsVisible = true; // Reset to default when hiding
@@ -456,7 +471,7 @@ export class ImageState {
 
     private notifyListeners(): void {
         for (const callback of this.onStateChangedListeners) {
-            callback(this.visible, this.imageData, this.translatedRegions, this.loading, this.processingStep, this.processingDetail, this.processingIsError, this.translationsVisible, this.fontScale, this.allowLabelGrowth, this.translatedTextAlignment, this.translatedTextFontFamily, this.translatedTextFontStyle, this.liveMode, this.liveFrameDims, this.labelsStale, this.liveStatus, this.userHidden, this.dictionaryEnabled, this.controlHints, this.processingCountdownMs, this.liveHint);
+            callback(this.visible, this.imageData, this.translatedRegions, this.loading, this.processingStep, this.processingIsError, this.translationsVisible, this.fontScale, this.allowLabelGrowth, this.translatedTextAlignment, this.translatedTextFontFamily, this.translatedTextFontStyle, this.liveMode, this.liveFrameDims, this.labelsStale, this.liveStatus, this.userHidden, this.dictionaryEnabled, this.controlKeys, this.processingCountdownMs, this.liveHint);
         }
     }
 
@@ -473,6 +488,15 @@ export class ImageState {
     }
 }
 
+// Steam's page is the screen rounded up to whole CSS pixels, so its last row and column of pixels can lie off the screen.
+const sizeOnScreen = (page: number, dpr: number): number => {
+    let size = 0;
+    for (let px = Math.floor((page - 1) * dpr) + 1; px <= page * dpr + 0.001; px++) {
+        // Of the few sizes that round up to this page, a display has the one a high power of two divides.
+        if ((px & -px) >= (size & -size)) size = px;
+    }
+    return size > 0 ? size / dpr : page;
+};
 
 const MEASURE_CACHE_MAX = 4000;
 const measureCaches = new WeakMap<Document, Map<string, Map<string, number>>>();
@@ -510,7 +534,6 @@ export const TranslatedTextOverlay: VFC<{
     regions: TranslatedRegion[],
     loading: boolean,
     processingStep: string,
-    processingDetail: string,
     processingIsError: boolean,
     processingCountdownMs: number,
     translationsVisible: boolean,
@@ -522,6 +545,7 @@ export const TranslatedTextOverlay: VFC<{
     labelOpacity: number,
     labelStyle: LabelStyle,
     liveBackdrop: Backdrop | null,
+    statusBorder: boolean,
     translatedTextFontStyle: FontStyleOption,
     liveMode: boolean,
     liveFrameDims: { width: number; height: number } | null,
@@ -529,7 +553,8 @@ export const TranslatedTextOverlay: VFC<{
     liveStatus: 'starting' | 'on' | null,
     liveHint: LiveHint | null,
     userHidden: boolean,
-    controlHints: ControlHint[],
+    gameFrozen: boolean,
+    controlKeys: ControlKeys,
     onAddToDictionary?: (region: TranslatedRegion, pick?: WordPick) => Promise<boolean> | void,
     onRemoveFromDictionary?: (region: TranslatedRegion, word?: string) => Promise<boolean>,
     onGetSavedFlags?: (regions: TranslatedRegion[]) => Promise<boolean[]>,
@@ -540,21 +565,26 @@ export const TranslatedTextOverlay: VFC<{
     subscribeNavButton?: (cb: (name: string) => void) => void,
     unsubscribeNavButton?: (cb: (name: string) => void) => void,
     onExitSelection?: () => void,
-    subscribeLiveHoldProgress?: (cb: (p: number | null) => void) => void,
-    unsubscribeLiveHoldProgress?: (cb: (p: number | null) => void) => void
-}> = ({ visible, imageData, regions, loading, processingStep, processingIsError, processingCountdownMs, translationsVisible, fontScale, allowLabelGrowth, translatedTextAlignment, translatedTextFontFamily, labelLanguage, labelOpacity, labelStyle, liveBackdrop, translatedTextFontStyle, liveMode, liveFrameDims, labelsStale, liveStatus, liveHint, userHidden, onAddToDictionary, onRemoveFromDictionary, onGetSavedFlags, onCheckWordsSaved, onTranslateWord, subscribeSelectionMode, unsubscribeSelectionMode, subscribeNavButton, unsubscribeNavButton, onExitSelection, processingDetail, controlHints, subscribeLiveHoldProgress, unsubscribeLiveHoldProgress }) => {
+    subscribeProgress?: (cb: (info: ProgressInfo) => void) => void,
+    unsubscribeProgress?: (cb: (info: ProgressInfo) => void) => void,
+    subscribeToggleHeld?: (cb: (held: boolean) => void) => void,
+    unsubscribeToggleHeld?: (cb: (held: boolean) => void) => void
+}> = ({ visible, imageData, regions, loading, processingStep, processingIsError, processingCountdownMs, translationsVisible, fontScale, allowLabelGrowth, translatedTextAlignment, translatedTextFontFamily, labelLanguage, labelOpacity, labelStyle, liveBackdrop, statusBorder, translatedTextFontStyle, liveMode, liveFrameDims, labelsStale, liveStatus, liveHint, userHidden, gameFrozen, controlKeys, onAddToDictionary, onRemoveFromDictionary, onGetSavedFlags, onCheckWordsSaved, onTranslateWord, subscribeSelectionMode, unsubscribeSelectionMode, subscribeNavButton, unsubscribeNavButton, onExitSelection, subscribeProgress, unsubscribeProgress, subscribeToggleHeld, unsubscribeToggleHeld }) => {
     // Composition layer is handled by CompositionRequest below -- only mounted when visible
 
     // Ref to the screenshot image element
     const imgRef = useRef<HTMLImageElement>(null);
 
-    // SharedJSContext's window is 1x1, so window.innerWidth is useless here.
+    // This code runs in SharedJSContext, whose own window is 1x1, while the overlay is drawn in another one.
     const overlayRootRef = useRef<HTMLDivElement>(null);
+    const getPage = (): Window => overlayRootRef.current?.ownerDocument.defaultView ?? window;
     const getViewport = () => {
-        const r = overlayRootRef.current?.getBoundingClientRect();
-        if (r && r.width > 1 && r.height > 1) return { vw: r.width, vh: r.height };
-        return { vw: window.innerWidth, vh: window.innerHeight };
+        const { innerWidth, innerHeight, devicePixelRatio } = getPage();
+        return { vw: sizeOnScreen(innerWidth, devicePixelRatio), vh: sizeOnScreen(innerHeight, devicePixelRatio) };
     };
+    const { vw: screenWidth, vh: screenHeight } = getViewport();
+    const dpr = getPage().devicePixelRatio;
+    const [, redraw] = useReducer((n: number) => n + 1, 0);
 
     // State to track actual rendered image dimensions
     const [imageDimensions, setImageDimensions] = useState({ width: 0, height: 0 });
@@ -565,7 +595,6 @@ export const TranslatedTextOverlay: VFC<{
     const [savedRegions, setSavedRegions] = useState<boolean[]>([]);
     const [confirm, setConfirm] = useState<{ index: number; text: string } | null>(null);
     const [selectionActive, setSelectionActive] = useState<boolean>(false);
-    const [liveHoldProgress, setLiveHoldProgress] = useState<number | null>(null);
     const [highlightedIndex, setHighlightedIndex] = useState<number | null>(null);
     const [peek, setPeek] = useState<boolean>(false);
     // Word strip under the highlighted line; translation is undefined while loading and null when it failed.
@@ -792,13 +821,6 @@ export const TranslatedTextOverlay: VFC<{
     }, [subscribeSelectionMode, unsubscribeSelectionMode]);
 
     useEffect(() => {
-        if (!subscribeLiveHoldProgress || !unsubscribeLiveHoldProgress) return;
-        const cb = (p: number | null) => setLiveHoldProgress(p);
-        subscribeLiveHoldProgress(cb);
-        return () => unsubscribeLiveHoldProgress(cb);
-    }, [subscribeLiveHoldProgress, unsubscribeLiveHoldProgress]);
-
-    useEffect(() => {
         if (!selectionActive) {
             setHighlightedIndex(null);
             setWordPick(null);
@@ -942,13 +964,15 @@ export const TranslatedTextOverlay: VFC<{
         }
     }, []);
 
-    // Listen for window resize to update image dimensions
+    // Plugging in a monitor changes the size of the page.
     useEffect(() => {
-        window.addEventListener('resize', updateImageDimensions);
-        return () => {
-            window.removeEventListener('resize', updateImageDimensions);
-        };
-    }, [updateImageDimensions]);
+        const page = getPage();
+        redraw();
+        page.addEventListener('resize', redraw);
+        return () => page.removeEventListener('resize', redraw);
+    }, []);
+
+    useLayoutEffect(updateImageDimensions, [screenWidth, screenHeight]);
 
     // Function to calculate the scaling factor based on actual rendered image size
     function getScalingFactor() {
@@ -997,34 +1021,46 @@ export const TranslatedTextOverlay: VFC<{
         };
     }
 
-    // The live pill avoids covering labels: first corner (bottom-left first) that no label touches wins.
-    const liveIndicatorPos = (() => {
-        if (!liveStatus) return null;
-        const IND_W = 210, IND_H = 32, M = 16;
+    // Where the translated text sits on the screen, so the tab can keep off it.
+    const textRects: ScreenRect[] = (() => {
+        if (!visible || regions.length === 0) return [];
         const { vw, vh } = getViewport();
-        const corners: Array<{ zone: TranslatedRegion['rect']; style: Record<string, string> }> = [
-            { zone: { left: M, top: vh - M - IND_H, right: M + IND_W, bottom: vh - M }, style: { left: `${M}px`, bottom: `${M}px` } },
-            { zone: { left: vw - M - IND_W, top: vh - M - IND_H, right: vw - M, bottom: vh - M }, style: { right: `${M}px`, bottom: `${M}px` } },
-            { zone: { left: M, top: M, right: M + IND_W, bottom: M + IND_H }, style: { left: `${M}px`, top: `${M}px` } },
-            { zone: { left: vw - M - IND_W, top: M, right: vw - M, bottom: M + IND_H }, style: { right: `${M}px`, top: `${M}px` } },
-        ];
-        if (!translationsVisible || regions.length === 0) return corners[0].style;
         const box = liveBox ?? { width: imageDimensions.width || vw, height: imageDimensions.height || vh };
         const offX = (vw - box.width) / 2;
         const offY = (vh - box.height) / 2;
         const { widthFactor, heightFactor } = getScalingFactor();
-        const labelRects = regions.map(r => ({
+        return regions.filter(r => !r.silent && !r.lost).map(r => ({
             left: offX + r.rect.left * widthFactor,
             top: offY + r.rect.top * heightFactor,
             right: offX + r.rect.right * widthFactor,
             bottom: offY + r.rect.bottom * heightFactor,
         }));
-        for (const c of corners) {
-            const blocked = labelRects.some(l =>
-                l.left < c.zone.right && l.right > c.zone.left && l.top < c.zone.bottom && l.bottom > c.zone.top);
-            if (!blocked) return c.style;
+    })();
+
+    const tabStatus = ((): TabStatus | null => {
+        if (visible && loading && processingStep) {
+            return processingIsError ? { kind: 'error', text: processingStep } : { kind: 'busy', text: processingStep, fillMs: processingCountdownMs };
         }
-        return corners[0].style;
+        if (selectionActive) return { kind: 'paused', text: liveStatus ? 'Paused' : 'Pick words' };
+        if (liveStatus === 'starting') return { kind: 'live-starting' };
+        if (liveStatus === 'on') {
+            return userHidden ? { kind: 'live-original' } : { kind: 'live', working: regions.some(r => r.carried || (r.pending && !r.translatedText)) };
+        }
+        if (!visible || !imageData) return null;
+        return translationsVisible ? { kind: 'translated', frozen: gameFrozen, failed: processingIsError } : { kind: 'original', frozen: gameFrozen };
+    })();
+    // Live has no frame of its own, except to tell that the game is frozen for selection.
+    const framed = statusBorder && (!liveMode || selectionActive);
+    // The part of the screen the picture fills, in whole pixels of the display.
+    const pictureArea = ((): ScreenRect => {
+        const gap = (screen: number, picture: number): number => {
+            const space = imageData && picture > 0 ? (screen - picture) / 2 : 0;
+            // A picture that misses the edge by a fraction of a pixel still fills the screen.
+            return space >= 1 ? Math.round(space * dpr) / dpr : 0;
+        };
+        const left = gap(screenWidth, imageDimensions.width);
+        const top = gap(screenHeight, imageDimensions.height);
+        return { left, top, right: screenWidth - left, bottom: screenHeight - top };
     })();
 
     return (
@@ -1033,8 +1069,8 @@ export const TranslatedTextOverlay: VFC<{
         <div id='translation-overlay'
              ref={overlayRootRef}
              style={{
-                 height: "100vh",
-                 width: "100vw",
+                 height: `${screenHeight}px`,
+                 width: `${screenWidth}px`,
                  display: "flex",
                  justifyContent: "center",
                  alignItems: "center",
@@ -1052,106 +1088,11 @@ export const TranslatedTextOverlay: VFC<{
                     0% { background-position: 200% 0; }
                     100% { background-position: -200% 0; }
                 }
-                @keyframes dtSpin {
-                    0% { transform: rotate(0deg); }
-                    100% { transform: rotate(360deg); }
-                }
-                @keyframes dtLiveIndeterminate {
-                    0% { transform: translateX(-120%); }
-                    100% { transform: translateX(430%); }
                 @keyframes dtHintPulse {
                     0%, 100% { opacity: 0.6; }
                     50% { opacity: 1; }
                 }
             `}</style>
-
-            {/* Live-mode status pill; static in the ON state so it can't feed the motion gate on the gst fallback */}
-            {liveStatus && liveIndicatorPos && (
-                <div style={{
-                    position: "absolute",
-                    ...(selectionActive ? { left: "16px", bottom: "16px" } : liveIndicatorPos),
-                    display: "flex",
-                    alignItems: "center",
-                    gap: "6px",
-                    background: "rgba(0, 0, 0, 0.7)",
-                    padding: "5px 10px",
-                    borderRadius: "14px",
-                    color: "#ffffff",
-                    fontSize: "11px",
-                    zIndex: 7004,
-                    pointerEvents: "none",
-                    boxShadow: "0 2px 8px rgba(0,0,0,0.2)",
-                }}>
-                    {selectionActive ? (
-                        <>
-                            <BsPauseFill style={{ fontSize: "13px", color: "#f2c94c", flexShrink: 0 }} />
-                            <span>Live Translation PAUSED</span>
-                        </>
-                    ) : liveStatus === 'starting' ? (
-                        <div style={{ display: "flex", flexDirection: "column", gap: "4px", minWidth: "150px" }}>
-                            <span>Starting live translation...</span>
-                            <div style={{
-                                height: "3px",
-                                borderRadius: "2px",
-                                background: "rgba(255, 255, 255, 0.25)",
-                                overflow: "hidden",
-                            }}>
-                                {liveHoldProgress != null ? (
-                                    <div style={{
-                                        height: "100%",
-                                        width: "100%",
-                                        borderRadius: "2px",
-                                        background: "#3498db",
-                                        transformOrigin: "left",
-                                        transform: `scaleX(${liveHoldProgress})`,
-                                    }} />
-                                ) : (
-                                    <div style={{
-                                        height: "100%",
-                                        width: "30%",
-                                        borderRadius: "2px",
-                                        background: "#3498db",
-                                        animation: "dtLiveIndeterminate 1s linear infinite",
-                                    }} />
-                                )}
-                            </div>
-                        </div>
-                    ) : (
-                        <>
-                            <span style={{
-                                width: "7px",
-                                height: "7px",
-                                borderRadius: "50%",
-                                background: userHidden ? "#e74c3c" : "#4caf50",
-                                flexShrink: 0,
-                            }} />
-                            <span>{userHidden ? "Live translation OFF" : "Live translation ON"}</span>
-                        </>
-                    )}
-                </div>
-            )}
-
-            {selectionActive && !liveStatus && (
-                <div style={{
-                    position: "absolute",
-                    left: "16px",
-                    bottom: "16px",
-                    display: "flex",
-                    alignItems: "center",
-                    gap: "6px",
-                    background: "rgba(0, 0, 0, 0.7)",
-                    padding: "5px 10px",
-                    borderRadius: "14px",
-                    color: "#ffffff",
-                    fontSize: "11px",
-                    zIndex: 7004,
-                    pointerEvents: "none",
-                    boxShadow: "0 2px 8px rgba(0,0,0,0.2)",
-                }}>
-                    <BsBook style={{ fontSize: "12px", color: "#6fcf97", flexShrink: 0 }} />
-                    <span>Pick words</span>
-                </div>
-            )}
 
             {selectionActive && (() => {
                 const hi = highlightedIndex !== null ? regions[highlightedIndex] : null;
@@ -1166,7 +1107,7 @@ export const TranslatedTextOverlay: VFC<{
                 return (
                     <div style={{
                         position: "absolute",
-                        top: "16px",
+                        top: "26px",
                         left: "50%",
                         transform: "translateX(-50%)",
                         display: "flex",
@@ -1208,29 +1149,20 @@ export const TranslatedTextOverlay: VFC<{
                     position: "relative",
                     ...(liveBox
                         ? { width: `${liveBox.width}px`, height: `${liveBox.height}px` }
-                        : { maxHeight: "100vh", maxWidth: "100vw" }),
+                        : { maxHeight: `${screenHeight}px`, maxWidth: `${screenWidth}px` }),
                 }}>
-                    {/* Same red frame screenshot mode shows, to signal the game is frozen for selection. */}
-                    {selectionActive && (
-                        <div style={{
-                            position: "absolute",
-                            inset: 0,
-                            border: "3px solid #f44336",
-                            boxSizing: "border-box",
-                            pointerEvents: "none",
-                        }} />
-                    )}
+                    {framed && <StatusFrame status={tabStatus} area={pictureArea} dpr={dpr} />}
                     {imageData && (
                     <img
                         ref={imgRef}
                         src={formattedImageData}
                         onLoad={updateImageDimensions}
                         style={{
-                            maxHeight: "calc(100vh - 2px)",
-                            maxWidth: "calc(100vw - 2px)",
+                            display: "block",
+                            maxHeight: `${screenHeight}px`,
+                            maxWidth: `${screenWidth}px`,
                             objectFit: "contain",
                             backgroundColor: liveMode ? "transparent" : "rgba(0, 0, 0, 0.15)",
-                            border: liveMode ? "none" : (translationsVisible ? "1px solid #f44336" : "1px solid #ffc107"),
                             imageRendering: "pixelated",
                             opacity: liveMode ? 0 : 1
                         }}
@@ -1608,152 +1540,22 @@ export const TranslatedTextOverlay: VFC<{
                         });
                     })()}
 
-                    {/* Hidden labels in screenshot mode: remind which buttons bring them back or act on this screenshot (live mode uses the status pill instead) */}
-                    {!translationsVisible && !loading && !liveMode && (
-                        <div style={{
-                            position: "absolute",
-                            bottom: "20px",
-                            left: "20px",
-                            zIndex: 7003,
-                            display: "flex",
-                            flexDirection: "column",
-                            gap: "8px",
-                            background: "rgba(0, 0, 0, 0.8)",
-                            padding: "10px 14px",
-                            borderRadius: "20px",
-                            boxShadow: "0 2px 8px rgba(0,0,0,0.3)",
-                            color: "#ffffff",
-                            fontSize: "12px",
-                            fontFamily: '"Motiva Sans", system-ui, sans-serif',
-                            pointerEvents: "none",
-                        }}>
-                            <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                                <svg
-                                    width="18"
-                                    height="18"
-                                    viewBox="0 0 24 24"
-                                    fill="none"
-                                    stroke="#ffc107"
-                                    strokeWidth="2"
-                                    strokeLinecap="round"
-                                    strokeLinejoin="round"
-                                >
-                                    {/* Eye closed icon */}
-                                    <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94" />
-                                    <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19" />
-                                    <path d="M1 1l22 22" />
-                                    <path d="M8.71 8.71a4 4 0 1 0 5.66 5.66" />
-                                </svg>
-                                <span style={{ color: "#ffc107", fontWeight: 600, fontSize: "13px" }}>Translations hidden</span>
-                            </div>
-                            {controlHints.length > 0 && (
-                                <div style={{ display: "grid", gridTemplateColumns: "auto auto", columnGap: "10px", rowGap: "6px", alignItems: "center", justifyItems: "start" }}>
-                                    {controlHints.map(h => [
-                                        <KeyChip key={`key-${h.action}`} label={h.key} holdSeconds={h.holdSeconds} />,
-                                        <span key={`action-${h.action}`} style={{ opacity: 0.85 }}>{h.action}</span>,
-                                    ])}
-                                </div>
-                            )}
-                        </div>
-                    )}
                 </div>
             )}
 
-            {/* Loading Indicator - now shown on top of the image when processing */}
-            {loading && processingStep && (
-                <div style={{
-                    display: "flex",
-                    ...(processingCountdownMs > 0 && !processingIsError
-                        ? { flexDirection: "column" as const, alignItems: "stretch" as const, gap: "6px", minWidth: "220px" }
-                        : { flexDirection: "row" as const, alignItems: "center" as const }),
-                    position: "absolute",
-                    bottom: "20px",
-                    left: "20px",
-                    color: "#ffffff",
-                    background: "rgba(0, 0, 0, 0.7)",
-                    padding: '8px 12px',
-                    borderRadius: '20px',
-                    maxWidth: "420px",
-                    boxShadow: "0 2px 8px rgba(0,0,0,0.2)",
-                    zIndex: 7003, // Higher than the image
-                }}>
-                    {processingCountdownMs > 0 && !processingIsError ? (
-                        <div style={{
-                            position: "relative",
-                            height: "3px",
-                            borderRadius: "2px",
-                            background: "rgba(255, 255, 255, 0.25)",
-                            overflow: "hidden",
-                        }}>
-                            {/* Fills, then fades out as the running segment takes over for the actual work */}
-                            <div style={{
-                                position: "absolute",
-                                inset: 0,
-                                borderRadius: "2px",
-                                background: "#3498db",
-                                transformOrigin: "left",
-                                animation: `dtCountdownFill ${processingCountdownMs}ms linear forwards, dtCountdownFadeOut 200ms linear ${processingCountdownMs}ms forwards`,
-                            }} />
-                            <div style={{
-                                position: "absolute",
-                                top: 0,
-                                left: 0,
-                                height: "100%",
-                                width: "30%",
-                                borderRadius: "2px",
-                                background: "#3498db",
-                                animation: `dtLiveIndeterminate 1s linear ${processingCountdownMs}ms infinite backwards`,
-                            }} />
-                        </div>
-                    ) : processingIsError ? (
-                        <svg
-                            width="18"
-                            height="18"
-                            viewBox="0 0 24 24"
-                            fill="#ff6b6b"
-                            style={{ flexShrink: 0, marginRight: "10px" }}
-                        >
-                            <path d="M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z" />
-                        </svg>
-                    ) : (
-                        <div className="loader" style={{
-                            border: "3px solid #f3f3f3",
-                            borderTop: "3px solid #3498db",
-                            borderRadius: "50%",
-                            width: "16px",
-                            height: "16px",
-                            flexShrink: 0,
-                            animation: "spin 1.5s linear infinite",
-                            marginRight: "10px",
-                        }}></div>
-                    )}
-                    <style>{`
-                        @keyframes spin {
-                            0% { transform: rotate(0deg); }
-                            100% { transform: rotate(360deg); }
-                        }
-                        @keyframes fadeInTranslation {
-                            0% { opacity: 0; transform: translateY(10px); }
-                            100% { opacity: 1; transform: translateY(0); }
-                        }
-                        @keyframes dtCountdownFill {
-                            0% { transform: scaleX(0); }
-                            100% { transform: scaleX(1); }
-                        }
-                        @keyframes dtCountdownFadeOut {
-                            0% { opacity: 1; }
-                            100% { opacity: 0; }
-                        }
-                    `}</style>
-                    <div style={{ fontSize: "14px", whiteSpace: "pre-line", lineHeight: "1.3" }}>
-                        {processingIsError ? processingStep : `${processingStep}...`}
-                        {!processingIsError && processingDetail && (
-                            <div style={{ fontSize: "10px", opacity: 0.7 }}>{processingDetail}</div>
-                        )}
-                    </div>
-                </div>
-            )}
         </div>
+        <StatusTab
+            status={tabStatus}
+            keys={controlKeys}
+            framed={framed}
+            obstacles={textRects}
+            area={pictureArea}
+            dpr={dpr}
+            subscribeProgress={subscribeProgress}
+            unsubscribeProgress={unsubscribeProgress}
+            subscribeToggleHeld={subscribeToggleHeld}
+            unsubscribeToggleHeld={unsubscribeToggleHeld}
+        />
         </>
     );
 };
@@ -1761,13 +1563,12 @@ export const TranslatedTextOverlay: VFC<{
 
 
 // Main image overlay component
-export const ImageOverlay: VFC<{ state: ImageState, onDismiss: () => void, onAddToDictionary?: (region: TranslatedRegion, pick?: WordPick) => Promise<boolean> | void, onRemoveFromDictionary?: (region: TranslatedRegion, word?: string) => Promise<boolean>, onGetSavedFlags?: (regions: TranslatedRegion[]) => Promise<boolean[]>, onCheckWordsSaved?: (words: string[]) => Promise<boolean[]>, onTranslateWord?: (word: string) => Promise<string | null>, subscribeSelectionMode?: (cb: (active: boolean) => void) => void, unsubscribeSelectionMode?: (cb: (active: boolean) => void) => void, subscribeNavButton?: (cb: (name: string) => void) => void, unsubscribeNavButton?: (cb: (name: string) => void) => void, onExitSelection?: () => void, subscribeLiveHoldProgress?: (cb: (p: number | null) => void) => void, unsubscribeLiveHoldProgress?: (cb: (p: number | null) => void) => void }> = ({ state, onDismiss, onAddToDictionary, onRemoveFromDictionary, onGetSavedFlags, onCheckWordsSaved, onTranslateWord, subscribeSelectionMode, unsubscribeSelectionMode, subscribeNavButton, unsubscribeNavButton, onExitSelection, subscribeLiveHoldProgress, unsubscribeLiveHoldProgress }) => {
+export const ImageOverlay: VFC<{ state: ImageState, onDismiss: () => void, onAddToDictionary?: (region: TranslatedRegion, pick?: WordPick) => Promise<boolean> | void, onRemoveFromDictionary?: (region: TranslatedRegion, word?: string) => Promise<boolean>, onGetSavedFlags?: (regions: TranslatedRegion[]) => Promise<boolean[]>, onCheckWordsSaved?: (words: string[]) => Promise<boolean[]>, onTranslateWord?: (word: string) => Promise<string | null>, subscribeSelectionMode?: (cb: (active: boolean) => void) => void, unsubscribeSelectionMode?: (cb: (active: boolean) => void) => void, subscribeNavButton?: (cb: (name: string) => void) => void, unsubscribeNavButton?: (cb: (name: string) => void) => void, onExitSelection?: () => void, subscribeProgress?: (cb: (info: ProgressInfo) => void) => void, unsubscribeProgress?: (cb: (info: ProgressInfo) => void) => void, subscribeToggleHeld?: (cb: (held: boolean) => void) => void, unsubscribeToggleHeld?: (cb: (held: boolean) => void) => void }> = ({ state, onDismiss, onAddToDictionary, onRemoveFromDictionary, onGetSavedFlags, onCheckWordsSaved, onTranslateWord, subscribeSelectionMode, unsubscribeSelectionMode, subscribeNavButton, unsubscribeNavButton, onExitSelection, subscribeProgress, unsubscribeProgress, subscribeToggleHeld, unsubscribeToggleHeld }) => {
     const [visible, setVisible] = useState<boolean>(false);
     const [imageData, setImageData] = useState<string>("");
     const [regions, setRegions] = useState<TranslatedRegion[]>([]);
     const [loading, setLoading] = useState<boolean>(false);
     const [processingStep, setProcessingStep] = useState<string>("");
-    const [processingDetail, setProcessingDetail] = useState<string>("");
     const [processingIsError, setProcessingIsError] = useState<boolean>(false);
     const [translationsVisible, setTranslationsVisible] = useState<boolean>(true);
     const [fontScale, setFontScale] = useState<number>(1.0);
@@ -1779,14 +1580,16 @@ export const ImageOverlay: VFC<{ state: ImageState, onDismiss: () => void, onAdd
     const [labelOpacity, setLabelOpacity] = useState<number>(1);
     const [labelStyle, setLabelStyle] = useState<LabelStyle>('solid');
     const [liveBackdrop, setLiveBackdrop] = useState<Backdrop | null>(null);
+    const [statusBorder, setStatusBorder] = useState<boolean>(true);
     const [liveMode, setLiveMode] = useState<boolean>(false);
     const [liveFrameDims, setLiveFrameDims] = useState<{ width: number; height: number } | null>(null);
     const [labelsStale, setLabelsStale] = useState<boolean>(false);
     const [liveStatus, setLiveStatus] = useState<'starting' | 'on' | null>(null);
     const [liveHint, setLiveHint] = useState<LiveHint | null>(null);
     const [userHidden, setUserHidden] = useState<boolean>(false);
+    const [gameFrozen, setGameFrozen] = useState<boolean>(false);
     const [dictionaryEnabled, setDictionaryEnabled] = useState<boolean>(false);
-    const [controlHints, setControlHints] = useState<ControlHint[]>([]);
+    const [controlKeys, setControlKeys] = useState<ControlKeys>({ toggle: [], retry: [], close: [], closeNeedsHold: false });
     const [processingCountdownMs, setProcessingCountdownMs] = useState<number>(0);
 
     useEffect(() => {
@@ -1798,7 +1601,6 @@ export const ImageOverlay: VFC<{ state: ImageState, onDismiss: () => void, onAdd
             textRegions: TranslatedRegion[],
             isLoading: boolean,
             currProcessingStep: string,
-            currProcessingDetail: string,
             currProcessingIsError: boolean,
             areTranslationsVisible: boolean,
             currentFontScale: number,
@@ -1812,7 +1614,7 @@ export const ImageOverlay: VFC<{ state: ImageState, onDismiss: () => void, onAdd
             currentLiveStatus: 'starting' | 'on' | null,
             currentUserHidden: boolean,
             currentDictionaryEnabled: boolean,
-            currentControlHints: ControlHint[],
+            currentControlKeys: ControlKeys,
             currentProcessingCountdownMs: number,
             currentLiveHint: LiveHint | null
         ) => {
@@ -1822,7 +1624,6 @@ export const ImageOverlay: VFC<{ state: ImageState, onDismiss: () => void, onAdd
             setRegions(textRegions);
             setLoading(isLoading);
             setProcessingStep(currProcessingStep);
-            setProcessingDetail(currProcessingDetail);
             setProcessingIsError(currProcessingIsError);
             setTranslationsVisible(areTranslationsVisible);
             setFontScale(currentFontScale);
@@ -1834,13 +1635,15 @@ export const ImageOverlay: VFC<{ state: ImageState, onDismiss: () => void, onAdd
             setLabelOpacity(state.getLabelOpacity());
             setLabelStyle(state.getLabelStyle());
             setLiveBackdrop(state.getBackdrop());
+            setStatusBorder(state.hasStatusBorder());
+            setGameFrozen(state.isGameFrozen());
             setLiveMode(currentLiveMode);
             setLiveFrameDims(currentLiveFrameDims);
             setLabelsStale(currentLabelsStale);
             setLiveStatus(currentLiveStatus);
             setUserHidden(currentUserHidden);
             setDictionaryEnabled(currentDictionaryEnabled);
-            setControlHints(currentControlHints);
+            setControlKeys(currentControlKeys);
             setProcessingCountdownMs(currentProcessingCountdownMs);
             setLiveHint(currentLiveHint);
         };
@@ -1864,7 +1667,6 @@ export const ImageOverlay: VFC<{ state: ImageState, onDismiss: () => void, onAdd
             regions={regions}
             loading={loading}
             processingStep={processingStep}
-            processingDetail={processingDetail}
             processingIsError={processingIsError}
             processingCountdownMs={processingCountdownMs}
             translationsVisible={translationsVisible}
@@ -1876,6 +1678,7 @@ export const ImageOverlay: VFC<{ state: ImageState, onDismiss: () => void, onAdd
             labelOpacity={labelOpacity}
             labelStyle={labelStyle}
             liveBackdrop={liveBackdrop}
+            statusBorder={statusBorder}
             translatedTextFontStyle={translatedTextFontStyle}
             liveMode={liveMode}
             liveFrameDims={liveFrameDims}
@@ -1883,7 +1686,8 @@ export const ImageOverlay: VFC<{ state: ImageState, onDismiss: () => void, onAdd
             liveStatus={liveStatus}
             liveHint={liveHint}
             userHidden={userHidden}
-            controlHints={controlHints}
+            gameFrozen={gameFrozen}
+            controlKeys={controlKeys}
             onAddToDictionary={dictionaryEnabled ? onAddToDictionary : undefined}
             onRemoveFromDictionary={dictionaryEnabled ? onRemoveFromDictionary : undefined}
             onGetSavedFlags={dictionaryEnabled ? onGetSavedFlags : undefined}
@@ -1894,8 +1698,10 @@ export const ImageOverlay: VFC<{ state: ImageState, onDismiss: () => void, onAdd
             subscribeNavButton={subscribeNavButton}
             unsubscribeNavButton={unsubscribeNavButton}
             onExitSelection={onExitSelection}
-            subscribeLiveHoldProgress={subscribeLiveHoldProgress}
-            unsubscribeLiveHoldProgress={unsubscribeLiveHoldProgress}
+            subscribeProgress={subscribeProgress}
+            unsubscribeProgress={unsubscribeProgress}
+            subscribeToggleHeld={subscribeToggleHeld}
+            unsubscribeToggleHeld={unsubscribeToggleHeld}
         />
     );
 };

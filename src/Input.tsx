@@ -57,37 +57,19 @@ export interface CustomBinding {
     names?: string[];
 }
 
-// Short on-screen names, as printed on the controller.
-const BUTTON_LABELS: Record<string, string> = {
-    LEFT_PAD_TOUCH: 'Left Pad Touch',
-    RIGHT_PAD_TOUCH: 'Right Pad Touch',
-    BOTH_PADS: 'Both Pads Touch',
-    DPAD_UP: 'D-pad Up',
-    DPAD_DOWN: 'D-pad Down',
-    DPAD_LEFT: 'D-pad Left',
-    DPAD_RIGHT: 'D-pad Right',
+// Controller button names behind a binding, while a keyboard key only has its label.
+const customNames = (custom: CustomBinding | null): string[] =>
+    custom?.kind === 'tokens' && custom.names?.length ? custom.names : [custom?.label ?? 'Custom'];
+
+// A separately-bound action's value is a button name, 'none' or a CUSTOM_* token backed by its stored binding.
+export const actionButtons = (value: string, custom: CustomBinding | null): string[] => {
+    if (value === 'none') return [];
+    if (value === 'BOTH_PADS') return ['LEFT_PAD_TOUCH', 'RIGHT_PAD_TOUCH'];
+    return value.startsWith('CUSTOM_') ? customNames(custom) : [value];
 };
 
-// A separately-bound action's value is a button name or a CUSTOM_* token backed by its stored binding.
-export const buttonLabel = (value: string, custom: CustomBinding | null): string =>
-    value.startsWith('CUSTOM_') ? (custom?.label ?? 'Custom') : (BUTTON_LABELS[value] ?? value);
-
-export const shortcutLabel = (mode: InputMode, custom: CustomBinding | null): string => {
-    switch (mode) {
-        case InputMode.L4_BUTTON: return 'L4';
-        case InputMode.R4_BUTTON: return 'R4';
-        case InputMode.L5_BUTTON: return 'L5';
-        case InputMode.R5_BUTTON: return 'R5';
-        case InputMode.L3_BUTTON: return 'L3';
-        case InputMode.R3_BUTTON: return 'R3';
-        case InputMode.L4_R4_COMBO: return 'L4 + R4';
-        case InputMode.L5_R5_COMBO: return 'L5 + R5';
-        case InputMode.L3_R3_COMBO: return 'L3 + R3';
-        case InputMode.TOUCHPAD_COMBO: return 'Both Pads Touch';
-        case InputMode.CUSTOM: return custom?.label ?? 'Custom';
-        default: return '';
-    }
-};
+export const shortcutButtons = (mode: InputMode, custom: CustomBinding | null): string[] =>
+    mode === InputMode.CUSTOM ? customNames(custom) : inputModeButtons(mode);
 
 // With quick toggle on, the right half of a combo shortcut shows/hides labels by itself.
 export const quickToggleLabel = (mode: InputMode): string | null => {
@@ -133,14 +115,16 @@ export enum ActionType {
     DISMISS = 1,
     TOGGLE_TRANSLATIONS = 2,
     PREWARM_LIVE = 3,   // live-mode hold began: start loading now
-    CANCEL_LIVE = 4     // live-mode hold released before it completed
+    CANCEL_LIVE = 4,    // live-mode hold released before it completed
+    TOGGLE_RELEASED = 5,  // the quick toggle button went up again
+    TOGGLE_CANCELLED = 6  // the quick toggle press turned out to be the start of the combo
 }
 
 export interface ProgressInfo {
     active: boolean;
     progress: number;
     forDismiss: boolean;
-    forLive?: boolean; // hold progress for the live-start bar, not the generic circle
+    forLive?: boolean; // this hold starts Live
 }
 
 // Mapping from hidraw button names to Button enum
@@ -179,6 +163,7 @@ export class Input {
     private onProgressListeners: Array<(progressInfo: ProgressInfo) => void> = [];
     private anyButtonPressedListeners: Array<() => void> = [];
     private buttonDownListeners: Array<(name: string) => void> = [];
+    private buttonUpListeners: Array<(name: string) => void> = [];
     private previousButtonNames: Set<string> = new Set();
     private touchStartTime: number | null = null;
 
@@ -218,6 +203,7 @@ export class Input {
 
     // Quick toggle setting - allows right button to toggle overlay in combo modes
     private quickToggleEnabled: boolean = false;
+    private quickToggleDown: boolean = false;
     private assignedButtons = new Set<string>();
 
     // Live mode loads during the hold: prewarm on press, commit on hold-complete, cancel on early release.
@@ -269,18 +255,21 @@ export class Input {
 
         // Per-button edge events for selection-mode navigation and the separately-bound actions.
         const nameSet = new Set(buttonNames);
-        const fireDown = (name: string) => {
-            for (const cb of this.buttonDownListeners) {
-                try { cb(name); } catch (err) { logger.warn('Input', 'buttonDown listener failed', err); }
+        const fire = (listeners: Array<(name: string) => void>, name: string) => {
+            for (const cb of listeners) {
+                try { cb(name); } catch (err) { logger.warn('Input', 'button listener failed', err); }
             }
         };
         for (const name of nameSet) {
-            if (!this.previousButtonNames.has(name)) fireDown(name);
+            if (!this.previousButtonNames.has(name)) fire(this.buttonDownListeners, name);
+        }
+        for (const name of this.previousButtonNames) {
+            if (!nameSet.has(name)) fire(this.buttonUpListeners, name);
         }
         // Both pads touched together is a deliberate gesture; a single resting finger still fires but is noisier.
         const bothNow = nameSet.has('LEFT_PAD_TOUCH') && nameSet.has('RIGHT_PAD_TOUCH');
         const bothPrev = this.previousButtonNames.has('LEFT_PAD_TOUCH') && this.previousButtonNames.has('RIGHT_PAD_TOUCH');
-        if (bothNow && !bothPrev) fireDown('BOTH_PADS');
+        if (bothNow !== bothPrev) fire(bothNow ? this.buttonDownListeners : this.buttonUpListeners, 'BOTH_PADS');
         this.previousButtonNames = nameSet;
 
         // Convert button names to Button enum values
@@ -433,6 +422,7 @@ export class Input {
             this.inCooldown = false;
             this.waitingForRelease = false;
             this.liveHoldPrewarmed = false;
+            this.quickToggleDown = false;
             this.touchStartTime = null;
             this.leftTouchpadTouched = false;
             this.rightTouchpadTouched = false;
@@ -490,6 +480,7 @@ export class Input {
     setInputMode(mode: InputMode): void {
         logger.info('Input', `Setting input mode to ${InputMode[mode]}`);
         this.inputMode = mode;
+        this.quickToggleDown = false;
         this.inCooldown = false;
         this.waitingForRelease = false;
         this.liveHoldPrewarmed = false;
@@ -602,6 +593,17 @@ export class Input {
         this.notifyProgressListeners({ active: false, progress: 0, forDismiss: this.overlayVisible, forLive });
     }
 
+    // Both halves of the combo shortcut, where the right one toggles the labels when pressed alone.
+    private comboHalves(): { left: Button; right: Button } | null {
+        switch (this.inputMode) {
+            case InputMode.L4_R4_COMBO: return { left: Button.L4, right: Button.R4 };
+            case InputMode.L5_R5_COMBO: return { left: Button.L5, right: Button.R5 };
+            case InputMode.L3_R3_COMBO: return { left: Button.L3, right: Button.R3 };
+            case InputMode.TOUCHPAD_COMBO: return { left: Button.LEFT_TOUCHPAD_TOUCH, right: Button.RIGHT_TOUCHPAD_TOUCH };
+            default: return null;
+        }
+    }
+
     private OnButtonsPressed(buttons: Button[]): void {
         logger.debug('Input', `OnButtonsPressed: buttons=[${buttons.join(',')}], mode=${InputMode[this.inputMode]}, waiting=${this.waitingForRelease}, cooldown=${this.inCooldown}`);
 
@@ -610,11 +612,28 @@ export class Input {
             return;
         }
 
+        const halves = this.comboHalves();
+        const rightDown = halves !== null && buttons.includes(halves.right);
+        const leftDown = halves !== null && buttons.includes(halves.left);
+        if (this.quickToggleDown && (!rightDown || leftDown)) {
+            this.quickToggleDown = false;
+            if (rightDown) {
+                // The cooldown of the toggle would swallow the combo that just began.
+                this.inCooldown = false;
+            }
+            this.onButtonsPressedListeners.forEach(cb => cb(rightDown ? ActionType.TOGGLE_CANCELLED : ActionType.TOGGLE_RELEASED));
+        }
+
         // Enforce cooldown by timestamp
         if (this.inCooldown) {
             const since = Date.now() - this.lastActionTime;
             if (since < this.cooldownDuration) {
                 logger.debug('Input', `In cooldown, skipping. since: ${since}`);
+                // A release missed here would make the next press look like the old one still held.
+                if (buttons.length === 0) {
+                    this.leftTouchpadTouched = false;
+                    this.rightTouchpadTouched = false;
+                }
                 return;
             }
             logger.debug('Input', 'Cooldown expired');
@@ -625,46 +644,21 @@ export class Input {
             }
         }
 
-        // Quick toggle: when overlay is visible and in combo mode, single right button toggles overlay
+        // The right half still held after a combo is not a new press, hence the check against the previous buttons.
         if (this.quickToggleEnabled && this.overlayVisible && !this.waitingForRelease
+            && halves !== null && rightDown && !leftDown && !this.previousButtons.includes(halves.right)
             && !this.assignedButtons.has(quickToggleButton(this.inputMode) ?? '')) {
-            let rightOnlyPressed = false;
-            let rightButtonName = '';
-
-            switch (this.inputMode) {
-                case InputMode.L4_R4_COMBO:
-                    // R4 pressed but L4 not pressed
-                    rightOnlyPressed = buttons.includes(Button.R4) && !buttons.includes(Button.L4);
-                    rightButtonName = 'R4';
-                    break;
-                case InputMode.L5_R5_COMBO:
-                    // R5 pressed but L5 not pressed
-                    rightOnlyPressed = buttons.includes(Button.R5) && !buttons.includes(Button.L5);
-                    rightButtonName = 'R5';
-                    break;
-                case InputMode.L3_R3_COMBO:
-                    // R3 pressed but L3 not pressed
-                    rightOnlyPressed = buttons.includes(Button.R3) && !buttons.includes(Button.L3);
-                    rightButtonName = 'R3';
-                    break;
-                case InputMode.TOUCHPAD_COMBO:
-                    rightOnlyPressed = buttons.includes(Button.RIGHT_TOUCHPAD_TOUCH) && !buttons.includes(Button.LEFT_TOUCHPAD_TOUCH);
-                    rightButtonName = 'RPAD';
-                    break;
-            }
-
-            if (rightOnlyPressed) {
-                logger.info('Input', `Quick toggle triggered by ${rightButtonName}`);
-                this.onButtonsPressedListeners.forEach(cb => cb(ActionType.TOGGLE_TRANSLATIONS));
-                // Set a brief cooldown to prevent rapid toggling
-                this.inCooldown = true;
-                this.lastActionTime = Date.now();
-                this.clearCooldownTimeoutId = setTimeout(() => {
-                    this.inCooldown = false;
-                    this.clearCooldownTimeoutId = null;
-                }, this.cooldownDuration);
-                return;
-            }
+            logger.info('Input', 'Quick toggle triggered');
+            this.quickToggleDown = true;
+            this.onButtonsPressedListeners.forEach(cb => cb(ActionType.TOGGLE_TRANSLATIONS));
+            // Set a brief cooldown to prevent rapid toggling
+            this.inCooldown = true;
+            this.lastActionTime = Date.now();
+            this.clearCooldownTimeoutId = setTimeout(() => {
+                this.inCooldown = false;
+                this.clearCooldownTimeoutId = null;
+            }, this.cooldownDuration);
+            return;
         }
 
         // Determine button state based on input mode
@@ -768,13 +762,12 @@ export class Input {
             logger.info('Input', `${modeName} pressed, starting hold timer. overlayVisible=${this.overlayVisible}`);
             if (this.touchStartTime === null) {
                 this.touchStartTime = Date.now();
-                // Live start-holds show the live loading bar instead of the generic circle, and begin loading now.
+                // Live begins loading while the button is still held.
                 const liveStart = this.liveActivation && !this.overlayVisible;
                 if (liveStart) {
                     this.liveHoldPrewarmed = true;
                     this.onButtonsPressedListeners.forEach(cb => cb(ActionType.PREWARM_LIVE));
                 }
-                // Same hold clock feeds either the live-start bar (forLive) or the generic circle.
                 this.updateProgressAnimation();
                 const holdTime = this.overlayVisible ? this.dismissHoldTime : this.translateHoldTime;
                 logger.debug('Input', `Starting timeout for ${holdTime}ms`);
@@ -839,6 +832,10 @@ export class Input {
     offButtonDown(callback: (name: string) => void): void {
         const idx = this.buttonDownListeners.indexOf(callback);
         if (idx !== -1) this.buttonDownListeners.splice(idx, 1);
+    }
+
+    onButtonUp(callback: (name: string) => void): void {
+        this.buttonUpListeners.push(callback);
     }
 
     onProgress(callback: (progressInfo: ProgressInfo) => void): void {

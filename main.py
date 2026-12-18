@@ -1997,6 +1997,10 @@ class Plugin:
                 self._quick_toggle_enabled = value
             elif key == "font_scale":
                 pass  # frontend-only, just persist to settings file
+            elif key == "show_status_border":
+                pass  # frontend-only, just persist to settings file
+            elif key == "show_button_hints":
+                pass  # frontend-only, just persist to settings file
             elif key == "label_opacity":
                 pass  # frontend-only, just persist to settings file
             elif key in ("label_style", "live_label_style"):
@@ -2137,6 +2141,8 @@ class Plugin:
                 "translation_mode": self._settings.get_setting("translation_mode", "screenshot"),
                 "debug_mode": self._settings.get_setting("debug_mode", False),
                 "font_scale": self._settings.get_setting("font_scale", 1.0),
+                "show_status_border": self._settings.get_setting("show_status_border", True),
+                "show_button_hints": self._settings.get_setting("show_button_hints", True),
                 "label_opacity": self._settings.get_setting("label_opacity", 100),
                 "label_style": self._settings.get_setting("label_style", "none"),
                 "live_label_style": self._settings.get_setting("live_label_style", "glass"),

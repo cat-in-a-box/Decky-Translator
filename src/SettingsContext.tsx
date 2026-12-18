@@ -2,8 +2,8 @@
 import React, { createContext, useContext, useEffect, useReducer } from 'react';
 import { call } from '@decky/api';
 import { GameTranslatorLogic } from './Translator';
-import { InputMode, CustomBinding, buttonLabel, shortcutLabel, quickToggleLabel } from './Input';
-import type { ControlHint } from './Overlay';
+import { InputMode, CustomBinding, actionButtons, shortcutButtons, quickToggleButton } from './Input';
+import type { ControlKeys } from './StatusTab';
 import type { LabelStyle } from './LabelLook';
 import { logger } from './Logger';
 
@@ -45,6 +45,8 @@ export interface Settings {
     geminiModel: string; // Gemini model to use
     debugMode: boolean; // Debug mode for verbose console logging
     fontScale: number; // Overlay font scale multiplier for external monitors
+    showStatusBorder: boolean; // Line around the screen in the colour of the current state
+    showButtonHints: boolean; // List the buttons that work at the moment at the bottom of the screen
     labelOpacity: number; // How solid the background of a label is, in percent
     labelStyle: LabelStyle; // What is behind a label over an uneven picture in screenshot mode
     liveLabelStyle: LabelStyle; // The same in live mode, where the game's own text cannot be erased
@@ -101,6 +103,8 @@ const initialSettings: Settings = {
     geminiModel: "gemini-3.5-flash-lite", // Default Gemini model
     debugMode: false, // Debug mode off by default
     fontScale: 1.0,
+    showStatusBorder: true,
+    showButtonHints: true,
     labelOpacity: 100,
     labelStyle: 'none',
     liveLabelStyle: 'glass',
@@ -118,20 +122,20 @@ const initialSettings: Settings = {
     dictionaryEnabled: false,
 };
 
-// Rows for the reminder shown while labels are hidden, so users don't have to remember their bindings.
-const buildControlHints = (s: Settings): ControlHint[] => {
-    const showKeys: string[] = [];
-    if (s.toggleLabelsButton !== 'none') showKeys.push(buttonLabel(s.toggleLabelsButton, s.toggleCustomBinding));
-    const quick = s.quickToggleEnabled ? quickToggleLabel(s.inputMode) : null;
-    if (quick && !showKeys.includes(quick)) showKeys.push(quick);
-
-    const hints: ControlHint[] = [];
-    if (showKeys.length) hints.push({ key: showKeys.join(' / '), action: 'Toggle translations' });
-    if (s.retryButton !== 'none') hints.push({ key: buttonLabel(s.retryButton, s.retryCustomBinding), action: 'Translate again without cache' });
-    const shortcut = shortcutLabel(s.inputMode, s.customBinding);
-    const holdSeconds = s.holdTimeDismiss / 1000;
-    if (shortcut) hints.push({ key: shortcut, holdSeconds: holdSeconds > 0 ? holdSeconds : undefined, action: 'Close overlay' });
-    return hints;
+// Buttons the hints at the bottom of the screen show next to each action.
+const buildControlKeys = (s: Settings): ControlKeys => {
+    if (!s.showButtonHints) return { toggle: [], retry: [], close: [], closeNeedsHold: false };
+    const toggle = actionButtons(s.toggleLabelsButton, s.toggleCustomBinding);
+    const retry = actionButtons(s.retryButton, s.retryCustomBinding);
+    const quick = s.quickToggleEnabled ? quickToggleButton(s.inputMode) : null;
+    // A button bound to another action never reaches the quick toggle.
+    const quickWorks = quick !== null && ![...retry, ...actionButtons(s.pauseButton, null)].includes(quick);
+    return {
+        toggle: toggle.length > 0 || !quickWorks ? toggle : [quick],
+        retry,
+        close: shortcutButtons(s.inputMode, s.customBinding),
+        closeNeedsHold: s.holdTimeDismiss > 0,
+    };
 };
 
 // Create the reducer
@@ -208,6 +212,8 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                     geminiModel: serverSettings.gemini_model || "gemini-3.5-flash-lite",
                     debugMode: serverSettings.debug_mode || false,
                     fontScale: serverSettings.font_scale ?? 1.0,
+                    showStatusBorder: serverSettings.show_status_border ?? true,
+                    showButtonHints: serverSettings.show_button_hints ?? true,
                     labelOpacity: serverSettings.label_opacity ?? 100,
                     labelStyle: shotStyle(serverSettings.label_style),
                     liveLabelStyle: liveStyle(serverSettings.live_label_style),
@@ -255,6 +261,7 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                 logic.setLabelOpacity(serverSettings.label_opacity ?? 100);
                 logic.setLabelStyle('screenshot', shotStyle(serverSettings.label_style));
                 logic.setLabelStyle('live', liveStyle(serverSettings.live_label_style));
+                logic.setStatusBorder(serverSettings.show_status_border ?? true);
                 logic.setGroupingPower(serverSettings.grouping_power ?? 0.25);
                 logic.setTranslatedTextAlignment(serverSettings.translated_text_alignment ?? 'auto');
                 logic.setTranslatedTextFontFamily(serverSettings.translated_text_font_family ?? '');
@@ -316,6 +323,8 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                 geminiModel: 'gemini_model',
                 debugMode: 'debug_mode',
                 fontScale: 'font_scale',
+                showStatusBorder: 'show_status_border',
+                showButtonHints: 'show_button_hints',
                 labelOpacity: 'label_opacity',
                 labelStyle: 'label_style',
                 liveLabelStyle: 'live_label_style',
@@ -394,6 +403,9 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                 case 'liveLabelStyle':
                     logic.setLabelStyle('live', value);
                     break;
+                case 'showStatusBorder':
+                    logic.setStatusBorder(value);
+                    break;
                 case 'groupingPower':
                     logic.setGroupingPower(value);
                     break;
@@ -458,9 +470,9 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
     }, []);
 
     useEffect(() => {
-        logic.setControlHints(buildControlHints(settings));
+        logic.setControlKeys(buildControlKeys(settings));
     }, [settings.inputMode, settings.customBinding, settings.quickToggleEnabled, settings.holdTimeDismiss,
-        settings.toggleLabelsButton, settings.toggleCustomBinding, settings.retryButton, settings.retryCustomBinding]);
+        settings.toggleLabelsButton, settings.toggleCustomBinding, settings.retryButton, settings.retryCustomBinding, settings.pauseButton, settings.showButtonHints]);
 
     return (
         <SettingsContext.Provider value={{
