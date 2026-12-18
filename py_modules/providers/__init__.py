@@ -689,7 +689,9 @@ class ProviderManager:
 
         ok, reason = await self._probe_provider(provider, kind)
         result = {"ok": ok, "reason": reason, "provider": provider}
-        self._reachability_cache[cache_key] = (now, result)
+        # Wi-Fi is not back yet when the Deck wakes, so a missing network is never remembered.
+        if reason != "Network unreachable":
+            self._reachability_cache[cache_key] = (now, result)
         return result
 
     async def _probe_provider(self, provider: str, kind: str) -> tuple:
