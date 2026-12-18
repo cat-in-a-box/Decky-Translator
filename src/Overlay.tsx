@@ -54,7 +54,7 @@ const glassEdge = ({ light, scene }: LabelSpot) => (light
     ? `inset 0 0 0 0.67px rgba(255,255,255,0.22), inset 0 1.3px 0 rgba(255,255,255,${0.1 * scene}), 0 1px 4px rgba(0,0,0,${0.35 * scene})`
     : `inset 0 0 0 0.67px rgba(0,0,0,0.18), 0 1px 4px rgba(0,0,0,${0.25 * scene})`);
 
-// The game behind an uneven label, blurred.
+// The game behind a label, blurred.
 const PlateGlass: VFC<{ spot: LabelSpot, wider: [number, number], opacity: number }> = ({ spot, wider, opacity }) => (
     <div style={{
         position: 'absolute',
@@ -354,7 +354,7 @@ export class ImageState {
     // Drawn with the next labels. Tells whether the game under those on screen looks different now.
     setBackdrop(backdrop: Backdrop | null, newLabels: boolean): boolean {
         const was = this.backdrop, dims = this.liveFrameDims;
-        const moved = newLabels || !was || !backdrop || !dims ? was !== backdrop : this.translatedRegions.some(r => !!r.look && !r.look.flat && !r.lost
+        const moved = newLabels || !was || !backdrop || !dims ? was !== backdrop : this.translatedRegions.some(r => !!r.look && !r.lost
             && backdropMoved(was, backdrop, {
                 left: r.rect.left / dims.width, top: r.rect.top / dims.height,
                 width: (r.rect.right - r.rect.left) / dims.width, height: (r.rect.bottom - r.rect.top) / dims.height,
@@ -922,11 +922,11 @@ export const TranslatedTextOverlay: VFC<{
                 out.putImageData(clean, 0, 0);
                 for (let i = 0; i < pixels.length; i += 4) if (clean.data[i + 3]) pixels.set(clean.data.subarray(i, i + 3), i);
             }
-            const uneven = texts.some(({ look }) => look && (!look.flat || (out && look.fg)));
+            const needed = texts.some(({ look }) => look && (labelStyle === 'glass' || !look.flat || (out && look.fg)));
             setShot({
                 // An even ground is erased too, and only where pieces of letters are left the label keeps its plate.
                 looks: texts.map(({ rect, look }) => (out && look?.flat && look.fg && isErased(pixels, width, height, rect, look.bg) ? { ...look, erased: true } : look)),
-                backdrop: !uneven || labelStyle === 'solid' ? null
+                backdrop: !needed || labelStyle === 'solid' ? null
                     : out ? readBackdrop(pixels, width, height, [], GROUND_COLS)
                     : readBackdrop(pixels, width, height, texts.map(({ rect, look }, i) => ({ rect: turnedRect(rect, regions[i].angle ?? 0), look }))),
             });
@@ -1340,8 +1340,8 @@ export const TranslatedTextOverlay: VFC<{
                         if (made.backdrop !== backdrop) made.spots.clear();
                         made.backdrop = backdrop;
                         const spotFor = (look: LabelLook | null | undefined, left: number, top: number, width: number, height: number, angle: number) => {
-                            if (!backdrop || !look || (look.flat && !look.erased) || labelStyle === 'solid') return null;
-                            const key = [labelStyle, left, top, width, height, angle, look.bg, look.fg, !!look.reach].join();
+                            if (!backdrop || !look || (look.flat && !look.erased && labelStyle !== 'glass') || labelStyle === 'solid') return null;
+                            const key = [labelStyle, left, top, width, height, angle, look.bg, look.fg, look.flat, !!look.reach].join();
                             let spot = made.spots.get(key);
                             if (spot === undefined) {
                                 const box = { left: left / imgWidth, top: top / imgHeight, width: width / imgWidth, height: height / imgHeight };

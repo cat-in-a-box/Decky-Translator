@@ -63,8 +63,12 @@ export function toBackdrop(raw: BackdropWire | null | undefined): Backdrop | nul
 
 const rgbDistance = (a: Rgb, b: Rgb): number => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 
+const isUneven = (look: LabelLook): boolean => !look.flat && !look.reach;
+
 function lookChanged(was: LabelLook, now: LabelLook): boolean {
     if (rgbDistance(was.bg, now.bg) > LOOK_CHANGE) return true;
+    // Only a clear change counts: a ground between even and uneven goes back and forth from pass to pass.
+    if ((was.flat && isUneven(now)) || (isUneven(was) && now.flat)) return true;
     if (!was.fg || !now.fg) return !!was.fg !== !!now.fg;
     return rgbDistance(was.fg, now.fg) > LOOK_CHANGE;
 }

@@ -727,7 +727,7 @@ export function labelPaint(look: LabelLook | null | undefined, opacity = 1): { p
     return { plate: seeThrough(css(plate)), text: css(text) };
 }
 
-// What is behind a label over an uneven picture: nothing, the blurred game, or one colour.
+// What is behind a label: nothing, the blurred game, or one colour.
 export type LabelStyle = 'none' | 'glass' | 'solid';
 
 // The frame in coarse cells, rgb row by row, without the letters of the labels.
@@ -872,7 +872,7 @@ const SMALL_ROWS = 2.5;
 const LEAK = 52;
 const SMALL_PLAY = 8;
 
-// How a label is drawn over an uneven picture.
+// How a label is drawn over the picture behind it.
 export interface LabelSpot {
     text: string;
     light: boolean;
@@ -890,7 +890,8 @@ export function labelSpot(look: LabelLook, backdrop: Backdrop, box: LabelBox, st
         // Cells as big as the text mix in what lies beside its panel, and what makes the text harder to read is never the panel's.
         for (let i = 0; i < rgb.length; i++) {
             const bg = look.bg[i % 3], off = rgb[i] - bg;
-            const most = !small ? REACH_SAME : off > 0 === light ? SMALL_PLAY : Math.max(0, LEAK - Math.abs(off));
+            // On an even ground anything else is what the letters left behind.
+            const most = look.flat ? SMALL_PLAY : !small ? REACH_SAME : off > 0 === light ? SMALL_PLAY : Math.max(0, LEAK - Math.abs(off));
             rgb[i] = bg + Math.max(-most, Math.min(most, off));
         }
     }

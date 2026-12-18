@@ -48,7 +48,7 @@ export interface Settings {
     showStatusBorder: boolean; // Line around the screen in the colour of the current state
     showButtonHints: boolean; // List the buttons that work at the moment at the bottom of the screen
     labelOpacity: number; // How solid the background of a label is, in percent
-    labelStyle: LabelStyle; // What is behind a label over an uneven picture in screenshot mode
+    labelStyle: LabelStyle; // What is behind a label in screenshot mode
     liveLabelStyle: LabelStyle; // The same in live mode, where the game's own text cannot be erased
     groupingPower: number; // Text grouping aggressiveness (0.25 normal - 1.0 huge)
     translatedTextAlignment: 'auto' | 'left' | 'right' | 'center' | 'justify';
