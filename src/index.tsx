@@ -294,6 +294,7 @@ export default definePlugin(() => {
                     return null;
                 }
             }}
+            onTooLong={logic.askShorter}
             subscribeSelectionMode={(cb) => logic.onSelectionModeChanged(cb)}
             unsubscribeSelectionMode={(cb) => logic.offSelectionModeChanged(cb)}
             subscribeNavButton={(cb) => logic.onNavButton(cb)}

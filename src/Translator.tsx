@@ -6,7 +6,7 @@ import { TextRecognizer, TextRegion, NetworkError, ApiKeyError, RateLimitError, 
 import { TextTranslator } from "./TextTranslator";
 import type { TranslatedRegion } from "./TextTranslator";
 import { Input, InputMode, ActionType, ProgressInfo, inputModeButtons } from "./Input";
-import { ImageState } from "./Overlay";
+import { ImageState, shorterKey } from "./Overlay";
 import { RECOGNIZING } from "./StatusTab";
 import type { ControlKeys } from "./StatusTab";
 import {
@@ -67,6 +67,9 @@ const LIVE_VANISHED_MS = 2500;
 // A failed translation is asked for again after this long, then twice as long each time, this many times.
 const LIVE_RETRY_MS = 3000;
 const LIVE_RETRY_MAX = 3;
+const LIVE_SHORTER_WAIT_MS = 400;
+const SHORTER_RETRY_MS = 60_000;
+const SHORTER_KEPT = 400;
 
 // Main app logic
 export class GameTranslatorLogic {
@@ -82,6 +85,9 @@ export class GameTranslatorLogic {
     // The game stays frozen while anyone here holds it and resumes when the last one lets go.
     private gameHolds = new Set<GameHold>();
     private hideIdenticalTranslations: boolean = false;
+    private shorterTranslations: boolean = false;
+    // Labels already asked about, and when they may be asked about again.
+    private shorterAsked: Map<string, number> = new Map();
     private currentRunId: number = 0;
     // Last screenshot-mode result, so a retry can redo it on the same frame without a new capture.
     private lastShot: { image: string; regions: TextRegion[] } | null = null;
@@ -321,6 +327,55 @@ export class GameTranslatorLogic {
 
     setHideIdenticalTranslations = (enabled: boolean): void => {
         this.hideIdenticalTranslations = enabled;
+    }
+
+    setShorterTranslations = (enabled: boolean): void => {
+        this.shorterTranslations = enabled;
+        this.forgetShorter();
+    }
+
+    private forgetShorter(): void {
+        this.shorterAsked.clear();
+        this.imageState.setShorterTexts(new Map());
+    }
+
+    // The overlay calls this for every label it could not fit, on each drawing.
+    askShorter = async (tooLong: TranslatedRegion[]): Promise<void> => {
+        if (!this.shorterTranslations) return;
+        const wanted = new Map(tooLong.map(r => [shorterKey(r), r] as const).filter(([key]) => (this.shorterAsked.get(key) ?? 0) <= Date.now()));
+        if (!wanted.size) return;
+        for (const key of wanted.keys()) this.shorterAsked.set(key, Infinity);
+        if (this.liveLoopActive) {
+            // A line that is still being typed out is another text a moment later.
+            await new Promise(r => setTimeout(r, LIVE_SHORTER_WAIT_MS));
+            const shown = new Set(this.imageState.getRegions().map(shorterKey));
+            for (const key of [...wanted.keys()]) {
+                if (shown.has(key)) continue;
+                wanted.delete(key);
+                this.shorterAsked.delete(key);
+            }
+            if (!wanted.size) return;
+        }
+        const keys = [...wanted.keys()];
+        const answers = await this.textTranslator.shorterTranslations([...wanted.values()].map(r => [r.text, r.translatedText]));
+        // Switched off, or off and on again, while the answer was on its way.
+        if (!this.shorterTranslations || !keys.every(key => this.shorterAsked.has(key))) return;
+        const texts = new Map(this.imageState.getShorterTexts());
+        let found = false;
+        answers.forEach((shorter, i) => {
+            if (!shorter) this.shorterAsked.set(keys[i], Date.now() + SHORTER_RETRY_MS);
+            else if (shorter.length) {
+                texts.set(keys[i], shorter);
+                found = true;
+            }
+        });
+        if (!found) return;
+        while (texts.size > SHORTER_KEPT) {
+            const oldest = texts.keys().next().value as string;
+            texts.delete(oldest);
+            this.shorterAsked.delete(oldest);
+        }
+        this.imageState.setShorterTexts(texts);
     }
 
     setPauseGameOnOverlay = (enabled: boolean): void => {
@@ -1299,6 +1354,7 @@ export class GameTranslatorLogic {
             if (isCancelled()) return;
 
             await this.textTranslator.evictCached(shot.regions.map(r => r.text));
+            this.forgetShorter();
             const regions = viaOcr ? await this.textRecognizer.recognizeText(shot.image) : shot.regions;
             if (isCancelled()) return;
             if (!regions.length) {

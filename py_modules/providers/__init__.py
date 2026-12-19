@@ -585,6 +585,13 @@ class ProviderManager:
         logger.warning("No translation provider available")
         return texts  # Return original texts as fallback
 
+    async def translation_versions(self, texts: List[str], source_lang: str, target_lang: str) -> List[Optional[List[str]]]:
+        """Other translations of each text, always from the free Google client: no other engine offers them."""
+        # Someone who translates offline has not agreed to send the text anywhere.
+        if self._translation_provider_preference == "ct2" and self._ocr_provider_preference != "gemini_vision":
+            return [None] * len(texts)
+        return await self.get_translation_provider(ProviderType.FREE_GOOGLE).translate_versions(texts, source_lang, target_lang)
+
     def get_provider_status(self) -> dict:
         """
         Get current provider configuration and availability status.

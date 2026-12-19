@@ -111,6 +111,30 @@ def finalize(source: str, translation: str) -> str:
     return _match_case(source or "", out)
 
 
+_NUMBER = re.compile(r"\d+")
+# A version much shorter than this has usually lost a part of the text.
+_SHORTEST_SHARE = 0.35
+_WORD = re.compile(r"[^\W\d_]{4,}")
+
+
+def _words(text: str) -> set:
+    return {w.casefold() for w in _WORD.findall(text)}
+
+
+def usable_shorter(source: str, shown: str, versions: List[str]) -> List[str]:
+    """The versions that say the same in less: shorter than the translation on screen, with its numbers, and really translated."""
+    numbers = sorted(_NUMBER.findall(shown))
+    # A word of the game's own text that the usual translation does not keep was left untranslated.
+    foreign = _words(source) - _words(shown)
+    out = []
+    for v in versions:
+        if not len(shown) * _SHORTEST_SHARE <= len(v) < len(shown) or sorted(_NUMBER.findall(v)) != numbers:
+            continue
+        if v.casefold() != source.casefold() and not foreign & _words(v) and v not in out:
+            out.append(v)
+    return out
+
+
 def split_glyph(text: str, language: str) -> Tuple[str, str]:
     """Splits a button prompt off the label, ("", text) when there is none. One that stood after the caption comes back with a leading space."""
     lang = _lang_code(language)

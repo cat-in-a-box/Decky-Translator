@@ -104,6 +104,17 @@ export class TextTranslator {
         }
     }
 
+    // Shorter ways to say what each [source, translation] pair says, null where no answer came.
+    async shorterTranslations(pairs: [string, string][]): Promise<(string[] | null)[]> {
+        try {
+            const answers = await call<[[string, string][], string, string], (string[] | null)[] | null>('shorter_translations', pairs, this.targetLanguage, this.inputLanguage);
+            return Array.isArray(answers) && answers.length === pairs.length ? answers : pairs.map(() => null);
+        } catch (error) {
+            logger.warn('TextTranslator', 'Shorter translations failed', error);
+            return pairs.map(() => null);
+        }
+    }
+
     // fresh: retry pass that skips the cache and replaces its entries with the new result
     async translateText(textRegions: TextRegion[], fresh: boolean = false): Promise<TranslatedRegion[]> {
         try {

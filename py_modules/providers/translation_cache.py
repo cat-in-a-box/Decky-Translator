@@ -1,5 +1,6 @@
 import os
 import re
+import json
 import time
 import sqlite3
 import logging
@@ -18,6 +19,7 @@ PROVIDER_TIERS = {
 
 # When exceeded, the least recently used rows are dropped
 MAX_ROWS = 50000
+MAX_VERSION_ROWS = 5000
 
 _WHITESPACE = re.compile(r"\s+")
 # Some games put a space before punctuation; the key ignores it so the same line hits either way
@@ -61,6 +63,17 @@ class TranslationCache:
                 created_at    INTEGER,
                 last_used_at  INTEGER,
                 hit_count     INTEGER DEFAULT 0,
+                PRIMARY KEY (source_lang, target_lang, norm_text)
+            )
+            """
+        )
+        self._conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS versions (
+                source_lang   TEXT NOT NULL,
+                target_lang   TEXT NOT NULL,
+                norm_text     TEXT NOT NULL,
+                versions      TEXT NOT NULL,
                 PRIMARY KEY (source_lang, target_lang, norm_text)
             )
             """
@@ -165,6 +178,24 @@ class TranslationCache:
             self._conn.commit()
             self._evict_if_needed()
 
+    def get_versions(self, texts, source_lang, target_lang):
+        with self._lock:
+            rows = {t: self._conn.execute(
+                "SELECT versions FROM versions WHERE source_lang=? AND target_lang=? AND norm_text=?",
+                [source_lang, target_lang, cache_key(t)],
+            ).fetchone() for t in texts}
+        return {t: json.loads(r[0]) for t, r in rows.items() if r}
+
+    def put_versions(self, versions_by_text, source_lang, target_lang):
+        rows = [(source_lang, target_lang, cache_key(t), json.dumps(v, ensure_ascii=False)) for t, v in versions_by_text.items()]
+        if not rows:
+            return
+        with self._lock:
+            self._conn.executemany("INSERT OR REPLACE INTO versions VALUES (?, ?, ?, ?)", rows)
+            self._conn.execute(
+                "DELETE FROM versions WHERE rowid NOT IN (SELECT rowid FROM versions ORDER BY rowid DESC LIMIT ?)", [MAX_VERSION_ROWS])
+            self._conn.commit()
+
     def _evict_if_needed(self):
         count = self._conn.execute("SELECT COUNT(*) FROM translations").fetchone()[0]
         if count <= MAX_ROWS:
@@ -185,6 +216,7 @@ class TranslationCache:
         with self._lock:
             count = self._conn.execute("SELECT COUNT(*) FROM translations").fetchone()[0]
             self._conn.execute("DELETE FROM translations")
+            self._conn.execute("DELETE FROM versions")
             self._conn.commit()
             self._conn.execute("VACUUM")
         return count
@@ -217,10 +249,9 @@ class TranslationCache:
 
     def delete_entry(self, source_lang, target_lang, source_text):
         with self._lock:
-            cur = self._conn.execute(
-                "DELETE FROM translations WHERE source_lang=? AND target_lang=? AND norm_text=?",
-                [source_lang, target_lang, cache_key(source_text)],
-            )
+            key = [source_lang, target_lang, cache_key(source_text)]
+            cur = self._conn.execute("DELETE FROM translations WHERE source_lang=? AND target_lang=? AND norm_text=?", key)
+            self._conn.execute("DELETE FROM versions WHERE source_lang=? AND target_lang=? AND norm_text=?", key)
             self._conn.commit()
         return cur.rowcount
 
@@ -232,6 +263,10 @@ class TranslationCache:
         with self._lock:
             cur = self._conn.execute(
                 f"DELETE FROM translations WHERE source_lang=? AND target_lang=? AND norm_text IN ({placeholders})",
+                [source_lang, target_lang, *norms],
+            )
+            self._conn.execute(
+                f"DELETE FROM versions WHERE source_lang=? AND target_lang=? AND norm_text IN ({placeholders})",
                 [source_lang, target_lang, *norms],
             )
             self._conn.commit()

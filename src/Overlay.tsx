@@ -47,6 +47,8 @@ const KeyChip: VFC<{ label: string }> = ({ label }) => (
 );
 
 const GLASS_PAD = 3;
+// The page draws no font smaller than this.
+const MIN_FONT_PX = 8;
 // The line is the same everywhere, but a shadow on a calm panel would only look like dirt around the plate.
 const glassEdge = ({ light, scene }: LabelSpot) => (light
     ? `inset 0 0 0 0.67px rgba(255,255,255,0.22), inset 0 1.3px 0 rgba(255,255,255,${0.1 * scene}), 0 1px 4px rgba(0,0,0,${0.35 * scene})`
@@ -80,6 +82,10 @@ const NO_SHOT: ShotLook = { looks: [], backdrop: null };
 // Frame-pixel box of text the capture helper saw before OCR has read it.
 export type LiveHint = TranslatedRegion['rect'];
 
+// Other translations of a label, found by what the game says and what the label shows.
+export type ShorterTexts = ReadonlyMap<string, string[]>;
+export const shorterKey = (region: TranslatedRegion): string => `${region.text}\u0000${region.translatedText}`;
+
 // Enhanced ImageState to handle translated text regions
 export class ImageState {
     private visible = false;
@@ -94,6 +100,7 @@ export class ImageState {
     private translationsVisible = true; // New property to track translation visibility
     private fontScale = 1.0;
     private allowLabelGrowth = false;
+    private shorterTexts: ShorterTexts = new Map();
     private translatedTextAlignment: HorizontalTextAlignment = 'auto';
     private translatedTextFontFamily = "";
     private labelLanguage = "";
@@ -269,6 +276,15 @@ export class ImageState {
 
     getAllowLabelGrowth(): boolean {
         return this.allowLabelGrowth;
+    }
+
+    getShorterTexts(): ShorterTexts {
+        return this.shorterTexts;
+    }
+
+    setShorterTexts(texts: ShorterTexts): void {
+        this.shorterTexts = texts;
+        this.notifyListeners();
     }
 
     setDictionaryEnabled(enabled: boolean): void {
@@ -560,6 +576,8 @@ export const TranslatedTextOverlay: VFC<{
     onGetSavedFlags?: (regions: TranslatedRegion[]) => Promise<boolean[]>,
     onCheckWordsSaved?: (words: string[]) => Promise<boolean[]>,
     onTranslateWord?: (word: string) => Promise<string | null>,
+    shorterTexts?: ShorterTexts,
+    onTooLong?: (regions: TranslatedRegion[]) => void,
     subscribeSelectionMode?: (cb: (active: boolean) => void) => void,
     unsubscribeSelectionMode?: (cb: (active: boolean) => void) => void,
     subscribeNavButton?: (cb: (name: string) => void) => void,
@@ -569,7 +587,7 @@ export const TranslatedTextOverlay: VFC<{
     unsubscribeProgress?: (cb: (info: ProgressInfo) => void) => void,
     subscribeToggleHeld?: (cb: (held: boolean) => void) => void,
     unsubscribeToggleHeld?: (cb: (held: boolean) => void) => void
-}> = ({ visible, imageData, regions, loading, processingStep, processingIsError, processingCountdownMs, translationsVisible, fontScale, allowLabelGrowth, translatedTextAlignment, translatedTextFontFamily, labelLanguage, labelOpacity, labelStyle, liveBackdrop, statusBorder, translatedTextFontStyle, liveMode, liveFrameDims, labelsStale, liveStatus, liveHint, userHidden, gameFrozen, controlKeys, onAddToDictionary, onRemoveFromDictionary, onGetSavedFlags, onCheckWordsSaved, onTranslateWord, subscribeSelectionMode, unsubscribeSelectionMode, subscribeNavButton, unsubscribeNavButton, onExitSelection, subscribeProgress, unsubscribeProgress, subscribeToggleHeld, unsubscribeToggleHeld }) => {
+}> = ({ visible, imageData, regions, loading, processingStep, processingIsError, processingCountdownMs, translationsVisible, fontScale, allowLabelGrowth, translatedTextAlignment, translatedTextFontFamily, labelLanguage, labelOpacity, labelStyle, liveBackdrop, statusBorder, translatedTextFontStyle, liveMode, liveFrameDims, labelsStale, liveStatus, liveHint, userHidden, gameFrozen, controlKeys, onAddToDictionary, onRemoveFromDictionary, onGetSavedFlags, onCheckWordsSaved, onTranslateWord, shorterTexts, onTooLong, subscribeSelectionMode, unsubscribeSelectionMode, subscribeNavButton, unsubscribeNavButton, onExitSelection, subscribeProgress, unsubscribeProgress, subscribeToggleHeld, unsubscribeToggleHeld }) => {
     // Composition layer is handled by CompositionRequest below -- only mounted when visible
 
     // Ref to the screenshot image element
@@ -607,6 +625,9 @@ export const TranslatedTextOverlay: VFC<{
     // Screenshot mode: what is under each label, read from the screenshot itself.
     const [shot, setShot] = useState<ShotLook>(NO_SHOT);
     const erasedRef = useRef<HTMLCanvasElement>(null);
+    const tooLong = useRef<TranslatedRegion[]>([]);
+    tooLong.current = [];
+    useEffect(() => { if (tooLong.current.length) onTooLong?.(tooLong.current); });
     const spotsMade = useRef<{ backdrop: Backdrop | null; spots: Map<string, LabelSpot | null> }>({ backdrop: null, spots: new Map() });
     const [, setFontEpoch] = useState(0);
 
@@ -1297,6 +1318,7 @@ export const TranslatedTextOverlay: VFC<{
                                 down: expansionLimits[i].maxExpandDown,
                             },
                             reach: reachOf(i),
+                            shorter: shorterTexts?.get(shorterKey(region)),
                             fixed: region.pending,
                             key: region.liveId !== undefined ? `${region.labelKey ?? region.liveId}` : undefined,
                             hidden: region.lost || region.silent,
@@ -1306,11 +1328,12 @@ export const TranslatedTextOverlay: VFC<{
                             align: translatedTextAlignment,
                             grow: allowLabelGrowth,
                             bounds: { width: imgWidth, height: imgHeight },
-                            // The overlay page draws nothing smaller than 8px.
-                            minFont: 8,
+                            minFont: MIN_FONT_PX,
                             maxFont: 34,
                             memory: liveMode ? kept.labels : undefined,
                         });
+
+                        tooLong.current = regions.filter((region, i) => layouts[i].tooLong && !region.pending);
 
                         const backdrop = liveMode ? liveBackdrop : shot.backdrop;
                         const made = spotsMade.current;
@@ -1346,6 +1369,10 @@ export const TranslatedTextOverlay: VFC<{
                             const spot = spotFor(look, left, top, layout.width, layout.height, tilt);
                             // A plate that carries on the panel under the text has the panel's own colour.
                             const paint = labelPaint(look?.reach && !spot && labelStyle === 'none' ? { ...look, flat: true } : look, labelOpacity);
+                            const { squeeze } = layout;
+                            // A font the page does not draw is drawn bigger and shrunk.
+                            const shrink = Math.min(1, layout.fontSize / MIN_FONT_PX);
+                            const narrow = (squeeze?.narrow ?? 1) * shrink;
                             // Labels in the bottom quarter get the word strip above them, and the confirm bubble moves below.
                             const stripAbove = scaled[index].top + scaled[index].height > imgHeight * 0.75;
 
@@ -1367,13 +1394,15 @@ export const TranslatedTextOverlay: VFC<{
                                     style={{
                                         position: "absolute",
                                         display: 'flex',
-                                        justifyContent: alignmentStyles.justifyContent,
+                                        justifyContent: squeeze ? 'flex-start' : alignmentStyles.justifyContent,
                                         alignItems: 'center',
                                         left: `${Math.round(left)}px`,
                                         top: `${Math.round(top)}px`,
                                         rotate: tilt ? `${tilt}deg` : undefined,
-                                        // The plate follows the text if the browser sets it wider than it was measured.
-                                        width: 'max-content',
+                                        // The plate follows the text if the browser sets it wider than it was measured. Squeezed text still counts at its full width there.
+                                        width: squeeze ? undefined : 'max-content',
+                                        maxWidth: squeeze ? `${Math.ceil(layout.width)}px` : undefined,
+                                        height: squeeze ? `${Math.ceil(layout.height)}px` : undefined,
                                         minWidth: `${Math.ceil(layout.width)}px`,
                                         minHeight: `${Math.ceil(layout.height)}px`,
                                         boxSizing: 'border-box',
@@ -1382,11 +1411,11 @@ export const TranslatedTextOverlay: VFC<{
                                         backgroundColor: spot ? undefined : paint.plate,
                                         color: spot?.text ?? paint.text,
 
-                                        padding: `0 ${LABEL_PAD_X}px`,
+                                        padding: `0 ${squeeze?.pad ?? LABEL_PAD_X}px`,
                                         borderRadius: `${Math.max(4, Math.round(5 * generalFactor))}px`,
 
-                                        fontSize: `${Math.round(layout.fontSize * 10) / 10}px`,
-                                        lineHeight: layout.rowStep ? `${Math.round(layout.rowStep * 10) / 10}px` : `${LABEL_LINE_HEIGHT}`,
+                                        fontSize: `${Math.round(layout.fontSize / shrink * 10) / 10}px`,
+                                        lineHeight: layout.rowStep ? `${Math.round(layout.rowStep / shrink * 10) / 10}px` : `${squeeze?.leading ?? LABEL_LINE_HEIGHT}`,
                                         ...fontStyle,
                                         fontFamily: translatedOverlayFontFamily,
 
@@ -1414,7 +1443,10 @@ export const TranslatedTextOverlay: VFC<{
                                     ) : (
                                     <div dir="auto" style={{
                                         position: 'relative',
-                                        width: '100%',
+                                        width: `${100 / narrow}%`,
+                                        flexShrink: squeeze ? 0 : undefined,
+                                        transform: narrow < 1 ? `scale(${narrow}, ${shrink})` : undefined,
+                                        transformOrigin: 'left center',
                                         textAlign: alignmentStyles.textAlign,
                                         textShadow: spot?.light && !spot.glass ? (spot.scene < 0.5 ? TEXT_SHADOW_ON_PANEL : TEXT_SHADOW) : undefined,
                                     }}>
@@ -1563,7 +1595,7 @@ export const TranslatedTextOverlay: VFC<{
 
 
 // Main image overlay component
-export const ImageOverlay: VFC<{ state: ImageState, onDismiss: () => void, onAddToDictionary?: (region: TranslatedRegion, pick?: WordPick) => Promise<boolean> | void, onRemoveFromDictionary?: (region: TranslatedRegion, word?: string) => Promise<boolean>, onGetSavedFlags?: (regions: TranslatedRegion[]) => Promise<boolean[]>, onCheckWordsSaved?: (words: string[]) => Promise<boolean[]>, onTranslateWord?: (word: string) => Promise<string | null>, subscribeSelectionMode?: (cb: (active: boolean) => void) => void, unsubscribeSelectionMode?: (cb: (active: boolean) => void) => void, subscribeNavButton?: (cb: (name: string) => void) => void, unsubscribeNavButton?: (cb: (name: string) => void) => void, onExitSelection?: () => void, subscribeProgress?: (cb: (info: ProgressInfo) => void) => void, unsubscribeProgress?: (cb: (info: ProgressInfo) => void) => void, subscribeToggleHeld?: (cb: (held: boolean) => void) => void, unsubscribeToggleHeld?: (cb: (held: boolean) => void) => void }> = ({ state, onDismiss, onAddToDictionary, onRemoveFromDictionary, onGetSavedFlags, onCheckWordsSaved, onTranslateWord, subscribeSelectionMode, unsubscribeSelectionMode, subscribeNavButton, unsubscribeNavButton, onExitSelection, subscribeProgress, unsubscribeProgress, subscribeToggleHeld, unsubscribeToggleHeld }) => {
+export const ImageOverlay: VFC<{ state: ImageState, onDismiss: () => void, onAddToDictionary?: (region: TranslatedRegion, pick?: WordPick) => Promise<boolean> | void, onRemoveFromDictionary?: (region: TranslatedRegion, word?: string) => Promise<boolean>, onGetSavedFlags?: (regions: TranslatedRegion[]) => Promise<boolean[]>, onCheckWordsSaved?: (words: string[]) => Promise<boolean[]>, onTranslateWord?: (word: string) => Promise<string | null>, onTooLong?: (regions: TranslatedRegion[]) => void, subscribeSelectionMode?: (cb: (active: boolean) => void) => void, unsubscribeSelectionMode?: (cb: (active: boolean) => void) => void, subscribeNavButton?: (cb: (name: string) => void) => void, unsubscribeNavButton?: (cb: (name: string) => void) => void, onExitSelection?: () => void, subscribeProgress?: (cb: (info: ProgressInfo) => void) => void, unsubscribeProgress?: (cb: (info: ProgressInfo) => void) => void, subscribeToggleHeld?: (cb: (held: boolean) => void) => void, unsubscribeToggleHeld?: (cb: (held: boolean) => void) => void }> = ({ state, onDismiss, onAddToDictionary, onRemoveFromDictionary, onGetSavedFlags, onCheckWordsSaved, onTranslateWord, onTooLong, subscribeSelectionMode, unsubscribeSelectionMode, subscribeNavButton, unsubscribeNavButton, onExitSelection, subscribeProgress, unsubscribeProgress, subscribeToggleHeld, unsubscribeToggleHeld }) => {
     const [visible, setVisible] = useState<boolean>(false);
     const [imageData, setImageData] = useState<string>("");
     const [regions, setRegions] = useState<TranslatedRegion[]>([]);
@@ -1573,6 +1605,7 @@ export const ImageOverlay: VFC<{ state: ImageState, onDismiss: () => void, onAdd
     const [translationsVisible, setTranslationsVisible] = useState<boolean>(true);
     const [fontScale, setFontScale] = useState<number>(1.0);
     const [allowLabelGrowth, setAllowLabelGrowth] = useState<boolean>(false);
+    const [shorterTexts, setShorterTexts] = useState<ShorterTexts>(new Map());
     const [translatedTextAlignment, setTranslatedTextAlignment] = useState<HorizontalTextAlignment>('auto');
     const [translatedTextFontFamily, setTranslatedTextFontFamily] = useState<string>("");
     const [translatedTextFontStyle, setTranslatedTextFontStyle] = useState<FontStyleOption>('normal');
@@ -1633,6 +1666,7 @@ export const ImageOverlay: VFC<{ state: ImageState, onDismiss: () => void, onAdd
             setTranslatedTextFontStyle(currentTranslatedTextFontStyle);
             setLabelLanguage(state.getLabelLanguage());
             setLabelOpacity(state.getLabelOpacity());
+            setShorterTexts(state.getShorterTexts());
             setLabelStyle(state.getLabelStyle());
             setLiveBackdrop(state.getBackdrop());
             setStatusBorder(state.hasStatusBorder());
@@ -1672,6 +1706,8 @@ export const ImageOverlay: VFC<{ state: ImageState, onDismiss: () => void, onAdd
             translationsVisible={translationsVisible}
             fontScale={fontScale}
             allowLabelGrowth={allowLabelGrowth}
+            shorterTexts={shorterTexts}
+            onTooLong={onTooLong}
             translatedTextAlignment={translatedTextAlignment}
             translatedTextFontFamily={translatedTextFontFamily}
             labelLanguage={labelLanguage}

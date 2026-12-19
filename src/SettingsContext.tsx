@@ -56,6 +56,7 @@ export interface Settings {
     translatedTextFontStyle: 'normal' | 'bold' | 'italic' | 'bolditalic';
     hideIdenticalTranslations: boolean;
     allowLabelGrowth: boolean;
+    shorterTranslations: boolean; // Ask for another translation when one does not fit its place
     liveKeepTranslation: boolean; // Live mode: a line that grows keeps its last translation until the new one arrives
     customRecognitionSettings: boolean;
     translationCacheEnabled: boolean;
@@ -114,6 +115,7 @@ const initialSettings: Settings = {
     translatedTextFontStyle: 'normal',
     hideIdenticalTranslations: false,
     allowLabelGrowth: false,
+    shorterTranslations: false,
     liveKeepTranslation: false,
     customRecognitionSettings: false,
     translationCacheEnabled: true,
@@ -223,6 +225,7 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                     translatedTextFontStyle: serverSettings.translated_text_font_style ?? 'normal',
                     hideIdenticalTranslations: serverSettings.hide_identical_translations ?? false,
                     allowLabelGrowth: serverSettings.allow_label_growth ?? false,
+                    shorterTranslations: serverSettings.shorter_translations ?? false,
                     liveKeepTranslation: serverSettings.live_keep_translation ?? false,
                     customRecognitionSettings: serverSettings.custom_recognition_settings ?? false,
                     translationCacheEnabled: serverSettings.translation_cache_enabled ?? true,
@@ -268,6 +271,7 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                 logic.setTranslatedTextFontStyle(serverSettings.translated_text_font_style ?? 'normal');
                 logic.setHideIdenticalTranslations(serverSettings.hide_identical_translations ?? false);
                 logic.setAllowLabelGrowth(serverSettings.allow_label_growth ?? false);
+                logic.setShorterTranslations(serverSettings.shorter_translations ?? false);
                 logic.setLiveKeepTranslation(serverSettings.live_keep_translation ?? false);
                 logic.setDictionaryEnabled(serverSettings.dictionary_enabled ?? false);
                 logic.setLiveDebug(serverSettings.live_debug ?? false);
@@ -334,6 +338,7 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                 translatedTextFontStyle: 'translated_text_font_style',
                 hideIdenticalTranslations: 'hide_identical_translations',
                 allowLabelGrowth: 'allow_label_growth',
+                shorterTranslations: 'shorter_translations',
                 liveKeepTranslation: 'live_keep_translation',
                 customRecognitionSettings: 'custom_recognition_settings',
                 translationCacheEnabled: 'translation_cache_enabled',
@@ -423,6 +428,9 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                     break;
                 case 'allowLabelGrowth':
                     logic.setAllowLabelGrowth(value);
+                    break;
+                case 'shorterTranslations':
+                    logic.setShorterTranslations(value);
                     break;
                 case 'liveKeepTranslation':
                     logic.setLiveKeepTranslation(value);

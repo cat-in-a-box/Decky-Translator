@@ -97,7 +97,7 @@ from providers import ProviderManager, TextRegion, NetworkError, ApiKeyError, Ra
 from providers.capture_provider import GAMESCOPE_SOURCE, find_runtime_dir, system_binary_env
 from providers.gemini_vision import DEFAULT_MODEL as GEMINI_DEFAULT_MODEL
 from providers.translation_cache import TranslationCache, PROVIDER_TIERS, normalize
-from providers.translation_postprocess import split_units, assemble, finalize
+from providers.translation_postprocess import split_units, assemble, finalize, usable_shorter
 from providers.ocr_text_filter import worth_translating, off_script
 from providers.dictionary import Dictionary
 
@@ -2011,6 +2011,8 @@ class Plugin:
                 pass  # frontend-only, just persist to settings file
             elif key == "allow_label_growth":
                 pass  # frontend-only, just persist to settings file
+            elif key == "shorter_translations":
+                pass  # frontend-only, just persist to settings file
             elif key == "live_keep_translation":
                 pass  # frontend-only, just persist to settings file
             elif key == "translated_text_alignment":
@@ -2152,6 +2154,7 @@ class Plugin:
                 "translated_text_font_style": self._settings.get_setting("translated_text_font_style", "normal"),
                 "hide_identical_translations": self._settings.get_setting("hide_identical_translations", False),
                 "allow_label_growth": self._settings.get_setting("allow_label_growth", False),
+                "shorter_translations": self._settings.get_setting("shorter_translations", False),
                 "live_keep_translation": self._settings.get_setting("live_keep_translation", False),
                 "custom_recognition_settings": self._settings.get_setting("custom_recognition_settings", False),
                 "translation_cache_enabled": self._translation_cache_enabled,
@@ -3334,6 +3337,44 @@ class Plugin:
         finally:
             self._live_inflight -= 1
             self._live_last_activity = time.monotonic()
+
+    async def shorter_translations(self, pairs, target_language=None, input_language=None):
+        """For each [source, translation on screen] the shorter ways to say it, None where no answer came."""
+        target_lang = target_language or self._target_language
+        input_lang = input_language or self._input_language
+        try:
+            if not pairs or not self._provider_manager:
+                return []
+            units_by_text = {s: split_units(s, input_lang) for s, _ in pairs}
+            units = list(dict.fromkeys(
+                u for _, us in units_by_text.values() for u in us if u.strip() and worth_translating(u, input_lang, target_lang)
+            ))
+            cache = self._translation_cache if (self._translation_cache_enabled or self._translation_mode == "live") else None
+            known = await asyncio.to_thread(cache.get_versions, units, input_lang, target_lang) if cache else {}
+            missing = [u for u in units if u not in known]
+            if missing:
+                answers = await self._provider_manager.translation_versions(missing, input_lang, target_lang)
+                fresh = {u: a for u, a in zip(missing, answers) if a is not None}
+                logger.info(f"Shorter translations: {len(fresh)} of {len(missing)} asked, {len(known)} cached")
+                if cache:
+                    await asyncio.to_thread(cache.put_versions, fresh, input_lang, target_lang)
+                known.update(fresh)
+
+            out = []
+            for source, shown in pairs:
+                glyph, us = units_by_text[source]
+                asked = [u for u in us if u in units]
+                if not asked or any(u not in known for u in asked):
+                    out.append([] if not asked else None)
+                    continue
+                # An option list takes the same choice for all its lines.
+                per_unit = [known.get(u) or [u] for u in us]
+                whole = [assemble(glyph, us, [v[min(k, len(v) - 1)] for v in per_unit]) for k in range(max(len(v) for v in per_unit))]
+                out.append([v for v in usable_shorter(source, shown, whole) if not off_script(v, input_lang, target_lang)])
+            return out
+        except Exception as e:
+            logger.error(f"Shorter translations failed: {e}")
+            return None
 
     async def get_enabled_state(self):
         return await self.get_setting("enabled", True)

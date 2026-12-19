@@ -36,6 +36,7 @@ export interface LabelInput {
     lineHeight: number;     // height of one source line in overlay px
     room: { left: number; right: number; down: number };  // free space up to the neighbours and the screen edge
     reach?: Reach | null;   // the text's own background around the box, in overlay px
+    shorter?: string[];     // other translations, tried when the text does not fit its background
     fixed?: boolean;        // keeps the source box, e.g. while the translation is on its way
     key?: string;           // the same label over several layouts
     hidden?: boolean;       // not drawn, so it sets nobody's size
@@ -54,6 +55,18 @@ export interface LabelLayout {
     align: LabelAlign;
     // Set when each drawn row stands for one source row: the rows are spread to the source rows' heights.
     rowStep?: number;
+    squeeze?: Squeeze;
+    lean?: boolean;         // gave up its edge or its centre for the room on one side
+    cut?: boolean;          // the end of the text is missing
+    tooLong?: boolean;      // the text does not fit its background at a readable size
+}
+
+// How a text is set into a background that has no room for it.
+export interface Squeeze {
+    pad: number;
+    narrow: number;         // width of the letters, 1 is their own
+    leading: number;
+    floor?: number;
 }
 
 // What a label looked like the last time, so it stays that way while nothing forces a change.
@@ -80,6 +93,18 @@ export const LABEL_LINE_HEIGHT = 1.15;
 export const LABEL_PAD_X = 3;
 // What the overlay adds around the text rect to make a label's box.
 export const BOX_PAD_X = 4;
+
+const AS_IS: Squeeze = { pad: LABEL_PAD_X, narrow: 1, leading: LABEL_LINE_HEIGHT };
+// From what nobody notices to what still reads well, and words are never broken.
+const SQUEEZES: Squeeze[] = [
+    { pad: 1, narrow: 1, leading: LABEL_LINE_HEIGHT },
+    { pad: 1, narrow: 0.9, leading: LABEL_LINE_HEIGHT },
+    { pad: 1, narrow: 0.9, leading: 1.02 },
+    { pad: 1, narrow: 0.8, leading: 1.02 },
+];
+const LAST_SQUEEZE: Squeeze = { pad: 1, narrow: 0.8, leading: 1.02, floor: 7 };
+// The probe of the background is that exact at best.
+const OUTSIDE_PX = 2;
 
 const SIZE_CLASS_RATIO = 1.12;
 const SOFT_SHRINK = [1, 0.93, 0.86];
@@ -319,17 +344,54 @@ function sourceAlign(i: number, labels: LabelInput[], bounds: { width: number })
     return Math.abs(b.left + b.width / 2 - bounds.width / 2) <= bounds.width * 0.04 ? 'center' : 'left';
 }
 
+const roomInside = ({ room, reach }: LabelInput) => ({
+    left: Math.min(room.left, reach!.left), right: Math.min(room.right, reach!.right), down: Math.min(room.down, reach!.down),
+});
+
 // blocks: source boxes and plates of other labels that this one must not cover.
 function layoutOne(l: LabelInput, base: number, align: LabelAlign, opts: LayoutOptions, blocks: LabelBox[]): LabelLayout {
     const r = opts.grow ? null : l.reach;
     // Text that its own background cannot hold at any size is set as if the background went on.
-    const inside = r && setLabel({ ...l, room: { left: Math.min(l.room.left, r.left), right: Math.min(l.room.right, r.right), down: Math.min(l.room.down, r.down) } },
-        base, align, opts, false, blocks);
+    const inside = r && setLabel({ ...l, room: roomInside(l) }, base, align, opts, false, blocks);
     return inside || setLabel(l, base, align, opts, true, blocks)!;
 }
 
-function setLabel(l: LabelInput, base: number, align: LabelAlign, opts: LayoutOptions, force: boolean, blocks: LabelBox[]): LabelLayout | null {
-    const { measure, bounds } = opts;
+const standsOutside = (o: LabelBox, { box, reach }: LabelInput): boolean => Math.max(
+    box.left - reach!.left - o.left,
+    o.left + o.width - box.left - box.width - reach!.right,
+    o.top + o.height - box.top - box.height - reach!.down) > OUTSIDE_PX;
+
+// Takes a label that left its background back inside: all the room there first, then tighter text, then a shorter one, and a tiny font last.
+function setInside(l: LabelInput, now: LabelLayout, base: number, align: LabelAlign, opts: LayoutOptions, blocks: LabelBox[]): LabelLayout {
+    const room = roomInside(l);
+    const first = (text: string, ways: Squeeze[], fits: (o: LabelLayout) => boolean = () => true): LabelLayout | null => {
+        for (const way of ways) {
+            const o = setLabel({ ...l, text, room }, base, align, opts, true, blocks, way)!;
+            // A label that leans leaves the edge it shares with the rows around it.
+            if (!o.cut && (align === 'center' || !o.lean) && fits(o)) return o;
+        }
+        return null;
+    };
+    // Text the user made bigger is not made smaller for this.
+    const bigEnough = (o: LabelLayout) => opts.fontScale <= 1 || o.fontSize >= now.fontSize - 0.01;
+    const ways = [AS_IS, ...SQUEEZES];
+    const whole = first(l.text, [AS_IS], o => o.fontSize >= now.fontSize - 0.01 && o.lines.length <= now.lines.length) ?? first(l.text, ways, bigEnough);
+    if (whole) return whole;
+    const shorter = l.shorter ?? [];
+    for (const text of shorter) {
+        const o = first(text, ways, bigEnough);
+        if (o) return { ...o, tooLong: true };
+    }
+    for (const text of [l.text, ...shorter]) {
+        const o = first(text, [LAST_SQUEEZE], bigEnough);
+        if (o) return { ...o, tooLong: true };
+    }
+    return { ...now, tooLong: true };
+}
+
+function setLabel(l: LabelInput, base: number, align: LabelAlign, opts: LayoutOptions, force: boolean, blocks: LabelBox[], way: Squeeze = AS_IS): LabelLayout | null {
+    const { bounds } = opts, { pad, narrow, leading } = way;
+    const measure: Measure = narrow === 1 ? opts.measure : text => opts.measure(text) * narrow;
     const W0 = l.box.width;
     const H0 = l.box.height;
     let leaning = false;
@@ -368,7 +430,7 @@ function setLabel(l: LabelInput, base: number, align: LabelAlign, opts: LayoutOp
     const space = measure('a a') - measure('aa');
 
     const fit = (width: number, height: number, size: number, force: boolean): Fit | null => {
-        const maxEm = (width - 2 * LABEL_PAD_X) / size;
+        const maxEm = (width - 2 * pad) / size;
         const lines: string[] = [];
         let widest = 0;
         for (let i = 0; i < rows.length; i++) {
@@ -377,10 +439,10 @@ function setLabel(l: LabelInput, base: number, align: LabelAlign, opts: LayoutOp
             widest = Math.max(widest, w.widest);
         }
         const tooWide = widest > maxEm + 0.01;
-        const tooTall = lines.length * size * LABEL_LINE_HEIGHT > height + 0.5;
+        const tooTall = lines.length * size * leading > height + 0.5;
         if (!force && (tooWide || tooTall || (keepRows && lines.length > rows.length))) return null;
-        const textWidth = widest * size + 2 * LABEL_PAD_X;
-        if (!force && blocks.length && !free(Math.min(Math.max(W0, textWidth), Math.max(W0, bounds.width)), Math.max(H0, lines.length * size * LABEL_LINE_HEIGHT))) return null;
+        const textWidth = widest * size + 2 * pad;
+        if (!force && blocks.length && !free(Math.min(Math.max(W0, textWidth), Math.max(W0, bounds.width)), Math.max(H0, lines.length * size * leading))) return null;
         return { lines, textWidth, size };
     };
 
@@ -391,11 +453,11 @@ function setLabel(l: LabelInput, base: number, align: LabelAlign, opts: LayoutOp
     // Text that runs down the screen is one letter wide, which says nothing about the room a row of words needs.
     const upright = H0 > 2.5 * W0 && (l.lineCount <= 1 || l.lineCount * l.lineHeight * 1.35 < 0.6 * H0);
     const extraW = Math.max(0, opts.grow || upright ? sideRoom : Math.min(sideRoom, W0 * QUIET_GROW_SHARE + QUIET_GROW_PX));
-    const lineStep = base * LABEL_LINE_HEIGHT;
+    const lineStep = base * leading;
     const extraH = Math.max(0, Math.min(l.room.down, lineStep * (opts.grow ? 3 : 1.2)));
     const maxW = W0 + extraW;
     const maxH = H0 + extraH;
-    const floor = Math.max(opts.minFont, base * HARD_SHRINK_FLOOR);
+    const floor = way.floor ?? Math.max(opts.minFont, base * HARD_SHRINK_FLOOR);
     // The page draws nothing below the smallest font, so a smaller try would only measure wrong.
     const soft = [...new Set(SOFT_SHRINK.map(s => Math.max(opts.minFont, base * s)))];
 
@@ -448,9 +510,9 @@ function setLabel(l: LabelInput, base: number, align: LabelAlign, opts: LayoutOp
     const cutFit = (size: number): Fit => {
         const boxes: [number, number][] = [[fullW, fullH], [maxW, fullH], [W0, fullH], [fullW, H0], [W0, H0]];
         const [width, height] = boxes.find(([w, h]) => free(w, h)) ?? [W0, H0];
-        const maxEm = (width - 2 * LABEL_PAD_X) / size;
+        const maxEm = (width - 2 * pad) / size;
         const all = fit(width, height, size, true)!.lines;
-        const keep = Math.max(1, Math.floor((height + 0.5) / (size * LABEL_LINE_HEIGHT)));
+        const keep = Math.max(1, Math.floor((height + 0.5) / (size * leading)));
         const kept = all.slice(0, keep);
         const shorten = (row: string, mark: boolean) => {
             if (!mark && measure(row) <= maxEm + 0.01) return row;
@@ -459,16 +521,19 @@ function setLabel(l: LabelInput, base: number, align: LabelAlign, opts: LayoutOp
             return chars.join('').trimEnd() + ELLIPSIS;
         };
         const out = kept.map((row, i) => shorten(row, i === kept.length - 1 && all.length > keep));
-        return { lines: out, textWidth: Math.min(width, Math.max(...out.map(measure)) * size + 2 * LABEL_PAD_X), size };
+        return { lines: out, textWidth: Math.min(width, Math.max(...out.map(measure)) * size + 2 * pad), size };
     };
     const done = found ?? cutFit(floor);
 
     const width = Math.min(Math.max(W0, done.textWidth), Math.max(W0, bounds.width));
-    const height = Math.max(H0, done.lines.length * done.size * LABEL_LINE_HEIGHT);
+    const height = Math.max(H0, done.lines.length * done.size * leading);
     leaning = !!done.lean;
     const layout: LabelLayout = { ...place(width, height), fontSize: done.size, lines: done.lines, align };
     const rowForRow = found && !prose && rows.length > 1 && done.lines.length === rows.length && rows.length === l.lineCount;
-    if (rowForRow && height === H0) layout.rowStep = Math.min(H0 / rows.length, ROW_STEP_MAX * done.size * LABEL_LINE_HEIGHT);
+    if (rowForRow && height === H0) layout.rowStep = Math.min(H0 / rows.length, ROW_STEP_MAX * done.size * leading);
+    if (way !== AS_IS) layout.squeeze = way;
+    if (done.lean) layout.lean = true;
+    if (!found) layout.cut = true;
     return layout;
 }
 
@@ -554,7 +619,7 @@ export function layoutLabels(labels: LabelInput[], opts: LayoutOptions): LabelLa
     seen.forEach((i, k) => { shared[i] = clamp(sizes[k] * opts.fontScale); });
     const aligns = labels.map((_, i) => opts.align === 'auto' ? sourceAlign(i, labels, opts.bounds) : opts.align);
     const made = labels.map((l, i) => JSON.stringify([l.text, l.source, l.box, l.lineCount, l.lineHeight, !!l.fixed,
-        shared[i], aligns[i], opts.grow, opts.bounds, l.reach ?? null]));
+        shared[i], aligns[i], opts.grow, opts.bounds, l.reach ?? null, l.shorter ?? null]));
     const tight = trimPads(labels);
     // A grown label must stay off every other label's place, not only off those beside it or under it.
     const blocksFor = (i: number, plates?: LabelLayout[]): LabelBox[] => {
@@ -601,6 +666,13 @@ export function layoutLabels(labels: LabelInput[], opts: LayoutOptions): LabelLa
         out = out.slice();
         out[i] = setOne(i, l, out);
     }
+    // When every plate has its place, so that nobody else moves. What was settled before stays.
+    if (!opts.grow) labels.forEach((l, i) => {
+        if (l.hidden || l.fixed || !l.reach || out[i].tooLong || !standsOutside(out[i], l)) return;
+        const inside = setInside(l, out[i], shared[i], aligns[i], opts, blocksFor(i, out));
+        out = out.slice();
+        out[i] = inside;
+    });
     if (memory) {
         const next: LayoutMemory = new Map();
         seen.forEach((i, k) => {

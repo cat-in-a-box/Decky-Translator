@@ -69,11 +69,13 @@ class FreeTranslateProvider(TranslationProvider):
     BATCH_CHUNK = 50
     PRIMARY_RETRY_SECONDS = 600
     BLOCK_COOLDOWN_SECONDS = 60
+    VERSIONS_COOLDOWN_SECONDS = 300
 
     def __init__(self):
         self._use_fallback = False
         self._fallback_since = 0.0
         self._blocked_until = 0.0
+        self._versions_blocked_until = 0.0
         logger.debug("FreeTranslateProvider initialized")
 
     @property
@@ -140,14 +142,13 @@ class FreeTranslateProvider(TranslationProvider):
                 results[i] = t
         return results
 
-    def _translate_single(self, text: str, source_lang: str, target_lang: str,
-                          session: requests.Session, timeout: float) -> Optional[str]:
-        """Legacy per-text request. None when the text didn't translate."""
+    def _request_single(self, text: str, source_lang: str, target_lang: str,
+                        session: requests.Session, timeout: float, parts: List[str]) -> Optional[list]:
         params = {
             'client': self.SINGLE_CLIENT,
             'sl': source_lang,
             'tl': target_lang,
-            'dt': 't',
+            'dt': parts,
             'q': text,
         }
         response = session.get(self.SINGLE_URL, params=params, timeout=timeout)
@@ -159,10 +160,62 @@ class FreeTranslateProvider(TranslationProvider):
 
         # Nested arrays: [[["translated","original",null,null,10], ...], null, "ja", ...]
         result = response.json()
-        if not (result and isinstance(result, list) and isinstance(result[0], list)):
+        return result if result and isinstance(result, list) and isinstance(result[0], list) else None
+
+    @staticmethod
+    def _joined(result: list) -> str:
+        return "".join(seg[0] or "" for seg in result[0] if seg and isinstance(seg, list))
+
+    def _translate_single(self, text: str, source_lang: str, target_lang: str,
+                          session: requests.Session, timeout: float) -> Optional[str]:
+        """Legacy per-text request. None when the text didn't translate."""
+        result = self._request_single(text, source_lang, target_lang, session, timeout, ['t'])
+        return (self._joined(result) or None) if result else None
+
+    def _versions_of(self, result: list) -> List[str]:
+        """The text as this client translates it, then the same with every sentence in its other version where that is shorter."""
+        whole = shorter = self._joined(result)
+        for sentence in (result[5] if len(result) > 5 and isinstance(result[5], list) else []):
+            options = sentence[2] if isinstance(sentence, list) and len(sentence) > 2 and isinstance(sentence[2], list) else []
+            options = [o[0] for o in options if isinstance(o, list) and o and isinstance(o[0], str)]
+            # Only the second one: those after it are other meanings of the word.
+            if len(options) > 1 and options[1] and len(options[1]) < len(options[0]):
+                shorter = shorter.replace(options[0], options[1], 1)
+        return [v for v in dict.fromkeys((whole, shorter)) if v.strip()]
+
+    def _run_versions(self, texts: List[str], source_lang: str, target_lang: str, timeout: float) -> List[Optional[List[str]]]:
+        results: List[Optional[List[str]]] = [None] * len(texts)
+        if time.time() < self._versions_blocked_until:
+            return results
+        stop = threading.Event()
+
+        def work(text: str) -> Optional[List[str]]:
+            if stop.is_set():
+                return None
+            try:
+                result = self._request_single(text, source_lang, target_lang, session, timeout, ['t', 'at'])
+                return self._versions_of(result) if result else None
+            except RateLimitError as e:
+                logger.warning(f"{e}, no shorter translations for a while")
+                self._versions_blocked_until = time.time() + self.VERSIONS_COOLDOWN_SECONDS
+                stop.set()
+            except requests.exceptions.RequestException as e:
+                logger.warning(f"Shorter translation request failed: {e}")
+                stop.set()
+            except Exception as e:
+                logger.warning(f"Unexpected answer for a shorter translation: {e}")
             return None
-        translated = "".join(seg[0] or "" for seg in result[0] if seg and isinstance(seg, list))
-        return translated or None
+
+        with requests.Session() as session:
+            session.headers.update({'User-Agent': self.USER_AGENT})
+            with ThreadPoolExecutor(max_workers=min(4, len(texts))) as executor:
+                return list(executor.map(work, texts))
+
+    async def translate_versions(self, texts: List[str], source_lang: str, target_lang: str) -> List[Optional[List[str]]]:
+        """Other translations of each text, None where no answer came. A block here never stops normal translation."""
+        if not texts:
+            return []
+        return await asyncio.to_thread(self._run_versions, texts, self._map_language(source_lang), self._map_language(target_lang), 5.0)
 
     def _translate_batch_fallback(self, texts: List[str], source_lang: str, target_lang: str,
                                   session: requests.Session, timeout: float) -> List[Optional[str]]:
