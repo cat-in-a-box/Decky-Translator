@@ -431,7 +431,8 @@ const ButtonHints: VFC<{
     obstacles: ScreenRect[],
     area: ScreenRect,
     dpr: number,
-}> = ({ status, keys, held, look, line, obstacles, area, dpr }) => {
+    scale: number,
+}> = ({ status, keys, held, look, line, obstacles, area, dpr, scale }) => {
     const hints = hintsOf(status, keys, held);
     const open = hints.length > 0;
     const footRef = useRef<HTMLDivElement>(null);
@@ -462,7 +463,7 @@ const ButtonHints: VFC<{
         }
         // Sides that fall between two pixels of the display would blur, and look wider than the rest of the line.
         const whole = (x: number) => Math.round(x * dpr) / dpr;
-        const width = whole(foot.getBoundingClientRect().width);
+        const width = whole(foot.getBoundingClientRect().width / scale);
         const last = placed.current;
         const middle = (area.left + area.right) / 2;
         const center = freeCenter(width, area.left, area.right, area.bottom - HEIGHT, obstacles, last?.middle === middle ? last.center : null);
@@ -513,7 +514,11 @@ export const StatusTab: VFC<{
     unsubscribeProgress?: (cb: (info: ProgressInfo) => void) => void,
     subscribeToggleHeld?: (cb: (held: boolean) => void) => void,
     unsubscribeToggleHeld?: (cb: (held: boolean) => void) => void,
-}> = ({ status, keys, framed, obstacles, area, dpr, subscribeProgress, unsubscribeProgress, subscribeToggleHeld, unsubscribeToggleHeld }) => {
+    // Drawn inside the settings as an example, where nothing may go over the game.
+    quiet?: boolean,
+    // How much that example is shrunk, for sizes measured on the page.
+    scale?: number,
+}> = ({ status, keys, framed, obstacles, area, dpr, subscribeProgress, unsubscribeProgress, subscribeToggleHeld, unsubscribeToggleHeld, quiet, scale = 1 }) => {
     const [hold, setHold] = useState<ProgressInfo | null>(null);
     const [toggleHeld, setToggleHeld] = useState(false);
     const [box, setBox] = useState<{ left: number; width: number; moves: boolean } | null>(null);
@@ -604,7 +609,7 @@ export const StatusTab: VFC<{
     const tab = drawn && (
         <>
             {/* Overlay level makes Steam pop its own in-game menu during a hold, while Notification composites without it */}
-            <CompositionRequest level={UIComposition.Notification} />
+            {!quiet && <CompositionRequest level={UIComposition.Notification} />}
             <div style={{ position: 'fixed', top: `${area.top}px`, left: 0, width: '100vw', height: 0, zIndex: 8003, pointerEvents: 'none' }}>
                 <div
                     className={tabClass}
@@ -646,6 +651,7 @@ export const StatusTab: VFC<{
             <style>{TAB_CSS}</style>
             {tab}
             <ButtonHints
+                scale={scale}
                 status={status}
                 keys={keys}
                 held={view?.kind === 'close-hold' ? 'close' : toggleHeld ? 'toggle' : null}

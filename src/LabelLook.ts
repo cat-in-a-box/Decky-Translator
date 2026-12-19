@@ -730,6 +730,9 @@ export function labelPaint(look: LabelLook | null | undefined, opacity = 1): { p
 // What is behind a label: nothing, the blurred game, or one colour.
 export type LabelStyle = 'none' | 'glass' | 'solid';
 
+// Below half the plate no longer hides the game's own text under the translation.
+export const MIN_LABEL_OPACITY = 50;
+
 // The frame in coarse cells, rgb row by row, without the letters of the labels.
 export interface Backdrop {
     cols: number;

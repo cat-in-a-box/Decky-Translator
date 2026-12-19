@@ -125,7 +125,7 @@ const initialSettings: Settings = {
 };
 
 // Buttons the hints at the bottom of the screen show next to each action.
-const buildControlKeys = (s: Settings): ControlKeys => {
+export const buildControlKeys = (s: Settings): ControlKeys => {
     if (!s.showButtonHints) return { toggle: [], retry: [], close: [], closeNeedsHold: false };
     const toggle = actionButtons(s.toggleLabelsButton, s.toggleCustomBinding);
     const retry = actionButtons(s.retryButton, s.retryCustomBinding);

@@ -586,8 +586,14 @@ export const TranslatedTextOverlay: VFC<{
     subscribeProgress?: (cb: (info: ProgressInfo) => void) => void,
     unsubscribeProgress?: (cb: (info: ProgressInfo) => void) => void,
     subscribeToggleHeld?: (cb: (held: boolean) => void) => void,
-    unsubscribeToggleHeld?: (cb: (held: boolean) => void) => void
-}> = ({ visible, imageData, regions, loading, processingStep, processingIsError, processingCountdownMs, translationsVisible, fontScale, allowLabelGrowth, translatedTextAlignment, translatedTextFontFamily, labelLanguage, labelOpacity, labelStyle, liveBackdrop, statusBorder, translatedTextFontStyle, liveMode, liveFrameDims, labelsStale, liveStatus, liveHint, userHidden, gameFrozen, controlKeys, onAddToDictionary, onRemoveFromDictionary, onGetSavedFlags, onCheckWordsSaved, onTranslateWord, shorterTexts, onTooLong, subscribeSelectionMode, unsubscribeSelectionMode, subscribeNavButton, unsubscribeNavButton, onExitSelection, subscribeProgress, unsubscribeProgress, subscribeToggleHeld, unsubscribeToggleHeld }) => {
+    unsubscribeToggleHeld?: (cb: (held: boolean) => void) => void,
+    // Drawn as an example inside the settings: nothing goes over the game and nothing takes a tap.
+    preview?: boolean,
+    // The screen the example pretends to fill, because the page this code runs in is 1x1 until the overlay is mounted.
+    previewScreen?: { width: number; height: number },
+    // How much the example is shrunk on its page, so sizes measured there are divided by it.
+    previewScale?: number
+}> = ({ visible, imageData, regions, loading, processingStep, processingIsError, processingCountdownMs, translationsVisible, fontScale, allowLabelGrowth, translatedTextAlignment, translatedTextFontFamily, labelLanguage, labelOpacity, labelStyle, liveBackdrop, statusBorder, translatedTextFontStyle, liveMode, liveFrameDims, labelsStale, liveStatus, liveHint, userHidden, gameFrozen, controlKeys, onAddToDictionary, onRemoveFromDictionary, onGetSavedFlags, onCheckWordsSaved, onTranslateWord, shorterTexts, onTooLong, subscribeSelectionMode, unsubscribeSelectionMode, subscribeNavButton, unsubscribeNavButton, onExitSelection, subscribeProgress, unsubscribeProgress, subscribeToggleHeld, unsubscribeToggleHeld, preview, previewScreen, previewScale = 1 }) => {
     // Composition layer is handled by CompositionRequest below -- only mounted when visible
 
     // Ref to the screenshot image element
@@ -597,6 +603,7 @@ export const TranslatedTextOverlay: VFC<{
     const overlayRootRef = useRef<HTMLDivElement>(null);
     const getPage = (): Window => overlayRootRef.current?.ownerDocument.defaultView ?? window;
     const getViewport = () => {
+        if (previewScreen) return { vw: previewScreen.width, vh: previewScreen.height };
         const { innerWidth, innerHeight, devicePixelRatio } = getPage();
         return { vw: sizeOnScreen(innerWidth, devicePixelRatio), vh: sizeOnScreen(innerHeight, devicePixelRatio) };
     };
@@ -609,6 +616,9 @@ export const TranslatedTextOverlay: VFC<{
 
     // State to track the natural (original) image dimensions from the screenshot
     const [naturalDimensions, setNaturalDimensions] = useState({ width: 1280, height: 800 });
+
+    // An example sets its picture's width itself, so a new size never tells that the picture has loaded.
+    const [exampleLoads, setExampleLoads] = useState(0);
 
     const [savedRegions, setSavedRegions] = useState<boolean[]>([]);
     const [confirm, setConfirm] = useState<{ index: number; text: string } | null>(null);
@@ -934,7 +944,7 @@ export const TranslatedTextOverlay: VFC<{
             logger.debug('Overlay', 'Label colours could not be read from the screenshot', error);
             setShot(NO_SHOT);
         }
-    }, [liveMode, imageData, regions, imageDimensions.width, labelStyle]);
+    }, [liveMode, imageData, regions, imageDimensions.width, labelStyle, exampleLoads]);
 
     // A web font that arrives late changes every measured width.
     useEffect(() => {
@@ -966,7 +976,8 @@ export const TranslatedTextOverlay: VFC<{
     // Update image dimensions when the image loads or window resizes
     const updateImageDimensions = useCallback(() => {
         if (imgRef.current) {
-            const rect = imgRef.current.getBoundingClientRect();
+            const seen = imgRef.current.getBoundingClientRect();
+            const rect = { width: seen.width / previewScale, height: seen.height / previewScale };
             setImageDimensions(prev => {
                 if (prev.width === rect.width && prev.height === rect.height) return prev;
                 logger.debug('Overlay', `Rendered image dimensions: ${rect.width}x${rect.height}`);
@@ -983,7 +994,7 @@ export const TranslatedTextOverlay: VFC<{
                 });
             }
         }
-    }, []);
+    }, [previewScale]);
 
     // Plugging in a monitor changes the size of the page.
     useEffect(() => {
@@ -993,7 +1004,7 @@ export const TranslatedTextOverlay: VFC<{
         return () => page.removeEventListener('resize', redraw);
     }, []);
 
-    useLayoutEffect(updateImageDimensions, [screenWidth, screenHeight]);
+    useLayoutEffect(updateImageDimensions, [screenWidth, screenHeight, previewScale]);
 
     // Function to calculate the scaling factor based on actual rendered image size
     function getScalingFactor() {
@@ -1014,8 +1025,8 @@ export const TranslatedTextOverlay: VFC<{
         // Fallback: try to get dimensions from the img element directly
         if ((renderedWidth === 0 || renderedHeight === 0) && imgRef.current) {
             const rect = imgRef.current.getBoundingClientRect();
-            renderedWidth = rect.width;
-            renderedHeight = rect.height;
+            renderedWidth = rect.width / previewScale;
+            renderedHeight = rect.height / previewScale;
         }
 
         // Final fallback: use viewport dimensions if image not yet loaded
@@ -1086,8 +1097,8 @@ export const TranslatedTextOverlay: VFC<{
 
     return (
         <>
-        {(visible || liveStatus !== null) && <CompositionRequest level={UIComposition.Notification} />}
-        <div id='translation-overlay'
+        {(visible || liveStatus !== null) && !preview && <CompositionRequest level={UIComposition.Notification} />}
+        <div id={preview ? undefined : 'translation-overlay'}
              ref={overlayRootRef}
              style={{
                  height: `${screenHeight}px`,
@@ -1101,7 +1112,7 @@ export const TranslatedTextOverlay: VFC<{
                  left: 0,
                  backgroundColor: "transparent",
                  opacity: (visible || liveStatus !== null) ? 1 : 0,
-                 pointerEvents: visible ? "auto" : "none",
+                 pointerEvents: visible && !preview ? "auto" : "none",
              }}>
 
             <style>{`
@@ -1177,9 +1188,14 @@ export const TranslatedTextOverlay: VFC<{
                     <img
                         ref={imgRef}
                         src={formattedImageData}
-                        onLoad={updateImageDimensions}
+                        onLoad={() => {
+                            updateImageDimensions();
+                            if (previewScreen) setExampleLoads(n => n + 1);
+                        }}
                         style={{
                             display: "block",
+                            // A zoomed example is bigger than the picture itself, so it is stretched to the screen.
+                            width: previewScreen ? `${Math.min(screenWidth, screenHeight * naturalDimensions.width / naturalDimensions.height)}px` : undefined,
                             maxHeight: `${screenHeight}px`,
                             maxWidth: `${screenWidth}px`,
                             objectFit: "contain",
@@ -1340,7 +1356,8 @@ export const TranslatedTextOverlay: VFC<{
                         if (made.backdrop !== backdrop) made.spots.clear();
                         made.backdrop = backdrop;
                         const spotFor = (look: LabelLook | null | undefined, left: number, top: number, width: number, height: number, angle: number) => {
-                            if (!backdrop || !look || (look.flat && !look.erased && labelStyle !== 'glass') || labelStyle === 'solid') return null;
+                            // Under two pixels the picture is not laid out yet, and boxes in shares of it come out huge.
+                            if (!backdrop || !look || (look.flat && !look.erased && labelStyle !== 'glass') || labelStyle === 'solid' || imgWidth < 2 || imgHeight < 2) return null;
                             const key = [labelStyle, left, top, width, height, angle, look.bg, look.fg, look.flat, !!look.reach].join();
                             let spot = made.spots.get(key);
                             if (spot === undefined) {
@@ -1577,6 +1594,8 @@ export const TranslatedTextOverlay: VFC<{
 
         </div>
         <StatusTab
+            quiet={preview}
+            scale={previewScale}
             status={tabStatus}
             keys={controlKeys}
             framed={framed}
