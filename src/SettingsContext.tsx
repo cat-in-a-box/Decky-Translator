@@ -4,6 +4,7 @@ import { call } from '@decky/api';
 import { GameTranslatorLogic } from './Translator';
 import { InputMode, CustomBinding, actionButtons, shortcutButtons, quickToggleButton } from './Input';
 import type { ControlKeys } from './StatusTab';
+import { MIN_LABEL_OPACITY } from './LabelLook';
 import type { LabelStyle } from './LabelLook';
 import { logger } from './Logger';
 
@@ -63,6 +64,7 @@ export interface Settings {
     customBinding: CustomBinding | null;
     translationMode: 'screenshot' | 'live';
     dictionaryEnabled: boolean;
+    hideKofi: boolean;
 }
 
 // Define action types
@@ -122,6 +124,7 @@ const initialSettings: Settings = {
     customBinding: null,
     translationMode: 'screenshot',
     dictionaryEnabled: false,
+    hideKofi: false,
 };
 
 // Buttons the hints at the bottom of the screen show next to each action.
@@ -133,7 +136,8 @@ export const buildControlKeys = (s: Settings): ControlKeys => {
     // A button bound to another action never reaches the quick toggle.
     const quickWorks = quick !== null && ![...retry, ...actionButtons(s.pauseButton, null)].includes(quick);
     return {
-        toggle: toggle.length > 0 || !quickWorks ? toggle : [quick],
+        // The right half of the shortcut stands in for the Original button.
+        toggle: quickWorks ? [quick] : toggle,
         retry,
         close: shortcutButtons(s.inputMode, s.customBinding),
         closeNeedsHold: s.holdTimeDismiss > 0,
@@ -154,6 +158,11 @@ function settingsReducer(state: Settings, action: SettingsAction): Settings {
     }
 }
 
+// The menu, the settings page and the overlay each have a provider of their own, and a change in one has to reach the others.
+const providers = new Set<React.Dispatch<SettingsAction>>();
+// What the backend has, once it was loaded. A provider that comes later starts from here instead of applying every setting again.
+let known: Settings | null = null;
+
 // Create the context
 interface SettingsContextType {
     settings: Settings;
@@ -173,7 +182,7 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                                                                       children,
                                                                       logic
                                                                   }) => {
-    const [settings, dispatch] = useReducer(settingsReducer, initialSettings);
+    const [settings, dispatch] = useReducer(settingsReducer, known ?? initialSettings);
 
     // Load all settings at once
     const loadAllSettings = async () => {
@@ -216,7 +225,7 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                     fontScale: serverSettings.font_scale ?? 1.0,
                     showStatusBorder: serverSettings.show_status_border ?? true,
                     showButtonHints: serverSettings.show_button_hints ?? true,
-                    labelOpacity: serverSettings.label_opacity ?? 100,
+                    labelOpacity: Math.max(MIN_LABEL_OPACITY, serverSettings.label_opacity ?? 100),
                     labelStyle: shotStyle(serverSettings.label_style),
                     liveLabelStyle: liveStyle(serverSettings.live_label_style),
                     groupingPower: serverSettings.grouping_power ?? 0.25,
@@ -232,10 +241,12 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                     customBinding: serverSettings.custom_binding ?? null,
                     translationMode: serverSettings.translation_mode ?? 'screenshot',
                     dictionaryEnabled: serverSettings.dictionary_enabled ?? false,
+                    hideKofi: serverSettings.hide_kofi ?? false,
                 };
 
                 // Update settings in context
                 dispatch({ type: 'INITIALIZE_SETTINGS', settings: mappedSettings });
+                known = { ...initialSettings, ...mappedSettings, initialized: true };
 
                 // Update logic instance with settings
                 logic.setInputLanguage(serverSettings.input_language);
@@ -292,7 +303,8 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
     const updateSetting = async (key: keyof Settings, value: any, label?: string): Promise<boolean> => {
         try {
             // Update local state
-            dispatch({ type: 'UPDATE_SETTING', key, value });
+            providers.forEach(update => update({ type: 'UPDATE_SETTING', key, value }));
+            if (known) known = { ...known, [key]: value };
 
             // Map frontend setting key to backend setting key
             const backendKeyMap: Record<keyof Settings, string> = {
@@ -344,7 +356,8 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                 translationCacheEnabled: 'translation_cache_enabled',
                 customBinding: 'custom_binding',
                 translationMode: 'translation_mode',
-                dictionaryEnabled: 'dictionary_enabled'
+                dictionaryEnabled: 'dictionary_enabled',
+                hideKofi: 'hide_kofi'
             };
 
             // Skip settings that don't need to be saved to backend
@@ -474,7 +487,9 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
 
     // Initialize settings on mount
     useEffect(() => {
-        loadAllSettings();
+        providers.add(dispatch);
+        if (!known) loadAllSettings();
+        return () => { providers.delete(dispatch); };
     }, []);
 
     useEffect(() => {

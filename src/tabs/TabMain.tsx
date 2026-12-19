@@ -1,116 +1,116 @@
-// src/tabs/TabMain.tsx - Main tab with enable toggle and translate button
+// src/tabs/TabMain.tsx - What the Quick Access menu shows: the mode, the languages and the translate button
 
-import {
-    PanelSection,
-    PanelSectionRow,
-    Router,
-    Navigation,
-    DialogButton,
-    Focusable,
-    showModal
-} from "@decky/ui";
-import { toaster } from "@decky/api";
-
-import { VFC, useRef, useEffect, useState } from "react";
-import { BsTranslate, BsXLg, BsEye, BsStars, BsBook, BsPower, BsCamera, BsBroadcast, BsArrowRepeat } from "react-icons/bs";
+import { Focusable, NavEntryPositionPreferences, Navigation, Router, showModal } from "@decky/ui";
+import { toaster, useQuickAccessVisible } from "@decky/api";
+import { ReactNode, VFC, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { BsArrowRepeat, BsBook, BsBroadcast, BsCloudArrowDownFill, BsGearFill, BsKeyFill, BsPower, BsQrCode, BsTranslate, BsXLg } from "react-icons/bs";
 import { SiKofi } from "react-icons/si";
-import { HiQrCode, HiInboxArrowDown } from "react-icons/hi2";
 import showQrModal from "../showQrModal";
 import { useSettings } from "../SettingsContext";
 import { GameTranslatorLogic } from "../Translator";
 import { logger } from "../Logger";
 import { DictionaryModal, useDictionaryDue } from "./DictionaryModal";
+import { ActButton, PluginMark, SettingsLook, useModeClass } from "./Rows";
+import { FromLanguageRow, ToLanguageRow, useLanguageRules } from "./LanguageRows";
+import { LIVE_OCR_ENGINES, engineName, engineReady, hasProblem, missingFiles, missingKey, useEngineStatus } from "./engines";
+import { askForKey } from "./KeyModal";
+import { openSettings } from "./SettingsPage";
+import { FirstRun, firstRunStep } from "./FirstRun";
+import { SleepingCat } from "./SleepingCat";
 
-const HairLine: VFC = () => {
-    const ref = useRef<HTMLDivElement>(null);
-    useEffect(() => {
-        const el = ref.current;
-        if (!el) return;
-        const snap = () => {
-            const dpr = window.devicePixelRatio || 1;
-            const dev = el.getBoundingClientRect().top * dpr;
-            const delta = (Math.round(dev) - dev) / dpr;
-            if (Math.abs(delta) > 0.002) el.style.top = `${(parseFloat(el.style.top) || 0) + delta}px`;
-        };
-        const raf = requestAnimationFrame(snap);
-        const later = setTimeout(snap, 400);
-        window.addEventListener("resize", snap);
-        return () => { cancelAnimationFrame(raf); clearTimeout(later); window.removeEventListener("resize", snap); };
-    }, []);
-    return <div ref={ref} style={{ position: "relative", height: "1px", background: "rgba(255,255,255,0.12)", margin: "8px 0" }} />;
-};
+const CORNER = 'transparent 8.6px, var(--dt-mode) 9px';
+const CSS = `
+    .dt-modes { display: flex; justify-content: space-between; gap: 6px; height: 34px; margin: 0 -16px 12px; padding: 0 16px; background: linear-gradient(var(--dt-mode) 2px, transparent 2px); }
+    .dt-mode { position: relative; isolation: isolate; display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 14px 1px; border-radius: 0 0 13px 13px; font-size: 11.5px; line-height: 16px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; white-space: nowrap; color: #97a0aa; cursor: pointer; }
+    .dt-mode.dt-on { color: #ffffff; }
+    .dt-mode.dt-focus { background: rgba(255, 255, 255, 0.12); color: #ffffff; }
+    .dt-mode.dt-on.dt-focus { background: none; color: var(--dt-ink); }
+    .dt-mode-tab { position: absolute; inset: 0; z-index: -1; border-radius: inherit; background: var(--dt-mode); }
+    .dt-mode-tab::before, .dt-mode-tab::after { content: ""; position: absolute; top: 0; width: 9px; height: 9px; }
+    .dt-mode-tab::before { left: -9px; background: radial-gradient(circle at 0 100%, ${CORNER}); }
+    .dt-mode-tab::after { right: -9px; background: radial-gradient(circle at 100% 100%, ${CORNER}); }
+    .dt-focus > .dt-mode-tab { background: #ffffff; }
+    .dt-focus > .dt-mode-tab::before, .dt-focus > .dt-mode-tab::after { display: none; }
+    .dt-langs > .dt-row { min-height: 44px; }
+    .dt-acts { display: flex; gap: 8px; margin: 12px 0; }
+    .dt-kofi { display: flex; align-items: center; width: fit-content; height: 28px; margin: 0 auto; padding: 0 10px; border-radius: 6px; background: var(--dt-btn); font-size: 12px; white-space: nowrap; cursor: pointer; }
+    .dt-kofi.dt-focus { background: #ffffff; color: var(--dt-ink); }
+    .dt-kofi-more { display: grid; grid-template-columns: 0fr; transition: grid-template-columns 0.2s ease-out; }
+    .dt-focus > .dt-kofi-more { grid-template-columns: 1fr; }
+    .dt-kofi-more > div { display: flex; align-items: center; gap: 7px; overflow: hidden; }
+    .dt-kofi-more span { margin-left: 7px; }
+`;
 
-const StatusDot: VFC<{ ok: boolean }> = ({ ok }) => (
-    <span style={{
-        display: 'inline-block',
-        width: '5px',
-        height: '5px',
-        borderRadius: '50%',
-        backgroundColor: ok ? '#4caf50' : '#ff6b6b',
-        marginRight: '6px',
-        flexShrink: 0
-    }} />
-);
+const MODES = ['Off', 'Screenshot', 'Live'];
+const SLIDE_MS = 230;
 
-const PendingDot: VFC = () => (
-    <span style={{
-        display: 'inline-block',
-        width: '5px',
-        height: '5px',
-        borderRadius: '50%',
-        backgroundColor: '#888',
-        marginRight: '6px',
-        flexShrink: 0
-    }} />
-);
+// The chosen mode hangs from a line like the tab over the game, and slides along it to the next one.
+const ModeSwitch: VFC<{ current: number; onPick: (mode: number) => void }> = ({ current, onPick }) => {
+    const tab = useRef<HTMLDivElement>(null);
+    const last = useRef<{ left: number; width: number } | null>(null);
 
-const InstallingDot: VFC = () => (
-    <span style={{
-        display: 'inline-block',
-        width: '5px',
-        height: '5px',
-        borderRadius: '50%',
-        backgroundColor: '#ffa726',
-        marginRight: '6px',
-        flexShrink: 0
-    }} />
-);
+    useLayoutEffect(() => {
+        const { left, width } = tab.current?.getBoundingClientRect() ?? { left: 0, width: 0 };
+        const was = last.current;
+        last.current = { left, width };
+        if (!was?.width || !width || was.left === left) return;
+        tab.current?.animate([
+            { transformOrigin: '0 0', transform: `translateX(${was.left - left}px) scaleX(${was.width / width})` },
+            { transformOrigin: '0 0', transform: 'none' },
+        ], { duration: SLIDE_MS, easing: 'ease-out' });
+    }, [current]);
 
-type ReachResult = { ok: boolean; reason: string; provider: string } | null | undefined;
-
-const ReachabilityRow: VFC<{ result: ReachResult; expectedProvider: string }> = ({ result, expectedProvider }) => {
-    if (!result || result.provider !== expectedProvider) {
-        return (
-            <div style={{ color: '#666', fontSize: '10px', display: 'flex', alignItems: 'center' }}>
-                <PendingDot />
-                <span>Checking...</span>
-            </div>
-        );
-    }
     return (
-        <div style={{ color: '#666', fontSize: '10px', display: 'flex', alignItems: 'center' }}>
-            <StatusDot ok={result.ok} />
-            <span>{result.ok ? 'Ready' : `Not ready (${result.reason || 'unreachable'})`}</span>
-        </div>
+        <Focusable className="dt-modes" flow-children="horizontal" navEntryPreferPosition={NavEntryPositionPreferences.PREFERRED_CHILD}>
+            {MODES.map((name, mode) => (
+                <Focusable
+                    key={name}
+                    className={`dt-mode ${mode === current ? 'dt-on' : ''}`}
+                    focusClassName="dt-focus"
+                    noFocusRing
+                    preferredFocus={mode === current}
+                    onActivate={() => onPick(mode)}
+                >
+                    {mode === current && <div ref={tab} className="dt-mode-tab" />}
+                    {mode === current && (mode === 0 ? <BsPower size={13} /> : <PluginMark size={14} />)}
+                    {name}
+                </Focusable>
+            ))}
+        </Focusable>
     );
 };
 
-interface TabMainProps {
-    logic: GameTranslatorLogic;
-    overlayVisible: boolean;
-    providerStatus: any;
-    webReachability: {
-        ocr?: ReachResult;
-        translation?: ReachResult;
-    } | null;
-    onNavigateToTab: (tabId: string, scrollTargetId?: string) => void;
-}
+const KOFI_URL = 'https://ko-fi.com/alexanderdev';
 
-export const TabMain: VFC<TabMainProps> = ({ logic, overlayVisible, providerStatus, webReachability, onNavigateToTab }) => {
+// Only the cup until the button has the focus, then it opens up with the words and the QR code that X shows.
+const KofiButton: VFC = () => (
+    <Focusable
+        className="dt-kofi"
+        focusClassName="dt-focus"
+        noFocusRing
+        onActivate={() => {
+            Navigation.CloseSideMenus();
+            Navigation.NavigateToExternalWeb(KOFI_URL);
+        }}
+        onSecondaryButton={() => showQrModal(KOFI_URL)}
+        onSecondaryActionDescription="Show QR Code"
+    >
+        <SiKofi size={17} />
+        <div className="dt-kofi-more">
+            <div><span>Support on Ko-fi</span><BsQrCode size={14} /></div>
+        </div>
+    </Focusable>
+);
+
+export const TabMain: VFC<{ logic: GameTranslatorLogic; overlayVisible: boolean }> = ({ logic, overlayVisible }) => {
     const { settings, updateSetting } = useSettings();
+    const mode = useModeClass();
     const [liveActive, setLiveActive] = useState<boolean>(logic.isLiveLoopActive());
-    const [focusedSeg, setFocusedSeg] = useState<number | null>(null);
+    const [firstRun, setFirstRun] = useState(() => firstRunStep(settings) !== null);
+    const [justSetUp, setJustSetUp] = useState(false);
     const { due: dictDue, refresh: refreshDictDue } = useDictionaryDue(settings.dictionaryEnabled);
+    const { status } = useEngineStatus(settings, useQuickAccessVisible());
+    useLanguageRules();
 
     // Words picked in-game are due right away; recount when the overlay goes down.
     useEffect(() => { if (!overlayVisible) refreshDictDue(); }, [overlayVisible]);
@@ -122,429 +122,89 @@ export const TabMain: VFC<TabMainProps> = ({ logic, overlayVisible, providerStat
         return () => logic.offLiveModeChanged(cb);
     }, [logic]);
 
-    const ocrNeedsDownload =
-        !!providerStatus
-        && ((settings.ocrProvider === 'chromescreenai' && !providerStatus.chromescreenai_downloaded)
-            || (settings.ocrProvider === 'rapidocr' && !providerStatus.rapidocr_downloaded));
+    if (firstRun) {
+        return <SettingsLook mode={mode} className="dt-home"><FirstRun onDone={() => { setJustSetUp(true); setFirstRun(false); }} /></SettingsLook>;
+    }
 
-    const translationNeedsDownload =
-        settings.ocrProvider !== 'gemini_vision'
-        && settings.translationProvider === 'ct2'
-        && !!providerStatus
-        && !(settings.ct2Model === 'sugoi' ? providerStatus.sugoi_downloaded : providerStatus.nllb_downloaded);
+    const live = settings.translationMode === 'live';
+    const files = missingFiles(settings, status);
+    const key = missingKey(settings);
 
-    const handleButtonClick = () => {
-        if (settings.translationMode === 'live' && liveActive) {
-            logic.stopLiveLoop();
-            return;
-        }
-        if (overlayVisible) {
-            logic.dismiss();
-            Router.CloseSideMenus();
-            return;
-        }
-        if (ocrNeedsDownload) {
-            const target = settings.ocrProvider === 'rapidocr' ? 'rapidocr-action' : 'chromescreenai-action';
-            onNavigateToTab('translation', target);
-            return;
-        }
-        if (translationNeedsDownload) {
-            onNavigateToTab('translation', 'ct2-action');
-            return;
-        }
-        // Close menu first, then wait for UI to fully close before acting
+    // Close menu first, then wait for UI to fully close before acting
+    const afterClosing = (act: () => Promise<any>, name: string) => {
         Router.CloseSideMenus();
-        if (settings.translationMode === 'live') {
-            setTimeout(() => {
-                logic.startLiveLoop().catch(err => logger.error('TabMain', 'startLiveLoop failed', err));
-            }, 200);
-            return;
-        }
-        setTimeout(() => {
-            logic.takeScreenshotAndTranslate().catch(err => logger.error('TabMain', 'Screenshot failed', err));
-        }, 200);
+        setTimeout(() => { act().catch(err => logger.error('TabMain', `${name} failed`, err)); }, 200);
     };
 
     // The selector sets the mode; sessions start from the action button or the shortcut.
-    const handleModeChange = async (value: number) => {
+    const pickMode = async (value: number) => {
         if (value === 0) {
             await updateSetting('enabled', false, 'Decky Translator');
             return;
         }
-        if (!settings.enabled) {
-            await updateSetting('enabled', true, 'Decky Translator');
-        }
-        const mode = value === 2 ? 'live' : 'screenshot';
-        if (settings.translationMode !== mode) {
-            // Live mode only supports Chrome Screen AI and Google Cloud OCR.
-            if (mode === 'live' && settings.ocrProvider !== 'chromescreenai' && settings.ocrProvider !== 'googlecloud') {
+        const translationMode = value === 2 ? 'live' : 'screenshot';
+        if (settings.translationMode !== translationMode) {
+            if (translationMode === 'live' && !LIVE_OCR_ENGINES.includes(settings.ocrProvider)) {
                 await updateSetting('ocrProvider', 'chromescreenai', 'OCR provider');
                 toaster.toast({ title: 'OCR switched to Chrome Screen AI', body: 'Live mode works only with Chrome Screen AI or Google Cloud OCR', duration: 3500 });
             }
-            await updateSetting('translationMode', mode, 'Translation mode');
+            await updateSetting('translationMode', translationMode, 'Translation mode');
+        }
+        // Goes last: it waits for the OCR worker to load, and the menu would show the old mode all that time.
+        if (!settings.enabled) {
+            await updateSetting('enabled', true, 'Decky Translator');
         }
     };
 
-    const renderButtonContent = () => {
-        if (settings.translationMode === 'live' && liveActive) {
-            return <span style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}><BsXLg /> Stop Live</span>;
+    const mainButton = (): ReactNode => {
+        if (live && liveActive) {
+            return <ActButton preferred icon={<BsXLg size={15} />} onActivate={() => logic.stopLiveLoop()}>Stop Live</ActButton>;
         }
         if (overlayVisible) {
-            return <span style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}><BsXLg /> Close Overlay</span>;
+            return <ActButton preferred icon={<BsXLg size={15} />} onActivate={() => { logic.dismiss(); Router.CloseSideMenus(); }}>Close</ActButton>;
         }
-        if (ocrNeedsDownload || translationNeedsDownload) {
-            return <span style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}><HiInboxArrowDown size={20} /> Download required</span>;
+        if (files?.downloading) {
+            return <ActButton preferred kind="quiet" progress={files.progress} onActivate={() => openSettings(true)}>{`Downloading ${Math.round(files.progress * 100)}%`}</ActButton>;
         }
-        if (settings.translationMode === 'live') {
-            return <span style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}><BsBroadcast /> Live Translation</span>;
+        if (files) {
+            return <ActButton preferred autoFocus={justSetUp} kind="amber" icon={<BsCloudArrowDownFill size={18} />} onActivate={() => openSettings(true)}>Download engine</ActButton>;
         }
-        return <span style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}><BsTranslate /> Translate</span>;
+        if (key) {
+            return <ActButton preferred kind="amber" icon={<BsKeyFill size={18} />} onActivate={() => askForKey(key, settings, updateSetting)}>Add API key</ActButton>;
+        }
+        if (live) {
+            return <ActButton preferred icon={<BsBroadcast size={17} />} onActivate={() => afterClosing(() => logic.startLiveLoop(), 'startLiveLoop')}>Start Live</ActButton>;
+        }
+        return <ActButton preferred autoFocus={justSetUp} icon={<BsTranslate size={17} />} onActivate={() => afterClosing(() => logic.takeScreenshotAndTranslate(), 'Screenshot')}>Translate</ActButton>;
     };
 
     return (
-        <div>
-            <PanelSection>
-                <PanelSectionRow>
-                    <Focusable
-                        flow-children="horizontal"
-                        style={{
-                            display: "flex",
-                            gap: "3px",
-                        }}
-                    >
-                        {[
-                            { value: 0, label: "Off", icon: <BsPower size={14} /> },
-                            { value: 1, label: "Screenshot", icon: <BsCamera size={14} /> },
-                            { value: 2, label: "Live", icon: <BsBroadcast size={14} /> },
-                        ].map((seg, idx) => {
-                            const current = !settings.enabled ? 0 : (settings.translationMode === 'live' ? 2 : 1);
-                            const active = current === seg.value;
-                            const focused = focusedSeg === idx;
-                            return (
-                                <Focusable
-                                    key={seg.value}
-                                    noFocusRing={true}
-                                    onActivate={() => handleModeChange(seg.value)}
-                                    onClick={() => handleModeChange(seg.value)}
-                                    onFocus={() => setFocusedSeg(idx)}
-                                    onBlur={() => setFocusedSeg(s => (s === idx ? null : s))}
-                                    style={{
-                                        flex: 1,
-                                        display: "flex",
-                                        flexDirection: "column",
-                                        alignItems: "center",
-                                        justifyContent: "center",
-                                        gap: "3px",
-                                        padding: "5px 0 4px 0",
-                                        borderRadius: "3px",
-                                        // Focused active segment mirrors the native focused DialogButton: white fill, dark text
-                                        background: active
-                                            ? (focused ? "#ffffff" : "rgba(255, 255, 255, 0.16)")
-                                            : focused ? "rgba(255, 255, 255, 0.09)" : "transparent",
-                                        color: active
-                                            ? (focused ? "#0a0a0a" : "#ffffff")
-                                            : focused ? "#e5e5e5" : "#8b929a",
-                                        outline: "none",
-                                        transition: "background 0.12s ease, color 0.12s ease",
-                                        cursor: "pointer",
-                                    }}
-                                >
-                                    {seg.icon}
-                                    <span style={{ fontSize: "11px", fontWeight: active ? 500 : 400 }}>{seg.label}</span>
-                                </Focusable>
-                            );
-                        })}
-                    </Focusable>
-                </PanelSectionRow>
+        <SettingsLook mode={mode} className="dt-home">
+            <style>{CSS}</style>
+            <ModeSwitch current={!settings.enabled ? 0 : live ? 2 : 1} onPick={pickMode} />
 
-                {settings.enabled && (
-                    <>
-                        <HairLine />
-                        <PanelSectionRow>
-                            <Focusable flow-children="horizontal" style={{ display: "flex", gap: "8px" }}>
-                                <DialogButton
-                                    onClick={handleButtonClick}
-                                    style={{ flex: "1", minWidth: 0, display: "flex", alignItems: "center", justifyContent: "center" }}>
-                                    {renderButtonContent()}
-                                </DialogButton>
-                                {overlayVisible && settings.translationMode !== 'live' && (
-                                    <DialogButton
-                                        onClick={() => logic.retryTranslation()}
-                                        style={{ flex: "0 0 auto", width: "40px", minWidth: "40px", padding: "0", display: "flex", alignItems: "center", justifyContent: "center" }}>
-                                        <BsArrowRepeat />
-                                    </DialogButton>
-                                )}
-                                {settings.dictionaryEnabled && (
-                                    <DialogButton
-                                        onClick={() => showModal(<DictionaryModal />, window, { fnOnClose: refreshDictDue })}
-                                        style={{ flex: "0 0 auto", width: "40px", minWidth: "40px", padding: "0", display: "flex", alignItems: "center", justifyContent: "center", position: "relative" }}>
-                                        <BsBook />
-                                        {dictDue > 0 && (
-                                            <span style={{ position: "absolute", top: "3px", right: "3px", minWidth: "15px", height: "15px", padding: "0 3px", borderRadius: "8px", background: "#f2c94c", color: "#0a0a0a", fontSize: "9px", fontWeight: 700, lineHeight: "15px", textAlign: "center" }}>
-                                                {dictDue > 99 ? "99+" : dictDue}
-                                            </span>
-                                        )}
-                                    </DialogButton>
-                                )}
-                            </Focusable>
-                        </PanelSectionRow>
-
-                        <HairLine />
-
-                        {/* Provider Status */}
-                        <PanelSectionRow>
-                            <div style={{ fontSize: '12px', marginTop: '8px' }}>
-                                {settings.ocrProvider === 'gemini_vision' && (
-                                    <div style={{ display: 'flex', alignItems: 'center', marginBottom: '4px' }}>
-                                        <BsStars style={{ marginRight: '8px', color: '#aaa' }} />
-                                        <span style={{ color: '#888' }}>Recognize + Translate:</span>
-                                        <span style={{ marginLeft: '6px', fontWeight: 'bold' }}>Gemini</span>
-                                    </div>
-                                )}
-                                {settings.ocrProvider !== 'gemini_vision' && (
-                                    <div style={{ display: 'flex', alignItems: 'center', marginBottom: '4px' }}>
-                                        <BsEye style={{ marginRight: '8px', color: '#aaa' }} />
-                                        <span style={{ color: '#888' }}>Text Recognition:</span>
-                                        <span style={{ marginLeft: '6px', fontWeight: 'bold' }}>
-                                            {settings.ocrProvider === 'chromescreenai' ? 'On-Device' :
-                                             settings.ocrProvider === 'rapidocr' ? 'On-Device' :
-                                             settings.ocrProvider === 'ocrspace' ? 'OCR.space' : 'Google Cloud'}
-                                        </span>
-                                    </div>
-                                )}
-                                {settings.ocrProvider === 'rapidocr' && (
-                                    <div style={{ marginLeft: '22px', marginBottom: '6px' }}>
-                                        {providerStatus?.rapidocr_downloaded && (
-                                            <div style={{ color: '#666', fontSize: '10px' }}>
-                                                Installed model: RapidOCR{providerStatus?.rapidocr_info?.version ? ` v${providerStatus.rapidocr_info.version}` : ''}
-                                            </div>
-                                        )}
-                                        <div style={{ color: '#666', fontSize: '10px', display: 'flex', alignItems: 'center' }}>
-                                            {providerStatus?.rapidocr_downloading ? (
-                                                <>
-                                                    <InstallingDot />
-                                                    <span>Installing...</span>
-                                                </>
-                                            ) : (
-                                                <>
-                                                    <StatusDot ok={!!providerStatus?.rapidocr_downloaded} />
-                                                    <span>{providerStatus?.rapidocr_downloaded ? 'Ready' : 'Not ready (Model not installed)'}</span>
-                                                </>
-                                            )}
-                                        </div>
-                                    </div>
-                                )}
-                                {settings.ocrProvider === 'chromescreenai' && (
-                                    <div style={{ marginLeft: '22px', marginBottom: '6px' }}>
-                                        {providerStatus?.chromescreenai_downloaded && (
-                                            <div style={{ color: '#666', fontSize: '10px', marginBottom: '4px' }}>Engine: Chrome Screen AI</div>
-                                        )}
-                                        <div style={{ color: '#666', fontSize: '10px', display: 'flex', alignItems: 'center' }}>
-                                            {providerStatus?.chromescreenai_downloading ? (
-                                                <>
-                                                    <InstallingDot />
-                                                    <span>Installing...</span>
-                                                </>
-                                            ) : (
-                                                <>
-                                                    <StatusDot ok={!!providerStatus?.chromescreenai_downloaded} />
-                                                    <span>{providerStatus?.chromescreenai_downloaded ? 'Ready' : 'Not ready (Engine not installed)'}</span>
-                                                </>
-                                            )}
-                                        </div>
-                                    </div>
-                                )}
-                                {settings.ocrProvider === 'googlecloud' && (
-                                    <div style={{ marginLeft: '22px', marginBottom: '6px' }}>
-                                        <ReachabilityRow result={webReachability?.ocr} expectedProvider="googlecloud" />
-                                    </div>
-                                )}
-                                {settings.ocrProvider === 'ocrspace' && (
-                                    <div style={{ marginLeft: '22px', marginBottom: '6px' }}>
-                                        <div style={{ color: '#666', fontSize: '10px', marginBottom: '4px' }}>Free, no API key needed</div>
-                                        {providerStatus?.ocr_usage && (
-                                            <>
-                                                <div style={{
-                                                    display: 'flex',
-                                                    justifyContent: 'space-between',
-                                                    alignItems: 'center',
-                                                    marginBottom: '3px'
-                                                }}>
-                                                    <span style={{ color: '#666', fontSize: '10px' }}>
-                                                        10 min limit:
-                                                    </span>
-                                                    <span style={{
-                                                        fontSize: '10px',
-                                                        color: providerStatus.ocr_usage.rate_remaining <= 2 ? '#ff6b6b' : '#888'
-                                                    }}>
-                                                        {providerStatus.ocr_usage.rate_remaining}/{providerStatus.ocr_usage.rate_limit}
-                                                    </span>
-                                                </div>
-                                                <div style={{
-                                                    height: '3px',
-                                                    backgroundColor: 'rgba(255,255,255,0.1)',
-                                                    borderRadius: '2px',
-                                                    overflow: 'hidden',
-                                                    marginBottom: '4px'
-                                                }}>
-                                                    <div style={{
-                                                        height: '100%',
-                                                        width: `${(providerStatus.ocr_usage.rate_remaining / providerStatus.ocr_usage.rate_limit) * 100}%`,
-                                                        backgroundColor: providerStatus.ocr_usage.rate_remaining <= 2
-                                                            ? '#ff6b6b'
-                                                            : providerStatus.ocr_usage.rate_remaining <= 5
-                                                                ? '#ffa726'
-                                                                : '#4caf50',
-                                                        borderRadius: '2px',
-                                                        transition: 'width 0.3s ease'
-                                                    }} />
-                                                </div>
-                                                {providerStatus.ocr_usage.rate_remaining === 0 && providerStatus.ocr_usage.rate_reset_seconds > 0 && (
-                                                    <div style={{ color: '#ff6b6b', fontSize: '10px', marginBottom: '4px' }}>
-                                                        Rate limit exceeded - resets in {Math.ceil(providerStatus.ocr_usage.rate_reset_seconds / 60)} min
-                                                    </div>
-                                                )}
-
-                                                <div style={{
-                                                    display: 'flex',
-                                                    justifyContent: 'space-between',
-                                                    alignItems: 'center',
-                                                    marginBottom: '3px'
-                                                }}>
-                                                    <span style={{ color: '#666', fontSize: '10px' }}>
-                                                        Daily limit:
-                                                    </span>
-                                                    <span style={{
-                                                        fontSize: '10px',
-                                                        color: providerStatus.ocr_usage.remaining < 50 ? '#ff6b6b' : '#888'
-                                                    }}>
-                                                        {providerStatus.ocr_usage.remaining}/{providerStatus.ocr_usage.limit}
-                                                    </span>
-                                                </div>
-                                                <div style={{
-                                                    height: '3px',
-                                                    backgroundColor: 'rgba(255,255,255,0.1)',
-                                                    borderRadius: '2px',
-                                                    overflow: 'hidden',
-                                                    marginBottom: '4px'
-                                                }}>
-                                                    <div style={{
-                                                        height: '100%',
-                                                        width: `${(providerStatus.ocr_usage.remaining / providerStatus.ocr_usage.limit) * 100}%`,
-                                                        backgroundColor: providerStatus.ocr_usage.remaining < 50
-                                                            ? '#ff6b6b'
-                                                            : providerStatus.ocr_usage.remaining < 100
-                                                                ? '#ffa726'
-                                                                : '#4caf50',
-                                                        borderRadius: '2px',
-                                                        transition: 'width 0.3s ease'
-                                                    }} />
-                                                </div>
-                                                {providerStatus.ocr_usage.remaining < 50 && (
-                                                    <div style={{ color: '#ff6b6b', fontSize: '10px', marginBottom: '4px' }}>
-                                                        Low daily requests remaining
-                                                    </div>
-                                                )}
-                                            </>
-                                        )}
-                                        <ReachabilityRow result={webReachability?.ocr} expectedProvider="ocrspace" />
-                                    </div>
-                                )}
-                                {settings.ocrProvider !== 'gemini_vision' && (
-                                    <div style={{ display: 'flex', alignItems: 'center', marginBottom: '2px' }}>
-                                        <BsTranslate style={{ marginRight: '8px', color: '#aaa' }} />
-                                        <span style={{ color: '#888' }}>Translation:</span>
-                                        <span style={{ marginLeft: '6px', fontWeight: 'bold' }}>
-                                            {settings.translationProvider === 'googlecloud' ? 'Google Cloud' :
-                                             settings.translationProvider === 'ct2' ? 'On-Device' : 'Google Translate'}
-                                        </span>
-                                    </div>
-                                )}
-                                <div style={{ marginLeft: '22px', marginBottom: '6px' }}>
-                                    {settings.ocrProvider === 'gemini_vision' && (
-                                        <>
-                                            <div style={{ color: '#666', fontSize: '10px' }}>
-                                                Model: {settings.geminiModel.replace(/^gemini-/, '').split('-').map((w: string) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ')}
-                                            </div>
-                                            <ReachabilityRow result={webReachability?.ocr} expectedProvider="gemini_vision" />
-                                        </>
-                                    )}
-                                    {settings.ocrProvider !== 'gemini_vision' && settings.translationProvider === 'freegoogle' && (
-                                        <>
-                                            <div style={{ color: '#666', fontSize: '10px' }}>No API key needed</div>
-                                            <ReachabilityRow result={webReachability?.translation} expectedProvider="freegoogle" />
-                                        </>
-                                    )}
-                                    {settings.ocrProvider !== 'gemini_vision' && settings.translationProvider === 'googlecloud' && (
-                                        <>
-                                            <ReachabilityRow result={webReachability?.translation} expectedProvider="googlecloud" />
-                                        </>
-                                    )}
-                                    {settings.ocrProvider !== 'gemini_vision' && settings.translationProvider === 'ct2' && (() => {
-                                        const isSugoi = settings.ct2Model === 'sugoi';
-                                        const ct2Downloaded = isSugoi ? providerStatus?.sugoi_downloaded : providerStatus?.nllb_downloaded;
-                                        const ct2Downloading = isSugoi ? providerStatus?.sugoi_downloading : providerStatus?.nllb_downloading;
-                                        return (
-                                            <>
-                                                {ct2Downloaded && (
-                                                    <div style={{ color: '#666', fontSize: '10px' }}>Model: {isSugoi ? 'Sugoi V4' : 'NLLB-200 1.3B'}</div>
-                                                )}
-                                                <div style={{ color: '#666', fontSize: '10px', display: 'flex', alignItems: 'center' }}>
-                                                    {ct2Downloading ? (
-                                                        <>
-                                                            <InstallingDot />
-                                                            <span>Installing...</span>
-                                                        </>
-                                                    ) : (
-                                                        <>
-                                                            <StatusDot ok={!!ct2Downloaded} />
-                                                            <span>{ct2Downloaded ? 'Ready' : 'Not ready (Model not installed)'}</span>
-                                                        </>
-                                                    )}
-                                                </div>
-                                            </>
-                                        );
-                                    })()}
-                                </div>
-                            </div>
-                        </PanelSectionRow>
-                    </>
-                )}
-
-                {/* Ko-fi Support Button */}
-                <PanelSectionRow>
-                    <div
-                        style={{
-                            display: 'flex',
-                            justifyContent: 'center',
-                            marginTop: '12px',
-                        }}
-                    >
-                        <Focusable>
-                            <DialogButton
-                                onClick={() => {
-                                    Navigation.CloseSideMenus();
-                                    Navigation.NavigateToExternalWeb('https://ko-fi.com/alexanderdev');
-                                }}
-                                onSecondaryButton={() => showQrModal('https://ko-fi.com/alexanderdev')}
-                                onSecondaryActionDescription="Show QR Code"
-                                style={{
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    gap: '8px',
-                                    padding: '6px 12px',
-                                    fontSize: '11px',
-                                    minWidth: 'auto',
-                                }}
-                            >
-                                <SiKofi style={{ fontSize: '13px' }} />
-                                <span>Support on Ko-fi</span>
-                                <HiQrCode style={{ fontSize: '13px', opacity: 0.6 }} />
-                            </DialogButton>
-                        </Focusable>
+            {settings.enabled ? (
+                <>
+                    <div className="dt-card dt-langs">
+                        <FromLanguageRow plain engine={{ name: engineName(settings, 'ocr'), ready: engineReady(settings, status, 'ocr') }} />
+                        <ToLanguageRow plain engine={{ name: engineName(settings, 'translation'), ready: engineReady(settings, status, 'translation') }} />
                     </div>
-                </PanelSectionRow>
-            </PanelSection>
-        </div>
+                    <Focusable className="dt-acts" flow-children="horizontal" navEntryPreferPosition={NavEntryPositionPreferences.PREFERRED_CHILD}>
+                        {mainButton()}
+                        {overlayVisible && !live && (
+                            <ActButton kind="square" icon={<BsArrowRepeat size={18} />} onActivate={() => logic.retryTranslation()} actionName="Retry" />
+                        )}
+                        {settings.dictionaryEnabled && (
+                            <ActButton kind="square" icon={<BsBook size={17} />} onActivate={() => showModal(<DictionaryModal />, window, { fnOnClose: refreshDictDue })} actionName="Dictionary" badge={dictDue} />
+                        )}
+                        <ActButton kind="square" icon={<BsGearFill size={18} />} onActivate={() => openSettings()} actionName="All settings" warn={hasProblem(settings, status)} />
+                    </Focusable>
+                </>
+            ) : (
+                <SleepingCat />
+            )}
+
+            {!settings.hideKofi && <KofiButton />}
+        </SettingsLook>
     );
 };

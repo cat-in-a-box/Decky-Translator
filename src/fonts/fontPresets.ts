@@ -231,14 +231,7 @@ export function useFontOptions(selectedFontFamily: string, targetLanguage: strin
         }
     }, [targetLanguage]);
 
-    const fontDescription = useMemo(() => {
-        const webCount = webFonts.filter(f => !availableFonts.includes(f)).length;
-        return `${availableFonts.length} local + ${webCount} web`
-            + (dyslexiaFonts.length > 0 ? ` + ${dyslexiaFonts.length} dyslexia` : '')
-            + ' fonts';
-    }, [availableFonts, webFonts, dyslexiaFonts]);
-
-    return { availableFonts, webFonts, dyslexiaFonts, unavailableDyslexiaFonts, fontOptions, fontDescription, preloadWebFonts };
+    return { availableFonts, webFonts, dyslexiaFonts, unavailableDyslexiaFonts, fontOptions, preloadWebFonts };
 }
 
 export function isRemoteFont(fontName: string): boolean {

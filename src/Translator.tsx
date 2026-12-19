@@ -5,7 +5,7 @@ import { Router } from "@decky/ui";
 import { TextRecognizer, TextRegion, NetworkError, ApiKeyError, RateLimitError, ModelNotAvailableError } from "./TextRecognizer";
 import { TextTranslator } from "./TextTranslator";
 import type { TranslatedRegion } from "./TextTranslator";
-import { Input, InputMode, ActionType, ProgressInfo, inputModeButtons } from "./Input";
+import { Input, InputMode, ActionType, ProgressInfo, inputModeButtons, quickToggleButton } from "./Input";
 import { ImageState, shorterKey } from "./Overlay";
 import { RECOGNIZING } from "./StatusTab";
 import type { ControlKeys } from "./StatusTab";
@@ -14,6 +14,7 @@ import {
     toLabelLooks, toLabelPercents, translationAddsNothing,
 } from "./LiveLabels";
 import type { BackdropWire, LabelLooks, LabelLooksWire, LabelPercents, LabelSides } from "./LiveLabels";
+import { MIN_LABEL_OPACITY } from "./LabelLook";
 import type { Backdrop, LabelStyle } from "./LabelLook";
 import { logger } from "./Logger";
 
@@ -269,11 +270,6 @@ export class GameTranslatorLogic {
         if (this.shortcutInput) {
             this.shortcutInput.setEnabled(enabled);
         }
-
-        // Save to server settings file
-        call('set_setting', 'enabled', enabled).catch(error => {
-            logger.error('Translator', 'Failed to save enabled state to server', error);
-        });
 
         if (!enabled) {
             this.dismiss();
@@ -595,8 +591,19 @@ export class GameTranslatorLogic {
         this.syncAssignedButtons();
     }
 
+    // A button left over from Pick words does nothing while that is hidden, so it must not block the others.
+    private usablePauseButton = (): string => this.imageState.isDictionaryEnabled() ? this.pauseButton : 'none';
+
+    // With the right half of the shortcut showing the original, a separately bound Original button is out of use.
+    private quickShowsOriginal = (): boolean => {
+        const quick = quickToggleButton(this.shortcutInput.getInputMode());
+        const taken = [this.usablePauseButton(), this.retryButton].flatMap(b => b === 'BOTH_PADS' ? ['LEFT_PAD_TOUCH', 'RIGHT_PAD_TOUCH'] : [b]);
+        return this.shortcutInput.getQuickToggleEnabled() && quick !== null && !taken.includes(quick);
+    }
+
     private syncAssignedButtons = (): void => {
-        this.shortcutInput.setAssignedButtons([this.pauseButton, this.toggleLabelsButton, this.retryButton].filter(b => b !== 'none'));
+        const toggle = this.quickShowsOriginal() ? 'none' : this.toggleLabelsButton;
+        this.shortcutInput.setAssignedButtons([this.usablePauseButton(), toggle, this.retryButton].filter(b => b !== 'none'));
     }
 
     // Fires on a single press of either separately-bound button.
@@ -615,7 +622,7 @@ export class GameTranslatorLogic {
             this.retryTranslation().catch(err => logger.error('Translator', 'Retry failed', err));
             return;
         }
-        if (this.toggleLabelsButton !== 'none' && name === this.toggleLabelsButton) {
+        if (this.toggleLabelsButton !== 'none' && name === this.toggleLabelsButton && !this.quickShowsOriginal()) {
             this.pressToggle();
         }
     }
@@ -1405,6 +1412,7 @@ export class GameTranslatorLogic {
     // Method to set input mode
     setInputMode = (mode: InputMode): void => {
         this.shortcutInput.setInputMode(mode);
+        this.syncAssignedButtons();
     }
 
     // Method to get current input mode
@@ -1449,6 +1457,7 @@ export class GameTranslatorLogic {
     setQuickToggleEnabled = (enabled: boolean): void => {
         if (this.shortcutInput) {
             this.shortcutInput.setQuickToggleEnabled(enabled);
+            this.syncAssignedButtons();
         }
     }
 
@@ -1466,7 +1475,7 @@ export class GameTranslatorLogic {
     }
 
     setLabelOpacity = (percent: number): void => {
-        this.imageState.setLabelOpacity(Math.max(0, Math.min(100, percent)) / 100);
+        this.imageState.setLabelOpacity(Math.max(MIN_LABEL_OPACITY, Math.min(100, percent)) / 100);
     }
 
     setLabelStyle = (mode: 'screenshot' | 'live', style: LabelStyle): void => {
@@ -1512,6 +1521,7 @@ export class GameTranslatorLogic {
 
     setDictionaryEnabled = (enabled: boolean): void => {
         this.imageState.setDictionaryEnabled(enabled);
+        this.syncAssignedButtons();
     }
 
     setControlKeys = (keys: ControlKeys): void => {
@@ -1593,7 +1603,7 @@ export class GameTranslatorLogic {
         const apiKeyCheck = this.requiresApiKeyButMissing();
         if (apiKeyCheck.missing) {
             logger.warn('Translator', `Cannot start translation: ${apiKeyCheck.message}`);
-            this.notify(apiKeyCheck.message, 3000, "Please configure your API key in the Translation settings tab.");
+            this.notify(apiKeyCheck.message, 3000, "Add it on the Engines page of the plugin settings.");
             return false;
         }
 

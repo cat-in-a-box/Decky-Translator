@@ -2001,6 +2001,8 @@ class Plugin:
                 pass  # frontend-only, just persist to settings file
             elif key == "show_button_hints":
                 pass  # frontend-only, just persist to settings file
+            elif key == "hide_kofi":
+                pass  # frontend-only, just persist to settings file
             elif key == "label_opacity":
                 pass  # frontend-only, just persist to settings file
             elif key in ("label_style", "live_label_style"):
@@ -2161,6 +2163,7 @@ class Plugin:
                 "custom_binding": self._settings.get_setting("custom_binding", None),
                 # No UI toggle and no default written to the file: the dictionary stays hidden unless set by hand.
                 "dictionary_enabled": self._settings.get_setting("dictionary_enabled", False),
+                "hide_kofi": self._settings.get_setting("hide_kofi", False),
                 # Also set by hand only: test hooks for live mode.
                 "live_debug": self._settings.get_setting("live_debug", False),
             }
@@ -4128,7 +4131,7 @@ class Plugin:
                 screenai_models_dir=screenai_models_dir,
                 rapidocr_models_dir=rapidocr_models_dir,
             )
-            # One pRPC call in a thread, so the Translation tab already knows about a newer build when it opens.
+            # One pRPC call in a thread, so the Engines page already knows about a newer build when it opens.
             self._provider_manager.schedule_chromescreenai_update_check()
 
             # Load and apply RapidOCR-specific settings
