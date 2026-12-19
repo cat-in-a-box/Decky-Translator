@@ -97,7 +97,7 @@ from providers import ProviderManager, TextRegion, NetworkError, ApiKeyError, Ra
 from providers.capture_provider import GAMESCOPE_SOURCE, find_runtime_dir, system_binary_env
 from providers.gemini_vision import DEFAULT_MODEL as GEMINI_DEFAULT_MODEL
 from providers.translation_cache import TranslationCache, PROVIDER_TIERS, normalize
-from providers.translation_postprocess import split_units, assemble, finalize, usable_shorter
+from providers.translation_postprocess import split_units, assemble, asked_text, finalize, settle, usable_shorter
 from providers.ocr_text_filter import worth_translating, off_script
 from providers.dictionary import Dictionary
 
@@ -3189,7 +3189,7 @@ class Plugin:
             input_lang = input_language or self._input_language
             cache_provider, provider_tier = self._cache_provider_tier()
 
-            texts = [r["text"] for r in text_regions if r.get("translatedText") is None]
+            texts = [asked_text(r) for r in text_regions if r.get("translatedText") is None]
             units_by_text = {t: split_units(t, input_lang) for t in texts}
             all_units = list(dict.fromkeys(u for _, units in units_by_text.values() for u in units if u.strip()))
             cached = {}
@@ -3205,10 +3205,10 @@ class Plugin:
             for r in text_regions:
                 c = dict(r)
                 if c.get("translatedText") is None:
-                    glyph, units = units_by_text[c["text"]]
+                    glyph, units = units_by_text[asked_text(c)]
                     # A list is only a hit when every line is, a half-painted label would fill in later
                     if all(u in cached for u in units):
-                        c["translatedText"] = assemble(glyph, units, [cached[u] for u in units])
+                        c = settle(c, assemble(glyph, units, [cached[u] for u in units]))
                     else:
                         c["translatedText"] = None
                 out.append(c)
@@ -3262,7 +3262,7 @@ class Plugin:
 
             # Only translate regions that don't already have translatedText
             pending_texts = [
-                region["text"] for region in text_regions
+                asked_text(region) for region in text_regions
                 if region.get("translatedText") is None
             ]
             # A glyph prefix is kept out of the request and each line of a short option list goes in on its own
@@ -3314,10 +3314,9 @@ class Plugin:
                 if region.get("translatedText") is not None:
                     translated_regions.append({**region, "translatedText": finalize(region["text"], region["translatedText"])})
                 else:
-                    glyph, units = units_by_text[region["text"]]
+                    glyph, units = units_by_text[asked_text(region)]
                     translated_regions.append({
-                        **region,
-                        "translatedText": assemble(glyph, units, [result_map.get(u, u) for u in units]),
+                        **settle(region, assemble(glyph, units, [result_map.get(u, u) for u in units])),
                         "failed": not failed.isdisjoint(units),
                     })
 

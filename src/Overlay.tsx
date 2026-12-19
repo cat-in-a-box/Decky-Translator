@@ -8,9 +8,11 @@ import {
     BOX_PAD_X, GROUND_COLS, LABEL_LINE_HEIGHT, LABEL_PAD_X, backdropMoved, eraseText, isErased, labelPaint, labelSpot, layoutLabels, lightStrokes, readBackdrop, sampleLook,
     textIsLight, turnedRect,
 } from "./LabelLook";
-import type { Backdrop, LabelLook, LabelSpot, LabelStyle, LayoutMemory, Measure } from "./LabelLook";
+import type { Backdrop, LabelInput, LabelLook, LabelSpot, LabelStyle, LayoutMemory, Measure } from "./LabelLook";
 import { applyLabelInk, rectTouchesBlocks } from "./LiveLabels";
 import type { LabelPercents } from "./LiveLabels";
+import { hasTakenOff, wholeRegion } from "./Beside";
+import type { Side } from "./Beside";
 import { StatusFrame, StatusTab } from "./StatusTab";
 import type { ControlKeys, ScreenRect, TabStatus } from "./StatusTab";
 import { CompositionRequest, UIComposition } from "./UIComposition";
@@ -1259,21 +1261,27 @@ export const TranslatedTextOverlay: VFC<{
                         const markerSize = Math.max(10, Math.round(11 * generalFactor));
 
                         // Pre-compute scaled rects for collision detection
+                        // Free overlay px up to the thing beside the text, a hair less so that the label does not touch it.
+                        const freeTo = (region: TranslatedRegion, side: Side) => (region[side] ? Math.max(0, region[side]!.gap * widthFactor - 0.7) : Infinity);
                         const scaled = regions.map(region => {
                             // A taller pad makes the plates of neighbouring rows overlap.
                             const padY = Math.max(1, Math.min(4, Math.round(regionLineHeight(region) * heightFactor * 0.15)));
+                            const padLeft = Math.min(padX, freeTo(region, 'before')), padRight = Math.min(padX, freeTo(region, 'after'));
+                            const walled = padLeft < padX || padRight < padX;
+                            const x0 = region.rect.left * widthFactor - padLeft, x1 = region.rect.right * widthFactor + padRight;
+                            const left = padLeft < padX ? Math.ceil(x0) : Math.round(x0);
                             return {
-                                left: Math.round(region.rect.left * widthFactor - padX),
+                                left,
                                 top: Math.round(region.rect.top * heightFactor - padY),
-                                width: Math.round((region.rect.right - region.rect.left) * widthFactor + padX * 2),
+                                width: walled ? Math.max(4, Math.floor(x1 - left)) : Math.round((region.rect.right - region.rect.left) * widthFactor + padX * 2),
                                 height: Math.round((region.rect.bottom - region.rect.top) * heightFactor + padY * 2),
                             };
                         });
 
                         // For each label, find how far it can grow in both directions
                         const expansionLimits = scaled.map((rect, i) => {
-                            let maxRight = imgWidth;
-                            let minLeft = 0;
+                            let maxRight = Math.min(imgWidth, regions[i].rect.right * widthFactor + freeTo(regions[i], 'after'));
+                            let minLeft = Math.max(0, regions[i].rect.left * widthFactor - freeTo(regions[i], 'before'));
                             let maxBottom = imgHeight;
                             const rectBottom = rect.top + rect.height;
 
@@ -1313,20 +1321,50 @@ export const TranslatedTextOverlay: VFC<{
                             const reach = (regions[i].look ?? shot.looks[i])?.reach;
                             const padY = (scaled[i].height - (regions[i].rect.bottom - regions[i].rect.top) * heightFactor) / 2;
                             return reach && {
-                                left: Math.max(0, reach.left * widthFactor - padX),
-                                right: Math.max(0, reach.right * widthFactor - padX),
+                                left: Math.max(0, Math.min(reach.left * widthFactor, freeTo(regions[i], 'before')) - padX),
+                                right: Math.max(0, Math.min(reach.right * widthFactor, freeTo(regions[i], 'after')) - padX),
                                 down: Math.max(0, reach.down * heightFactor - padY),
+                            };
+                        };
+                        // The label as it would stand with nothing beside it, so what was taken off the text goes back into it.
+                        const plainOf = (region: TranslatedRegion, i: number): Partial<LabelInput> | undefined => {
+                            if (!region.before && !region.after) return undefined;
+                            const { rect, text, translatedText } = wholeRegion(region), own = scaled[i];
+                            const look = region.look ?? shot.looks[i], reach = reachOf(i);
+                            const left = Math.round(rect.left * widthFactor - padX), width = Math.round((rect.right - rect.left) * widthFactor + padX * 2);
+                            let minLeft = 0, maxRight = imgWidth;
+                            scaled.forEach((other, j) => {
+                                if (j === i || regions[j].lost || own.top >= other.top + other.height || own.top + own.height <= other.top) return;
+                                if (other.left > own.left) maxRight = Math.min(maxRight, other.left - gap);
+                                else minLeft = Math.max(minLeft, other.left + other.width + gap);
+                            });
+                            return {
+                                box: { left, width, top: own.top, height: own.height },
+                                room: { left: Math.max(0, left - minLeft), right: Math.max(0, maxRight - left - width), down: expansionLimits[i].maxExpandDown },
+                                reach: look?.reach && reach && {
+                                    left: Math.max(0, (look.reach.left - region.rect.left + rect.left) * widthFactor - padX),
+                                    right: Math.max(0, (look.reach.right - rect.right + region.rect.right) * widthFactor - padX),
+                                    down: reach.down,
+                                },
+                                ...(hasTakenOff(region) ? { text: translatedText, source: text } : {}),
                             };
                         };
                         const kept = layoutMemory.current;
                         if (kept.font !== labelFont || !liveMode) kept.labels.clear();
                         kept.font = labelFont;
-                        const layouts = layoutLabels(regions.map((region, i) => ({
+                        const spareOf = (region: TranslatedRegion) => {
+                            const { rect } = wholeRegion(region);
+                            return Math.max(0, (rect.right - rect.left - region.rect.right + region.rect.left) * widthFactor);
+                        };
+                        const layouts = layoutLabels(regions.map((region, i): LabelInput => ({
                             box: scaled[i],
                             text: region.translatedText || region.text,
                             source: region.text,
                             lineCount: regionLineCount(region),
                             rowsAlign: region.alignment,
+                            beside: region.before?.text ? 'left' : region.after?.text ? 'right' : undefined,
+                            spare: spareOf(region),
+                            plain: plainOf(region, i),
                             lineHeight: regionLineHeight(region) * heightFactor,
                             room: {
                                 left: expansionLimits[i].maxExpandLeft,
@@ -1367,13 +1405,21 @@ export const TranslatedTextOverlay: VFC<{
                             return spot;
                         };
 
+                        const panelBeside = (index: number, side: -1 | 1) => {
+                            const reach = allowLabelGrowth ? null : reachOf(index), own = layouts[index], box = scaled[index], { rect } = regions[index];
+                            if (own.plain) return 0;
+                            const wall = side > 0 ? rect.right * widthFactor + freeTo(regions[index], 'after') - own.left - own.width
+                                : own.left - rect.left * widthFactor + freeTo(regions[index], 'before');
+                            const panel = !reach ? GLASS_PAD : side > 0 ? reach.right - (own.left + own.width - box.left - box.width) : reach.left - (box.left - own.left);
+                            return Math.max(0, Math.min(panel, wall));
+                        };
                         // Text must not touch the line around its glass, so the plate takes a little room beside it where there is some.
                         const widerBy = (index: number, side: -1 | 1) => layouts.reduce((most, other, j) => {
                             const own = layouts[index];
                             if (j === index || !other.lines.length || other.top >= own.top + own.height || other.top + other.height <= own.top) return most;
                             const apart = side > 0 ? other.left - own.left - own.width : own.left - other.left - other.width;
                             return apart < -own.width / 2 ? most : Math.max(0, Math.min(most, apart / 2));
-                        }, GLASS_PAD);
+                        }, Math.min(GLASS_PAD, panelBeside(index, side)));
 
                         return regions.map((region, index) => {
                             const layout = layouts[index];

@@ -2,6 +2,8 @@ import { call } from "@decky/api";
 import { logger } from "./Logger";
 import { rowInk } from "./LabelLook";
 import { latinRowBesideNative } from "./LiveLabels";
+import { takenOff, wholeRegion } from "./Beside";
+import type { Beside } from "./Beside";
 
 export interface ErrorResponse {
     error: string;
@@ -65,6 +67,9 @@ export interface TextRegion {
     angle?: number;  // degrees clockwise the text is turned around the centre of rect
     block?: number;  // the OCR's own text block: lines with the same number belong together
     rubyRoom?: number;  // height the reading aids over this row took
+    before?: Beside;  // what the game draws left of the text
+    after?: Beside;
+    joined?: boolean;  // holds a count that was read apart, because its translation does
 }
 
 export function regionLineCount(region: TextRegion): number {
@@ -135,6 +140,7 @@ function isRunningText(text: string): boolean {
     return t.split(/\s+/).length >= 3 || (UNSPACED_SCRIPTS.test(t) && [...t].length >= 8);
 }
 
+const HAS_LETTERS = /\p{L}/u;
 const SENTENCE_STOP = /[.!?:;\u2026\u3002\uFF01\uFF1F\u300D\u300F\u00BB"\u201D]$/u;
 
 // A row of running text that stops mid-sentence goes on in the row under it, which then starts with a small letter.
@@ -317,6 +323,9 @@ export class TextRecognizer {
                 const yCenterB = (rb.rect.top + rb.rect.bottom) / 2;
                 if (Math.abs(yCenterA - yCenterB) > 0.5 * medianH) continue;
                 if (tiltsApart(ra, rb)) continue;
+                // A key or a count that the game keeps stands between them.
+                const [left, right] = ra.rect.left <= rb.rect.left ? [ra, rb] : [rb, ra];
+                if (left.after?.text || right.before?.text) continue;
 
                 const hA = ra.rect.bottom - ra.rect.top;
                 const hB = rb.rect.bottom - rb.rect.top;
@@ -378,6 +387,10 @@ export class TextRecognizer {
                 const rubyRoom = la.rubyRoom ?? (HAN.test(la.text) ? 0 : lb.rubyRoom ?? 0);
                 const vertGap = Math.max(0, lb.rect.top - la.rect.bottom - rubyRoom);
                 if (vertGap > gapLimit) continue;
+                // A bare number over or under a caption is a value the game shows, not a row of its text.
+                if ((!HAS_LETTERS.test(la.text) && !isRunningText(lb.text)) || (!HAS_LETTERS.test(lb.text) && !isRunningText(la.text))) continue;
+                // A row that opens with an icon or a count is an item of its own, and one that closes with it has ended.
+                if (lb.before?.text || la.after?.text) continue;
                 if (tiltsApart(la, lb)) continue;
                 // A logo row over a native caption would be drawn again as text, and read differently at every pass.
                 if (this.latinIsDecor && !runsOn && latinRowBesideNative(la.text, lb.text)) continue;
@@ -556,6 +569,15 @@ export class TextRecognizer {
                     return yCenterA - yCenterB;
                 });
 
+            if (direction === "vertical") {
+                // Rows that start under the key of the first one leave it no place of its own, so it goes back into the text.
+                const end = sorted.length - 1;
+                const first = takenOff(sorted[0], 'before'), last = takenOff(sorted[end], 'after');
+                const left = Math.min(...sorted.map(r => r.rect.left)), right = Math.max(...sorted.map(r => r.rect.right));
+                if (first && left < sorted[0].rect.left - Math.max(1, first.gap)) sorted[0] = wholeRegion(sorted[0]);
+                if (last && right > sorted[end].rect.right + Math.max(1, last.gap)) sorted[end] = wholeRegion(sorted[end]);
+            }
+
             let combinedText = sorted[0].text;
             let combinedTranslatedText = sorted[0].translatedText ?? null;
             let combinedRect = { ...sorted[0].rect };
@@ -622,6 +644,13 @@ export class TextRecognizer {
             };
             if (combinedTranslatedText !== null) {
                 result.translatedText = combinedTranslatedText;
+            }
+            for (const side of ['before', 'after'] as const) {
+                const inset = (r: TextRegion) => side === 'before' ? r.rect.left - combinedRect.left : combinedRect.right - r.rect.right;
+                const things = sorted.filter(r => r[side]).map(r => ({ ...r[side]!, gap: r[side]!.gap - inset(r) }));
+                const read = things.find(t => t.text);
+                const gap = Math.min(...things.filter(t => t === read || t.gap >= 1).map(t => t.gap));
+                if (read || gap < Infinity) result[side] = { ...read, gap: Math.max(0, gap) };
             }
             const rubyRoom = Math.max(...sorted.map(r => r.rubyRoom ?? 0));
             if (rubyRoom) result.rubyRoom = rubyRoom;
@@ -848,7 +877,8 @@ export class TextRecognizer {
         logger.debug('TextRecognizer', `Filtering untranslatable text from ${regions.length} regions`);
 
         return regions.filter(region => {
-            const text = region.text.trim();
+            // A short caption is told from noise by the key or the count it was read with.
+            const text = [region.before?.text, region.text, region.after?.text].filter(Boolean).join(' ').trim();
 
             if (!text) return false;
 

@@ -2,7 +2,8 @@
 # controller glyphs and short option lists off before translation so they cache and translate as units.
 
 import re
-from typing import List, Tuple
+import unicodedata
+from typing import Dict, List, Optional, Tuple
 
 _BLANK_RUN = re.compile(r"\n(?:[ \t]*\n)+")
 _TRAILING_SPACES = re.compile(r"[ \t]+\n")
@@ -222,6 +223,60 @@ def split_units(text: str, language: str) -> Tuple[str, List[str]]:
     glyph, core = split_glyph(text, language)
     units = split_option_list(core) or [core]
     return glyph, units
+
+
+# Counts the recognition set apart from a caption, by the side they stand on.
+def _counts(region: Dict) -> Dict[str, Dict]:
+    return {side: region[side] for side in ("before", "after") if (region.get(side) or {}).get("count")}
+
+
+def asked_text(region: Dict) -> str:
+    """The text a region is translated by: a count goes along with its caption, for the words can depend on it."""
+    counts = _counts(region)
+    return " ".join(part for part in (counts.get("before", {}).get("text"), region["text"], counts.get("after", {}).get("text")) if part)
+
+
+def _bare(text: str) -> str:
+    return re.sub(r"[^\w+%$/]", "", unicodedata.normalize("NFKC", text)).casefold()
+
+
+_FIRST_NUMBER = re.compile(r"^[\[(]?(\d[\d.,/:]*)[%\])）]*")
+_LAST_NUMBER = re.compile(r"(?<![\d.,])[\[(（<]?[+x×]?(\d[\d.,/:]*)[%\])）>]*$")
+
+
+def _without_count(translation: str, count: str, side: str) -> Optional[str]:
+    """The translation without the count, None when the count is no longer at that edge."""
+    first = side == "before"
+    rows = translation.split("\n")
+    words = rows[0 if first else -1].split(" ")
+    word = words[0 if first else -1]
+    rest = ""
+    if _bare(word) != _bare(count) or not _bare(count):
+        # Written without a space, or with its sign on the other side.
+        number = (_FIRST_NUMBER.match if first else _LAST_NUMBER.search)(word)
+        if not number or _bare(number[1]) != _bare(re.sub(r"[^\d/.,:]", "", count)):
+            return None
+        rest = word[number.end():] if first else word[:number.start()]
+    words = [rest, *words[1:]] if first else [*words[:-1], rest]
+    rows[0 if first else -1] = " ".join(w for w in words if w)
+    return "\n".join(row for row in rows if row.strip()).strip() or None
+
+
+def settle(region: Dict, translation: str) -> Dict:
+    """The region with its translation. A count still at its edge is left to the game, one the translator moved goes back into the label."""
+    caption = translation
+    counts = _counts(region)
+    for side, count in counts.items():
+        # The outermost number goes first.
+        for number in count["text"].split()[::1 if side == "before" else -1]:
+            caption = caption and _without_count(caption, number, side)
+    if caption:
+        return {**region, "translatedText": finalize(region["text"], caption) if counts else caption}
+    rect = dict(region["rect"])
+    rect["left"] = min(rect["left"], counts.get("before", rect)["left"])
+    rect["right"] = max(rect["right"], counts.get("after", rect)["right"])
+    kept = {k: v for k, v in region.items() if k not in counts}
+    return {**kept, "text": asked_text(region), "rect": rect, "translatedText": translation, "joined": True}
 
 
 def assemble(glyph: str, units: List[str], translations: List[str]) -> str:

@@ -336,14 +336,14 @@ class ChromeScreenAIProvider(OCRProvider):
             scripts = language_scripts(language)
             self._apply_light(self._light_wanted and scripts is not None and scripts <= _LIGHT_MODEL_SCRIPTS)
             # In a thread, because the plugin answers no other call while its loop waits for a read.
-            result = await asyncio.to_thread(self._recognize_via_worker, image_data, source_path)
+            result = await asyncio.to_thread(self._recognize_via_worker, image_data, source_path, language)
             if result is not None:
                 return result
             logger.warning("Chrome Screen AI worker unavailable, falling back to oneshot")
 
-        return await asyncio.to_thread(self._recognize_oneshot, image_data)
+        return await asyncio.to_thread(self._recognize_oneshot, image_data, language)
 
-    def _recognize_via_worker(self, image_data: bytes, source_path: str = None) -> Optional[List[TextRegion]]:
+    def _recognize_via_worker(self, image_data: bytes, source_path: str = None, language: str = "auto") -> Optional[List[TextRegion]]:
         if not self._is_worker_alive():
             if not self.start_worker():
                 return None
@@ -358,7 +358,7 @@ class ChromeScreenAIProvider(OCRProvider):
                 with open(temp_path, 'wb') as f:
                     f.write(image_data)
 
-            request = {"type": "recognize", "image_path": temp_path}
+            request = {"type": "recognize", "image_path": temp_path, "language": language}
             start = time.time()
             with self._worker_lock:
                 if self._worker_proc is None or self._worker_proc.poll() is not None:
@@ -397,6 +397,8 @@ class ChromeScreenAIProvider(OCRProvider):
                     is_dialog=r.get("is_dialog", False),
                     angle=r.get("angle"),
                     block=r.get("block"),
+                    before=r.get("before"),
+                    after=r.get("after"),
                 ))
             logger.debug(f"Chrome Screen AI (worker): {len(regions)} regions in {elapsed:.2f}s")
             return regions
@@ -432,7 +434,7 @@ class ChromeScreenAIProvider(OCRProvider):
 
             cmd = [
                 self._python_path, '-S', self._subprocess_script,
-                temp_path, self._model_dir, str(self._min_confidence),
+                temp_path, self._model_dir, str(self._min_confidence), language,
             ]
             result = subprocess.run(
                 cmd, capture_output=True, text=True,
@@ -467,6 +469,8 @@ class ChromeScreenAIProvider(OCRProvider):
                     is_dialog=r.get("is_dialog", False),
                     angle=r.get("angle"),
                     block=r.get("block"),
+                    before=r.get("before"),
+                    after=r.get("after"),
                 ))
             logger.debug(f"Chrome Screen AI: {len(regions)} regions in {elapsed:.2f}s")
             return regions

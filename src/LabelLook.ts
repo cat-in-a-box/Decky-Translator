@@ -33,6 +33,9 @@ export interface LabelInput {
     source: string;         // what OCR read there
     lineCount: number;      // screen lines the source took
     rowsAlign?: LabelAlign; // the edge the source's own rows share
+    beside?: 'left' | 'right';  // the side where the game's own key or count stands
+    spare?: number;         // width that key or count takes in the source row
+    plain?: Partial<LabelInput>;  // the label set over the things beside it, for a text that has no room next to them
     lineHeight: number;     // height of one source line in overlay px
     room: { left: number; right: number; down: number };  // free space up to the neighbours and the screen edge
     reach?: Reach | null;   // the text's own background around the box, in overlay px
@@ -59,6 +62,7 @@ export interface LabelLayout {
     lean?: boolean;         // gave up its edge or its centre for the room on one side
     cut?: boolean;          // the end of the text is missing
     tooLong?: boolean;      // the text does not fit its background at a readable size
+    plain?: boolean;        // set over the things beside it
 }
 
 // How a text is set into a background that has no room for it.
@@ -113,6 +117,7 @@ const WIDTH_STEPS = [0.25, 0.5, 0.75, 1];
 // Without the user's say-so a label may still widen this much before its text gets too small to read.
 const QUIET_GROW_SHARE = 0.6;
 const QUIET_GROW_PX = 16;
+const SPARE_GROW_SHARE = 0.12;
 const COLUMN_EDGE_PX = 3;
 // Rows of one list stand within a few rows of each other, icon rows the furthest. Equal edges across the screen are chance.
 const LIST_REACH_ROWS = 8;
@@ -318,7 +323,8 @@ const isPhrase = (s: string) => (UNSPACED.test(s) ? s.replace(/\s/g, '').length 
 
 // Labels follow the layout they replace: a column that shares an edge keeps it, a paragraph starts at its left.
 function sourceAlign(i: number, labels: LabelInput[], bounds: { width: number }): LabelAlign {
-    const own = labels[i].rowsAlign;
+    const { rowsAlign: own, beside } = labels[i];
+    if (beside === 'left') return 'left';
     if (own) return own;
     const b = labels[i].box;
     let left = 0, centre = 0, right = 0, both = 0, leftOff = 0, centreOff = 0, listed = false;
@@ -336,6 +342,8 @@ function sourceAlign(i: number, labels: LabelInput[], bounds: { width: number })
             if (Math.max(o.top - b.top - b.height, b.top - o.top - o.height) <= LIST_REACH_ROWS * Math.min(b.height / labels[i].lineCount, o.height / labels[j].lineCount)) listed = true;
         }
     }
+    // The text stays next to the key after it, unless it belongs to a column that starts on the left.
+    if (beside === 'right') return left > 0 && left >= right ? 'left' : 'right';
     // Rows of nearly one width share an edge and a middle at once. In a list the fit that is closer by a pixel is the one the game set.
     const leftFitsBetter = listed && left === both && centre === both && centreOff - leftOff >= both;
     if ((left > centre || leftFitsBetter) && left >= right) return 'left';
@@ -387,6 +395,34 @@ function setInside(l: LabelInput, now: LabelLayout, base: number, align: LabelAl
         if (o) return { ...o, tooLong: true };
     }
     return { ...now, tooLong: true };
+}
+
+const ROOMY_SHARE = 0.8;
+const LEAST_SHARE = 0.62;
+const isRoomy = (o: LabelLayout, base: number) => !o.cut && o.fontSize >= ROOMY_SHARE * base;
+
+// A label between things of the game that is cut or small as it stands: narrower letters first, then a shorter wording.
+function squeezeBeside(l: LabelInput, now: LabelLayout, base: number, align: LabelAlign, opts: LayoutOptions, blocks: LabelBox[]): LabelLayout {
+    let best = now;
+    for (const text of [l.text, ...(l.shorter ?? [])]) {
+        for (const way of text === l.text ? SQUEEZES : [AS_IS, ...SQUEEZES]) {
+            const o = setLabel({ ...l, text }, base, align, opts, true, blocks, way)!;
+            if (!o.cut && (best.cut || isRoomy(o, base) || o.fontSize > best.fontSize * 1.05)) best = o;
+            if (isRoomy(best, base)) return text === l.text ? best : { ...best, tooLong: true };
+        }
+    }
+    return { ...best, tooLong: true };
+}
+
+// The last resort: over the things beside it, as if nothing stood there. null when that is no better.
+function setOver(i: number, labels: LabelInput[], now: LabelLayout, base: number, opts: LayoutOptions, blocks: LabelBox[]): LabelLayout | null {
+    const l: LabelInput = { ...labels[i], beside: undefined, spare: 0, ...labels[i].plain };
+    const align = opts.align === 'auto' ? sourceAlign(i, labels.map((m, j) => (j === i ? l : m)), opts.bounds) : opts.align;
+    let o = layoutOne(l, base, align, opts, blocks);
+    if (!opts.grow && l.reach && standsOutside(o, l)) o = setInside(l, o, base, align, opts, blocks);
+    for (const way of SQUEEZES) if (o.cut) o = setLabel(l, base, align, opts, true, blocks, way)!;
+    const better = now.cut ? !o.cut || o.fontSize > 1.12 * now.fontSize : !o.cut && o.fontSize > 1.12 * now.fontSize;
+    return better ? { ...o, plain: true, tooLong: true } : null;
 }
 
 function setLabel(l: LabelInput, base: number, align: LabelAlign, opts: LayoutOptions, force: boolean, blocks: LabelBox[], way: Squeeze = AS_IS): LabelLayout | null {
@@ -452,7 +488,9 @@ function setLabel(l: LabelInput, base: number, align: LabelAlign, opts: LayoutOp
         : Math.min(l.room.left, l.room.right);
     // Text that runs down the screen is one letter wide, which says nothing about the room a row of words needs.
     const upright = H0 > 2.5 * W0 && (l.lineCount <= 1 || l.lineCount * l.lineHeight * 1.35 < 0.6 * H0);
-    const extraW = Math.max(0, opts.grow || upright ? sideRoom : Math.min(sideRoom, W0 * QUIET_GROW_SHARE + QUIET_GROW_PX));
+    // A key beside the text takes away room that the label would have with it inside.
+    const quietGrow = W0 * (QUIET_GROW_SHARE + (l.spare ? SPARE_GROW_SHARE : 0)) + QUIET_GROW_PX + (l.spare ?? 0);
+    const extraW = Math.max(0, opts.grow || upright ? sideRoom : Math.min(sideRoom, quietGrow));
     const lineStep = base * leading;
     const extraH = Math.max(0, Math.min(l.room.down, lineStep * (opts.grow ? 3 : 1.2)));
     const maxW = W0 + extraW;
@@ -619,7 +657,7 @@ export function layoutLabels(labels: LabelInput[], opts: LayoutOptions): LabelLa
     seen.forEach((i, k) => { shared[i] = clamp(sizes[k] * opts.fontScale); });
     const aligns = labels.map((_, i) => opts.align === 'auto' ? sourceAlign(i, labels, opts.bounds) : opts.align);
     const made = labels.map((l, i) => JSON.stringify([l.text, l.source, l.box, l.lineCount, l.lineHeight, !!l.fixed,
-        shared[i], aligns[i], opts.grow, opts.bounds, l.reach ?? null, l.shorter ?? null]));
+        shared[i], aligns[i], opts.grow, opts.bounds, l.reach ?? null, l.shorter ?? null, l.beside, l.spare, l.plain]));
     const tight = trimPads(labels);
     // A grown label must stay off every other label's place, not only off those beside it or under it.
     const blocksFor = (i: number, plates?: LabelLayout[]): LabelBox[] => {
@@ -672,6 +710,13 @@ export function layoutLabels(labels: LabelInput[], opts: LayoutOptions): LabelLa
         const inside = setInside(l, out[i], shared[i], aligns[i], opts, blocksFor(i, out));
         out = out.slice();
         out[i] = inside;
+    });
+    labels.forEach((l, i) => {
+        if (!l.plain || l.hidden || l.fixed || isRoomy(out[i], shared[i])) return;
+        const set = squeezeBeside(l, out[i], shared[i], aligns[i], opts, blocksFor(i, out));
+        const tight = set.cut || set.fontSize < LEAST_SHARE * shared[i];
+        out = out.slice();
+        out[i] = (tight && setOver(i, labels, set, shared[i], opts, blocksFor(i, out))) || set;
     });
     if (memory) {
         const next: LayoutMemory = new Map();

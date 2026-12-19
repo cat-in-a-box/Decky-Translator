@@ -1,7 +1,10 @@
 // Live-mode label logic with no Decky imports, so the same code runs under plain node in replay tests.
 
+import type { TextRegion } from "./TextRecognizer";
 import type { TranslatedRegion } from "./TextTranslator";
 import type { Backdrop, LabelLook, Rgb } from "./LabelLook";
+import { hasTakenOff, takenOff, wholeRegion } from "./Beside";
+import type { Beside, Side } from "./Beside";
 
 type Rect = TranslatedRegion['rect'];
 type FrameDims = { width: number; height: number };
@@ -280,6 +283,68 @@ const edged = (p: TranslatedRegion, text: string) => gainedNumber(p, text) ?? lo
 // OCR misses a small number beside a caption far more often than it invents one.
 const NUMBER_MISSES = 3;
 
+// The text of `whole` is that of `bare` plus what stands beside it: one read set the key or the count apart, the other did not.
+function holdsBoth(whole: TranslatedRegion, bare: TranslatedRegion): boolean {
+    const before = takenOff(bare, 'before'), after = takenOff(bare, 'after');
+    if ((!before && !after) || hasTakenOff(whole)) return false;
+    const long = normalizeForMatch(whole.text), short = normalizeForMatch(bare.text);
+    // An icon is read as another letter or two each time.
+    const most = normalizeForMatch(`${before?.text ?? ''}${after?.text ?? ''}`).length + 2;
+    if (short.length < 2 || long.length < short.length || long.length - short.length > most) return false;
+    return (!!before && long.endsWith(short)) || (!!after && long.startsWith(short));
+}
+
+const withoutNumbers = (s: string): string => normalizeForMatch(s.replace(NUMBER, ''));
+
+// A read that missed the key its label knows, as if it had been set apart there too.
+function asBare(n: TranslatedRegion, p: TranslatedRegion): TranslatedRegion {
+    const was = wholeRegion(p).rect;
+    return {
+        ...n,
+        text: p.text,
+        rect: { ...n.rect, left: n.rect.left + p.rect.left - was.left, right: n.rect.right + p.rect.right - was.right },
+        before: p.before,
+        after: p.after,
+    };
+}
+
+// A label that had the key or the count in its text gives it up, null when its translation does not show it at that edge.
+function givesUp(p: TranslatedRegion, n: TranslatedRegion): TranslatedRegion | null {
+    const at = p.text.indexOf(n.text);
+    if (at < 0) return null;
+    const first = p.text.slice(0, at).trim(), last = p.text.slice(at + n.text.length).trim();
+    let shown = p.translatedText;
+    if (first) {
+        if (!shown.startsWith(`${first} `)) return null;
+        shown = shown.slice(first.length).trim();
+    }
+    if (last) {
+        if (!shown.endsWith(` ${last}`)) return null;
+        shown = shown.slice(0, -last.length).trim();
+    }
+    return shown ? { ...p, text: n.text, translatedText: shown, silent: translationAddsNothing(n.text, shown) } : null;
+}
+
+// A moved label takes the walls of the new read, but a key it knows stays known when that read has none.
+function thingAfterMove(p: TranslatedRegion, n: TranslatedRegion, side: Side): Beside | undefined {
+    const known = p[side], now = n[side];
+    if (now?.text || !known?.text) return now;
+    const dx = side === 'before' ? n.rect.left - p.rect.left : n.rect.right - p.rect.right;
+    return { ...known, gap: now?.gap ?? known.gap, left: known.left! + dx, right: known.right! + dx };
+}
+
+// The translator can move a count into the sentence, and then the label holds it. The next read sets it apart again, which would look like another text.
+export function rejoinReads<T extends TextRegion>(reads: T[], shown: TranslatedRegion[]): T[] {
+    const joined = shown.filter(p => p.joined);
+    if (!joined.length) return reads;
+    return reads.map(n => {
+        const whole = wholeRegion(n, 'counts');
+        if (whole === n) return n;
+        const same = joined.some(p => rectIoU(p.rect, whole.rect) >= 0.5 && withoutNumbers(p.text) === withoutNumbers(whole.text));
+        return same ? { ...whole, joined: true } : n;
+    });
+}
+
 const NON_LATIN_LANGUAGE = /^(ja|ko|zh|th|ar|he|hi)/;
 const NATIVE_LETTER = /[^\p{Script=Latin}\P{L}]/u;
 
@@ -376,16 +441,17 @@ export function reconcileLiveRegions(input: ReconcileInput) {
     const freshSet = new Set<TranslatedRegion>();
     const keptUnread: TranslatedRegion[] = [];
     const body = input.latinIsDecor ? withoutLatinRows : (s: string) => s;
-    for (const n of next) {
+    let replaced = 0;
+    for (let n of next) {
         let bestIdx = -1;
         let bestScore = 0;
         for (let i = 0; i < prev.length; i++) {
             if (usedPrev.has(i)) continue;
             const p = prev[i];
             if (!p.translatedText || p.carried) continue;
-            const overlap = rectIoU(p.rect, n.rect);
+            const overlap = Math.max(rectIoU(p.rect, n.rect), rectIoU(wholeRegion(p).rect, wholeRegion(n).rect));
             if (overlap < 0.5 && !(p.adrift && near(p.rect, n.rect))) continue;
-            if (!sameText(body(p.text), body(n.text)) && !ticked(p, n.text) && !edged(p, n.text)) continue;
+            if (!sameText(body(p.text), body(n.text)) && !holdsBoth(n, p) && !holdsBoth(p, n) && !ticked(p, n.text) && !edged(p, n.text)) continue;
             const score = overlap + textSimilarity(body(p.text), body(n.text));
             if (score > bestScore) {
                 bestScore = score;
@@ -399,7 +465,22 @@ export function reconcileLiveRegions(input: ReconcileInput) {
             continue;
         }
         usedPrev.add(bestIdx);
-        const before = prev[bestIdx];
+        let before = prev[bestIdx];
+        // The first read to tell the key from the text settles it, and a later one that does not changes nothing.
+        const learned = hasTakenOff(n) && !hasTakenOff(before);
+        if (learned && holdsBoth(before, n) && normalizeForMatch(before.text) !== normalizeForMatch(n.text)) {
+            const bare = givesUp(before, n);
+            if (!bare) {
+                const added = ink ? { ...n, tracked: isTracked(n.liveId, ink), unseen: helperSaw(n.liveId, ink) ? undefined : true } : n;
+                freshSet.add(added);
+                merged.push(added);
+                replaced++;
+                continue;
+            }
+            before = bare;
+        } else if (n.text.length > before.text.length && holdsBoth(n, before)) {
+            n = asBare(n, before);
+        }
         const numberMisses = (before.numberMisses ?? 0) + 1;
         const held = numberMisses < NUMBER_MISSES && !!lostNumber(before, n.text);
         const edge = held ? null : edged(before, n.text);
@@ -409,7 +490,7 @@ export function reconcileLiveRegions(input: ReconcileInput) {
         // A label that keeps its number keeps the box that covers it.
         const off = !!ink && !held && !samePlace(p.rect, n.rect);
         // A label whose text gained or lost a number goes where the new text is, so the number is not shown twice.
-        const moved = off && (!!edge || !input.steadyBox || boxWentElsewhere(p.rect, n.rect) || (!!p.reread && samePlace(p.reread, n.rect)));
+        const moved = learned || off && (!!edge || !input.steadyBox || boxWentElsewhere(p.rect, n.rect) || (!!p.reread && samePlace(p.reread, n.rect)));
         const reread = off && !moved ? n.rect : undefined;
         const missing = !!ink && (p.lostAt !== undefined || labelTextGone(p, ink) === true);
         // The helper has now seen this text, so the label takes the strokes of this read.
@@ -429,9 +510,13 @@ export function reconcileLiveRegions(input: ReconcileInput) {
             continue;
         }
         restored++;
+        // A box that shrank off the key beside the text leaves the key's letter behind.
+        const bare = moved && p.text !== n.text ? givesUp(p, n) : null;
         const taken = {
-            ...p,
+            ...(bare ?? p),
             rect: moved ? n.rect : p.rect,
+            before: moved ? thingAfterMove(p, n, 'before') : p.before,
+            after: moved ? thingAfterMove(p, n, 'after') : p.after,
             liveId: n.liveId,
             tracked: isTracked(n.liveId, ink),
             pending: false,
@@ -449,7 +534,7 @@ export function reconcileLiveRegions(input: ReconcileInput) {
         merged.push(taken);
     }
 
-    let dropped = 0;
+    let dropped = replaced;
     const doubtful = new Set<TranslatedRegion>();
     const renumberedBefore = new Set<TranslatedRegion>();
     const renumbered = new Set<TranslatedRegion>();

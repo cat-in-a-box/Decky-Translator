@@ -10,10 +10,11 @@ import { ImageState, shorterKey } from "./Overlay";
 import { RECOGNIZING } from "./StatusTab";
 import type { ControlKeys } from "./StatusTab";
 import {
-    LiveDebug, LiveOcrPacer, applyLabelInk, applyLabelLooks, keepLabelKeys, latinRowsAreDecor, livePacingFor, reconcileLiveRegions, toBackdrop,
+    LiveDebug, LiveOcrPacer, applyLabelInk, applyLabelLooks, keepLabelKeys, latinRowsAreDecor, livePacingFor, reconcileLiveRegions, rejoinReads, toBackdrop,
     toLabelLooks, toLabelPercents, translationAddsNothing,
 } from "./LiveLabels";
 import type { BackdropWire, LabelLooks, LabelLooksWire, LabelPercents, LabelSides } from "./LiveLabels";
+import { hasTakenOff, wholeRegion } from "./Beside";
 import { MIN_LABEL_OPACITY } from "./LabelLook";
 import type { Backdrop, LabelStyle } from "./LabelLook";
 import { logger } from "./Logger";
@@ -324,6 +325,10 @@ export class GameTranslatorLogic {
     setHideIdenticalTranslations = (enabled: boolean): void => {
         this.hideIdenticalTranslations = enabled;
     }
+
+    // Once its icon or count is left to the game, a name or a unit often reads the same in both languages. Its place stays taken.
+    private hideNamesBesideIcons = (regions: TranslatedRegion[]): TranslatedRegion[] =>
+        regions.map(r => (hasTakenOff(r) && translationAddsNothing(r.text, r.translatedText) ? { ...r, silent: true } : r));
 
     setShorterTranslations = (enabled: boolean): void => {
         this.shorterTranslations = enabled;
@@ -1006,7 +1011,7 @@ export class GameTranslatorLogic {
             if (runId !== this.liveLoopRunId) return false;
 
             const prev = this.imageState.getRegions();
-            const reads = textRegions.map(r => ({ ...r, liveId: ++this.liveLabelSeq })) as TranslatedRegion[];
+            const reads = rejoinReads(textRegions, prev).map(r => ({ ...r, liveId: ++this.liveLabelSeq })) as TranslatedRegion[];
             // The helper takes the strokes of the new reads from the frame it just captured and says which labels still show.
             const ink = await this.syncLiveLabels([...reads, ...prev]);
             if (runId !== this.liveLoopRunId) return false;
@@ -1274,6 +1279,7 @@ export class GameTranslatorLogic {
                     logger.debug('Translator', 'Translation cancelled after translation step');
                     return;
                 }
+                translatedRegions = this.hideNamesBesideIcons(translatedRegions);
                 logger.info('Translator', `Translation complete: ${translatedRegions.length} regions`);
 
                 if (this.hideIdenticalTranslations) {
@@ -1360,7 +1366,7 @@ export class GameTranslatorLogic {
             await new Promise(resolve => setTimeout(resolve, RETRY_NOTICE_MS));
             if (isCancelled()) return;
 
-            await this.textTranslator.evictCached(shot.regions.map(r => r.text));
+            await this.textTranslator.evictCached(shot.regions.map(r => wholeRegion(r, 'counts').text));
             this.forgetShorter();
             const regions = viaOcr ? await this.textRecognizer.recognizeText(shot.image) : shot.regions;
             if (isCancelled()) return;
@@ -1370,7 +1376,7 @@ export class GameTranslatorLogic {
                 return;
             }
 
-            let translated = await this.textTranslator.translateText(regions, true);
+            let translated = this.hideNamesBesideIcons(await this.textTranslator.translateText(regions, true));
             if (isCancelled()) return;
             if (this.hideIdenticalTranslations) {
                 translated = translated.filter(r =>

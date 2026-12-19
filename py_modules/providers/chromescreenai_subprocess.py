@@ -3,7 +3,7 @@
 Subprocess OCR runner for Chrome Screen AI. Loads libchromescreenai.so via
 ctypes, with the same JSON-line protocol used by rapidocr_subprocess.py.
 
-  Oneshot: python chromescreenai_subprocess.py <image> <model_dir> <min_conf>
+  Oneshot: python chromescreenai_subprocess.py <image> <model_dir> <min_conf> [<language>]
   Worker:  python chromescreenai_subprocess.py --worker
 """
 
@@ -12,6 +12,7 @@ import json
 import math
 import os
 import sys
+import time
 
 
 _WORKER_MODE = '--worker' in sys.argv
@@ -189,13 +190,69 @@ def _load_image_rgba(image_path, max_dim):
     return img.tobytes(), w, h, scale_x, scale_y
 
 
-def _proto_to_regions(proto_bytes, scale_x, scale_y, min_confidence):
+def _caption_reader():
+    try:
+        from providers.caption_pieces import CaptionReader
+        return CaptionReader()
+    except Exception as e:
+        print(f"Keys and icons stay inside the labels: {e}", file=sys.stderr)
+        return None
+
+
+def _is_dialog(text):
+    return len(text) > 15 or any(p in text for p in '.?!,:;"')
+
+
+# Per line None to keep it whole, or the captions in it with what the game draws beside them.
+def _captions_of(lines, reader, frame, language):
+    if reader is None or frame is None:
+        return [None] * len(lines)
+    try:
+        return reader.read(*frame, [{
+            "text": line.utf8_string,
+            "box": (line.bounding_box.x, line.bounding_box.y, line.bounding_box.width, line.bounding_box.height),
+            "angle": (line.bounding_box.angle + 180.0) % 360.0 - 180.0,
+            "words": [{
+                "text": word.utf8_string.strip(),
+                "box": (word.bounding_box.x, word.bounding_box.y, word.bounding_box.width, word.bounding_box.height),
+                "spaced": word.has_space_after,
+                "letters": [(s.bounding_box.x, s.bounding_box.y, s.bounding_box.width, s.bounding_box.height) for s in word.symbols],
+            } for word in line.words if word.utf8_string.strip()],
+        } for line in lines], language, time.monotonic() * 1000)
+    except Exception as e:
+        print(f"Reading keys and icons failed: {e!r}", file=sys.stderr)
+        return [None] * len(lines)
+
+
+def _caption_region(region, caption, scale_x, scale_y):
+    region = dict(region)
+    x0, y0, x1, y1 = caption["box"]
+    if caption["cut"]:
+        region["text"] = caption["text"]
+        region["is_dialog"] = _is_dialog(caption["text"])
+        region["rect"] = {"left": int(round(x0 * scale_x)), "top": int(round(y0 * scale_y)),
+                          "right": int(round(x1 * scale_x)), "bottom": int(round(y1 * scale_y))}
+    rect = region["rect"]
+    # The free room is counted from the label's own box, which can be a little off the box of its words.
+    for side, off in (("before", rect["left"] - x0 * scale_x), ("after", x1 * scale_x - rect["right"])):
+        thing = caption.get(side)
+        if not thing:
+            continue
+        region[side] = {"gap": round(max(0.0, thing["gap"] * scale_x + off), 1)}
+        if thing.get("text"):
+            region[side].update(text=thing["text"], left=int(round(thing["left"] * scale_x)), right=int(round(thing["right"] * scale_x)))
+            region[side].update({k: True for k in ("count", "apart") if thing.get(k)})
+    return region
+
+
+def _proto_to_regions(proto_bytes, scale_x, scale_y, min_confidence, reader=None, frame=None, language=""):
     from providers.chromescreenai_protos.chrome_screen_ai_pb2 import VisualAnnotation
 
     ann = VisualAnnotation()
     ann.ParseFromString(proto_bytes)
 
-    regions = []
+    lines = []
+    whole = []
     for line in ann.lines:
         text = (line.utf8_string or "").strip()
         if not text:
@@ -220,22 +277,26 @@ def _proto_to_regions(proto_bytes, scale_x, scale_y, min_confidence):
         right = int(round((cx + w / 2) * scale_x))
         bottom = int(round((cy + h / 2) * scale_y))
 
-        is_dialog = len(text) > 15 or any(p in text for p in '.?!,:;"')
         region = {
             "text": text,
             "rect": {"left": left, "top": top, "right": right, "bottom": bottom},
             "confidence": confidence,
-            "is_dialog": is_dialog,
+            "is_dialog": _is_dialog(text),
             "block": line.block_id,
         }
         # A smaller tilt keeps both ends of the text inside an upright label.
         if w * math.sin(abs(turn)) >= h / 2:
             region["angle"] = round(angle, 1)
-        regions.append(region)
+        lines.append(line)
+        whole.append(region)
+
+    regions = []
+    for region, captions in zip(whole, _captions_of(lines, reader, frame, language)):
+        regions += [region] if captions is None else [_caption_region(region, c, scale_x, scale_y) for c in captions]
     return regions
 
 
-def run_oneshot(image_path, model_dir, min_confidence):
+def run_oneshot(image_path, model_dir, min_confidence, language=""):
     debug = []
     try:
         debug.append(f"Python: {sys.version}")
@@ -249,7 +310,7 @@ def run_oneshot(image_path, model_dir, min_confidence):
         if proto is None:
             return {"error": "PerformOCR returned null", "regions": [], "debug": debug}
 
-        regions = _proto_to_regions(proto, sx, sy, min_confidence)
+        regions = _proto_to_regions(proto, sx, sy, min_confidence, _caption_reader(), (rgba, w, h), language)
         return {"error": None, "regions": regions, "debug": debug}
 
     except Exception as e:
@@ -269,12 +330,13 @@ def worker_main():
       >>> {"type":"init","model_dir":"...","min_confidence":0.5}
       <<< {"type":"ready","error":null}
 
-      >>> {"type":"recognize","image_path":"/tmp/x.png"}
+      >>> {"type":"recognize","image_path":"/tmp/x.png","language":"ja"}
       <<< {"type":"result","error":null,"regions":[...]}
 
       >>> {"type":"shutdown"}
     """
     engine = None
+    reader = None
     cfg = {"model_dir": "", "min_confidence": 0.5, "light": False}
 
     try:
@@ -301,6 +363,7 @@ def worker_main():
                     engine = ScreenAIEngine(cfg["model_dir"])
                     if cfg["light"]:
                         engine.lib.SetOCRLightMode(True)
+                    reader = _caption_reader()
                     _write_line({"type": "ready", "error": None})
                 except Exception as e:
                     import traceback
@@ -324,7 +387,7 @@ def worker_main():
                     if proto is None:
                         _write_line({"type": "result", "error": "PerformOCR null", "regions": []})
                         continue
-                    regions = _proto_to_regions(proto, sx, sy, cfg["min_confidence"])
+                    regions = _proto_to_regions(proto, sx, sy, cfg["min_confidence"], reader, (rgba, w, h), msg.get("language") or "")
                     _write_line({"type": "result", "error": None, "regions": regions})
                 except Exception as e:
                     import traceback
@@ -363,7 +426,7 @@ def main():
 
     if len(sys.argv) < 4:
         print(json.dumps({
-            "error": "Usage: chromescreenai_subprocess.py <image> <model_dir> <min_confidence>",
+            "error": "Usage: chromescreenai_subprocess.py <image> <model_dir> <min_confidence> [<language>]",
             "regions": [],
         }))
         sys.exit(1)
@@ -371,7 +434,8 @@ def main():
     image_path = sys.argv[1]
     model_dir = sys.argv[2]
     min_confidence = float(sys.argv[3])
-    print(json.dumps(run_oneshot(image_path, model_dir, min_confidence)))
+    language = sys.argv[4] if len(sys.argv) > 4 else ""
+    print(json.dumps(run_oneshot(image_path, model_dir, min_confidence, language)))
 
 
 if __name__ == '__main__':

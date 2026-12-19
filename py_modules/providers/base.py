@@ -80,6 +80,8 @@ class TextRegion:
     line_height: Optional[int] = None  # Height of its letters in image px, when the provider knows
     angle: Optional[float] = None  # Degrees clockwise the text is turned around the centre of rect
     block: Optional[int] = None  # The provider's own text block: lines with the same number belong together
+    before: Optional[Dict] = None  # What the game draws left of the text: free px up to it, and its own text when it was read
+    after: Optional[Dict] = None
 
     def to_dict(self) -> Dict:
         """Convert to dictionary for JSON serialization."""
@@ -101,6 +103,10 @@ class TextRegion:
             d["angle"] = self.angle
         if self.block is not None:
             d["block"] = self.block
+        if self.before is not None:
+            d["before"] = self.before
+        if self.after is not None:
+            d["after"] = self.after
         return d
 
 
