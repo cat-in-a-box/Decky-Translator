@@ -199,11 +199,6 @@ export class GameTranslatorLogic {
                     return;
                 }
                 if (this.imageState.isVisible()) return;
-                if (this.isProcessing) return;
-                if (!this.canStartTranslation()) return;
-
-                // Pause first so the game freezes before the screenshot
-                if (this.pauseGameOnOverlay) this.holdGame('overlay');
                 this.takeScreenshotAndTranslate().catch(err => logger.error('Translator', 'Screenshot failed', err));
             }
         });
@@ -1232,6 +1227,9 @@ export class GameTranslatorLogic {
 
         try {
             this.isProcessing = true;
+
+            // Pause first so the game freezes before the screenshot
+            if (this.pauseGameOnOverlay) this.holdGame('overlay');
 
             // Take screenshot FIRST while screen is clean (no overlay visible)
             const appName = Router.MainRunningApp?.display_name || "";
