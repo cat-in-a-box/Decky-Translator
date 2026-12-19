@@ -1,6 +1,7 @@
 # Cleans up MT output so labels keep the casing and line layout of the on-screen text, and splits
 # controller glyphs and short option lists off before translation so they cache and translate as units.
 
+import html
 import re
 import unicodedata
 from typing import Dict, List, Optional, Tuple
@@ -277,6 +278,30 @@ def settle(region: Dict, translation: str) -> Dict:
     rect["right"] = max(rect["right"], counts.get("after", rect)["right"])
     kept = {k: v for k, v in region.items() if k not in counts}
     return {**kept, "text": asked_text(region), "rect": rect, "translatedText": translation, "joined": True}
+
+
+_MARKED = re.compile(r'<b id="?(\d+)"?>(.*?)</b>', re.S)
+
+
+def marked_text(region: Dict) -> str:
+    """The text as html with the words in colours of their own in tags, which the translator carries along. Empty when it has none."""
+    text = region["text"]
+    out, at = [], 0
+    for n, mark in enumerate(region.get("marks") or []):
+        found = re.compile(r"\s*".join(map(re.escape, mark.split()))).search(text, at) if mark.strip() else None
+        if found:
+            out.append(f'{html.escape(text[at:found.start()], quote=False)}<b id="{n}">{html.escape(found[0], quote=False)}</b>')
+            at = found.end()
+    return "".join(out) + html.escape(text[at:], quote=False) if out else ""
+
+
+def marked_words(answer: str) -> List[str]:
+    """What became of each marked word, an empty string for one that got lost."""
+    found = [(int(n), inner) for n, inner in _MARKED.findall(answer)]
+    words = [""] * (max((n for n, _ in found), default=-1) + 1)
+    for n, inner in found:
+        words[n] = words[n] or html.unescape(re.sub(r"<[^>]*>", "", inner)).strip(" \t\r\n.,;:!?\u3001\u3002")
+    return words
 
 
 def assemble(glyph: str, units: List[str], translations: List[str]) -> str:

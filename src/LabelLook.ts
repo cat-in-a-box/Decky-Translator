@@ -13,6 +13,7 @@ export interface LabelLook {
     bg: Rgb;
     fg: Rgb | null;
     flat: boolean;
+    accents?: Accent[];     // parts of the text that have a colour of their own
     erased?: boolean;       // the letters are gone from the screenshot, so even a flat label needs no plate
     reach?: Reach | null;   // frame px of that background beside and under the text, null where it is not even
 }
@@ -735,6 +736,226 @@ export function layoutLabels(labels: LabelInput[], opts: LayoutOptions): LabelLa
     return out;
 }
 
+// Words of a row that share a colour, as the OCR worker measured them.
+export interface Ink {
+    text: string;
+    colour: Rgb;
+}
+
+// A whole row, the name or number a row starts with, or words inside it.
+export interface Accent {
+    text: string;
+    colour: Rgb;
+    row: number;
+    kind: 'row' | 'head' | 'word';
+}
+
+export const hexRgb = (hex: string): Rgb => [0, 2, 4].map(i => parseInt(hex.slice(i, i + 2), 16)) as Rgb;
+
+const SAME_INK = 11;
+const OWN_HUE = 5;
+const LETTER = /[\p{L}\p{N}]/gu;
+const HEAD_END = /[:\uFF1A]$/;
+const COLON_FIRST = /^[:\uFF1A]/;
+const ROW_NUMBER = /^\W*\d{1,3}[\s.)\]:\u2013\u2014-]*$/;
+
+// Lightness and two axes of hue, 0 to 100, even to the eye.
+function toLab(c: Rgb): Rgb {
+    const [r, g, b] = c.map(linear);
+    const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+    const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+    const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+    return [
+        100 * (0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s),
+        100 * (1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s),
+        100 * (0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s),
+    ];
+}
+
+// Blur makes thin letters paler, so a difference in lightness counts less than one in hue.
+export function inkDistance(a: Rgb, b: Rgb): number {
+    const p = toLab(a), q = toLab(b);
+    return Math.hypot(0.6 * (p[0] - q[0]), 1.6 * (p[1] - q[1]), 1.6 * (p[2] - q[2]));
+}
+
+function hueDistance(a: Rgb, b: Rgb): number {
+    const p = toLab(a), q = toLab(b);
+    return Math.hypot(p[1] - q[1], p[2] - q[2]);
+}
+
+// The colour most letters wear, and the parts that stand out from it. rows: the inks of each source row.
+export function sortInks(rows: Ink[][], source: string): { main: Rgb; accents: Accent[] } | null {
+    const groups: { colour: Rgb; size: number }[] = [];
+    for (const { text, colour } of rows.flat()) {
+        const size = (text.match(LETTER) ?? []).length;
+        if (!size) continue;
+        const group = groups.find(g => inkDistance(g.colour, colour) < SAME_INK);
+        if (!group) {
+            groups.push({ colour, size });
+            continue;
+        }
+        group.colour = group.colour.map((v, c) => (v * group.size + colour[c] * size) / (group.size + size)) as Rgb;
+        group.size += size;
+    }
+    if (!groups.length) return null;
+    const main = groups.reduce((a, b) => (b.size > a.size ? b : a)).colour;
+
+    const prose = isWrappedProse(source);
+    const accents: Accent[] = [];
+    let last: Accent | undefined;
+    rows.forEach((row, i) => row.forEach(({ text, colour }, k) => {
+        const before = last;
+        last = undefined;
+        if (!text.match(LETTER) || inkDistance(colour, main) < SAME_INK) return;
+        // In a wrapped sentence a row in another hue is a phrase, and the translator may move it to another row.
+        const whole = row.length === 1 && !(prose && hueDistance(colour, main) >= OWN_HUE);
+        const head = k === 0 && row.length > 1 && (HEAD_END.test(text) || COLON_FIRST.test(row[1].text) || ROW_NUMBER.test(text));
+        // Inside a row only another hue counts: words that are still fading in or lie over a bright spot are just paler or brighter.
+        if (!whole && !head && hueDistance(colour, main) < OWN_HUE) return;
+        if (before?.kind === 'word' && k === 0 && !head && !whole && inkDistance(before.colour, colour) < SAME_INK) {
+            before.text += `\n${text}`;
+            last = before;
+            return;
+        }
+        last = { text, colour, row: i, kind: whole ? 'row' : head ? 'head' : 'word' };
+        accents.push(last);
+    }));
+    return { main, accents };
+}
+
+// Whether two reads of a text agree on its colours: 'other words' when only the words in them differ, as in a counter that ticked.
+export function sameInks(a: Ink[][], aText: string, b: Ink[][], bText: string): 'yes' | 'other words' | null {
+    const x = sortInks(a, aText), y = sortInks(b, bText);
+    if (!x || !y) return !x && !y ? 'yes' : null;
+    if (inkDistance(x.main, y.main) >= SAME_INK || x.accents.length !== y.accents.length) return null;
+    if (x.accents.some((p, i) => p.kind !== y.accents[i].kind || p.row !== y.accents[i].row || inkDistance(p.colour, y.accents[i].colour) >= SAME_INK)) return null;
+    return x.accents.every((p, i) => p.text === y.accents[i].text) ? 'yes' : 'other words';
+}
+
+const MARKS_MAX = 12;
+
+// Words whose place in the translation only the translator can tell, while numbers are found as they are.
+export function wordsToMark(rows: Ink[][], source: string): string[] {
+    return (sortInks(rows, source)?.accents ?? []).filter(a => a.kind === 'word' && /\p{L}/u.test(a.text)).slice(0, MARKS_MAX).map(a => a.text);
+}
+
+const SEEN_AS = 13;
+
+// The look with the colours the OCR worker found in the words. readAs: the colour the look gave when that text was read.
+export function inkedLook(look: LabelLook, rows: Ink[][] | undefined, source: string, readAs: Rgb | null = look.fg): LabelLook {
+    const inks = look.fg && rows?.length ? sortInks(rows, source) : null;
+    if (!inks || !look.fg) return look;
+    const { main } = inks, isLight = (c: Rgb) => lum(c) >= lum(look.bg);
+    // One of the two took an outline or the scenery for the letters.
+    if (isLight(main) !== isLight(look.fg)) return look;
+    const accents = inks.accents.filter(a => isLight(a.colour) === isLight(main));
+    const near = (c: Rgb) => inkDistance(look.fg!, c) < SEEN_AS;
+    if (!near(main) && !(readAs && near(readAs)) && !accents.some(a => near(a.colour))) return look;
+    // A paler reading of the same hue is only blur.
+    if (!accents.length) return near(main) || hueDistance(main, look.fg) < OWN_HUE ? look : { ...look, fg: main };
+    return { ...look, fg: main, accents };
+}
+
+// A piece of a drawn row, where accent is the index of the one it belongs to.
+export interface InkPart {
+    text: string;
+    accent?: number;
+}
+
+const SPACE = /\s/;
+// Languages write decimals with a point or a comma.
+const squashed = (s: string) => [...s].filter(c => !SPACE.test(c)).map(c => (c === ',' ? '.' : c.toLowerCase().length === c.length ? c.toLowerCase() : c)).join('');
+const bare = (s: string) => squashed(s).replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}%]+$/gu, '');
+const HEAD_OF = /^[^:\uFF1A\n]{1,60}[:\uFF1A]/;
+const NUMBER_OF = /^\W*\d{1,3}[.)\]:]*(?:\s*[-\u2013\u2014](?=\s))?/;
+const STEM_MIN = 4;
+const STEM_MIN_IN_PHRASE = 3;
+const STEM_SHARE = 0.6;
+
+// Where the accents are in the drawn rows. texts: what the rows may have been made of, words: what the translator made of marked words.
+export function inkRows(lines: string[], texts: string[], rowCount: number, accents: Accent[], words: Record<string, string[]> = {}): InkPart[][] {
+    const chars: { row: number; at: number; c: string }[] = [];
+    lines.forEach((line, row) => [...line].reduce((at, c) => {
+        if (!SPACE.test(c)) chars.push({ row, at, c });
+        return at + c.length;
+    }, 0));
+    const flat = squashed(lines.join(' ')), owner = new Map<number, number>();
+    const place = new Map<string, number>();
+    chars.forEach(({ row, at }, i) => place.set(`${row},${at}`, i));
+    // The next character in the row, none across a space.
+    const beside = (i: number, step: -1 | 1): string => {
+        const { row, at, c } = chars[i], k = place.get(`${row},${at + (step < 0 ? -1 : c.length)}`);
+        return k === undefined ? '' : chars[k].c;
+    };
+    const wordEdge = (i: number, step: -1 | 1) => {
+        const { c } = chars[i], next = beside(i, step);
+        if (UNSPACED.test(c) || !/[\p{L}\p{N}]/u.test(c) || !next || UNSPACED.test(next)) return true;
+        // A number inside a version or a clock time is no number of its own.
+        return !/[\p{L}\p{N}]/u.test(next) && !(/\d/.test(c) && /[.,:/]/.test(next) && /\d/.test(beside(i + step, step)));
+    };
+    const claim = (from: number, length: number, accent: number) => {
+        for (let i = from; i < from + length; i++) if (!owner.has(i)) owner.set(i, accent);
+    };
+    const find = (wanted: string, from = 0): number => {
+        for (let i = flat.indexOf(wanted, from); wanted && i >= 0; i = flat.indexOf(wanted, i + 1)) {
+            if (wordEdge(i, -1) && wordEdge(i + wanted.length - 1, 1)) return i;
+        }
+        return -1;
+    };
+    const shown = texts.find(t => squashed(t) === flat)?.split('\n').filter(t => t.trim());
+    const rowStart = (k: number) => squashed(shown!.slice(0, k).join(' ')).length;
+    const sameRows = shown?.length === rowCount;
+    const used = new Map<string, number>();
+    let after = 0;
+    accents.forEach((accent, n) => {
+        if (accent.kind !== 'word' && shown && (sameRows || accent.row === 0)) {
+            const text = shown[accent.row];
+            const part = accent.kind === 'row' ? (sameRows ? text : '') : (ROW_NUMBER.test(accent.text) ? NUMBER_OF : HEAD_OF).exec(text)?.[0] ?? '';
+            if (part) {
+                claim(rowStart(accent.row), squashed(part).length, n);
+                return;
+            }
+        }
+        const time = used.get(accent.text) ?? 0, became = words[accent.text]?.[time] || '';
+        used.set(accent.text, time + 1);
+        for (const wanted of [bare(became), bare(accent.text)]) {
+            const at = find(wanted, after) >= 0 ? find(wanted, after) : find(wanted);
+            if (at < 0) continue;
+            claim(at, wanted.length, n);
+            after = at + wanted.length;
+            return;
+        }
+        // Another engine may have chosen another ending.
+        const long = became.split(/\s+/).map(bare).filter(w => w.length >= STEM_MIN);
+        const least = long.length > 1 ? STEM_MIN_IN_PHRASE : STEM_MIN;
+        const stems = long.map(w => w.slice(0, Math.max(least, Math.ceil(w.length * STEM_SHARE))));
+        const hits = stems.map(stem => {
+            let i = flat.indexOf(stem);
+            while (i >= 0 && (!wordEdge(i, -1) || owner.has(i))) i = flat.indexOf(stem, i + 1);
+            return i;
+        });
+        if (!hits.length || hits.some(i => i < 0)) return;
+        for (const i of hits) {
+            let end = i;
+            while (!wordEdge(end, 1)) end++;
+            claim(i, end - i + 1, n);
+        }
+    });
+    return lines.map((line, row) => {
+        const parts: InkPart[] = [];
+        let at = 0;
+        for (const c of line) {
+            const i = place.get(`${row},${at}`);
+            const last = parts[parts.length - 1];
+            const accent = i === undefined ? last?.accent : owner.get(i);
+            if (last && last.accent === accent) last.text += c;
+            else parts.push(accent === undefined ? { text: c } : { text: c, accent });
+            at += c.length;
+        }
+        return parts;
+    });
+}
+
 const lum = (c: Rgb) => 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
 const css = (c: Rgb) => `rgb(${c.map(v => Math.max(0, Math.min(255, Math.round(v)))).join(',')})`;
 
@@ -753,23 +974,25 @@ function solidPaint(look: LabelLook): { plate: Rgb; text: Rgb } {
     const plate: Rgb = look.flat ? bg : lightText
         ? [bg[0] * 0.55, bg[1] * 0.55, bg[2] * 0.55]
         : [bg[0] + (255 - bg[0]) * 0.45, bg[1] + (255 - bg[1]) * 0.45, bg[2] + (255 - bg[2]) * 0.45];
-    let text: Rgb = fg ?? (lightText ? [255, 255, 255] : [0, 0, 0]);
-    const gap = Math.abs(lum(text) - lum(plate));
-    if (gap < MIN_CONTRAST) {
-        const push = (MIN_CONTRAST - gap + 10) * (lightText ? 1 : -1);
-        const pushed: Rgb = [text[0] + push, text[1] + push, text[2] + push];
-        const clamped = pushed.map(v => Math.max(0, Math.min(255, v))) as Rgb;
-        // A saturated colour runs out of headroom before it reads, while plain white or black always reads.
-        text = Math.abs(lum(clamped) - lum(plate)) < 70 ? (lightText ? [255, 255, 255] : [0, 0, 0]) : clamped;
-    }
-    return { plate, text };
+    return { plate, text: readableOn(plate, fg ?? (lightText ? [255, 255, 255] : [0, 0, 0]), lightText) };
 }
 
-export function labelPaint(look: LabelLook | null | undefined, opacity = 1): { plate: string; text: string } {
+function readableOn(plate: Rgb, text: Rgb, lightText: boolean): Rgb {
+    const gap = Math.abs(lum(text) - lum(plate));
+    if (gap >= MIN_CONTRAST) return text;
+    const push = (MIN_CONTRAST - gap + 10) * (lightText ? 1 : -1);
+    const pushed: Rgb = [text[0] + push, text[1] + push, text[2] + push];
+    const clamped = pushed.map(v => Math.max(0, Math.min(255, v))) as Rgb;
+    // A saturated colour runs out of headroom before it reads, while plain white or black always reads.
+    return Math.abs(lum(clamped) - lum(plate)) < 70 ? (lightText ? [255, 255, 255] : [0, 0, 0]) : clamped;
+}
+
+export function labelPaint(look: LabelLook | null | undefined, opacity = 1): { plate: string; text: string; accents?: string[] } {
     const seeThrough = (plate: string) => (opacity >= 1 ? plate : plate.replace(')', `,${opacity})`).replace('rgb(', 'rgba('));
     if (!look) return { plate: seeThrough(PLAIN_PLATE), text: PLAIN_TEXT };
     const { plate, text } = solidPaint(look);
-    return { plate: seeThrough(css(plate)), text: css(text) };
+    const accents = look.accents?.map(a => css(readableOn(plate, a.colour, textIsLight(look))));
+    return { plate: seeThrough(css(plate)), text: css(text), accents };
 }
 
 // What is behind a label: nothing, the blurred game, or one colour.
@@ -839,13 +1062,14 @@ export function readBackdrop(rgba: Uint8ClampedArray | Uint8Array, frameWidth: n
     const ink = new Uint8Array(w * h);
     for (const { rect, look } of texts) {
         if (!look?.fg) continue;
-        const { bg, fg } = look;
+        const { bg } = look, inks = [look.fg, ...(look.accents ?? []).map(a => a.colour)];
         const x0 = Math.max(1, rect.left >> 1), x1 = Math.min(w - 1, Math.ceil(rect.right / 2));
         const y0 = Math.max(1, rect.top >> 1), y1 = Math.min(h - 1, Math.ceil(rect.bottom / 2));
         for (let y = y0; y < y1; y++) {
             for (let x = x0; x < x1; x++) {
                 const i = (y * 2 * frameWidth + x * 2) * 4;
-                const toText = (rgba[i] - fg[0]) ** 2 + (rgba[i + 1] - fg[1]) ** 2 + (rgba[i + 2] - fg[2]) ** 2;
+                let toText = Infinity;
+                for (const c of inks) toText = Math.min(toText, (rgba[i] - c[0]) ** 2 + (rgba[i + 1] - c[1]) ** 2 + (rgba[i + 2] - c[2]) ** 2);
                 const toBack = (rgba[i] - bg[0]) ** 2 + (rgba[i + 1] - bg[1]) ** 2 + (rgba[i + 2] - bg[2]) ** 2;
                 if (toText >= toBack * 0.56) continue;
                 // The blurred rim of a letter is neither colour.
@@ -919,16 +1143,84 @@ const LOST = 2.5;
 const SMALL_ROWS = 2.5;
 const LEAK = 52;
 const SMALL_PLAY = 8;
+// Text with less colour than this counts as grey.
+const COLOURED = 3;
+const COLOUR_READS = 3.6;
+const COLOUR_GLASS_TONE = 0.7;
+const COLOUR_LIFT = 10;
+const COLOUR_LIFT_BARE = 12;
+const COLOUR_KEPT = 0.75;
+// Over a scene the glass is toned down to about this ground in any case.
+const MIDDLE_GROUND = 0.18;
+// How dark the ground can still get under a label: glass over a scene is toned further, bare text has its shadow.
+const GROUND_FLOOR = 0.3;
+// A shadow alone does not carry text that hardly differs from its ground.
+const BARE_READS = 2;
+
+const colourfulness = (c: Rgb): number => Math.hypot(toLab(c)[1], toLab(c)[2]);
+
+function fromLab([lightness, a, b]: Rgb): Rgb {
+    const l = ((lightness + 0.3963377774 * a + 0.2158037573 * b) / 100) ** 3;
+    const m = ((lightness - 0.1055613458 * a - 0.0638541728 * b) / 100) ** 3;
+    const s = ((lightness - 0.0894841775 * a - 1.291485548 * b) / 100) ** 3;
+    return [
+        4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+        -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+        -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s,
+    ];
+}
+
+const gamma = (v: number): number => 255 * (v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055);
+
+// The same hue at another lightness, with as much of its colour as a screen can show there.
+function atLightness(c: Rgb, to: number): Rgb {
+    const [, a, b] = toLab(c);
+    const shows = (share: number) => fromLab([to, a * share, b * share]).every(v => v >= -0.0005 && v <= 1.0005);
+    let most = 0, over = 1;
+    if (shows(1)) most = 1;
+    else for (let n = 0; n < 10; n++) {
+        const share = (most + over) / 2;
+        if (shows(share)) most = share;
+        else over = share;
+    }
+    return fromLab([to, a * most, b * most]).map(v => gamma(Math.max(0, Math.min(1, v)))) as Rgb;
+}
+
+// Moves a colour away from the ground until it reads. Light text stops before its colour fades to white, once it can be told from `darkest`.
+function readableHue(c: Rgb, light: boolean, ground: number, darkest: number, enough: number, lift: number): Rgb {
+    const from = toLab(c)[0], full = colourfulness(c);
+    // Where not even white would stand out, whitening only costs the colour.
+    const pays = contrast(1, darkest) >= PASSES;
+    let out = c;
+    for (let n = 1; contrast(lightness(...out), ground) < enough; n++) {
+        const to = light ? from + n : from - 2 * n;
+        if (to <= 0) return [0, 0, 0];
+        if (to >= 100) break;
+        const next = atLightness(c, to);
+        if (light && (!pays || contrast(lightness(...out), darkest) >= PASSES) && (n > lift || colourfulness(next) < COLOUR_KEPT * full)) break;
+        out = next;
+    }
+    return out;
+}
+
+// Lightness of the darkest and the lightest parts, leaving out a tenth at either end.
+function groundRange(rgb: Float32Array): [number, number] {
+    const cells: number[] = [];
+    for (let i = 0; i < rgb.length; i += 3) cells.push(lightness(rgb[i], rgb[i + 1], rgb[i + 2]));
+    cells.sort((a, b) => a - b);
+    return [cells[Math.floor(cells.length * 0.1)], cells[Math.floor((cells.length - 1) * 0.9)]];
+}
 
 // How a label is drawn over the picture behind it.
 export interface LabelSpot {
     text: string;
+    accents?: string[];
     light: boolean;
     scene: number;   // 0 for one panel behind the whole label, as in menus and books, up to 1 for a busy picture
     glass: string;   // the picture behind it, blurred, or empty without a plate
 }
 
-// The text gives way first and glass is toned only where that is not enough. null where dark text runs off its panel and only a plate helps.
+// Grey text gives way before the glass, under light coloured text the glass goes first. null where dark text runs off its panel and only a plate helps.
 export function labelSpot(look: LabelLook, backdrop: Backdrop, box: LabelBox, style: LabelStyle, angle = 0): LabelSpot | null {
     const { w, h, rgb } = cutBackdrop(backdrop, box, angle);
     const bare = style === 'none';
@@ -943,14 +1235,13 @@ export function labelSpot(look: LabelLook, backdrop: Backdrop, box: LabelBox, st
             rgb[i] = bg + Math.max(-most, Math.min(most, off));
         }
     }
-    const cells: number[] = [];
-    for (let i = 0; i < rgb.length; i += 3) cells.push(lightness(rgb[i], rgb[i + 1], rgb[i + 2]));
-    cells.sort((a, b) => a - b);
-    const low = cells[Math.floor(cells.length * 0.1)], high = cells[Math.floor((cells.length - 1) * 0.9)];
+    const [low, high] = groundRange(rgb);
     const scene = !bare && look.reach ? 0 : Math.max(0, Math.min(1, (contrast(low, high) - PANEL_SPREAD) / (SCENE_SPREAD - PANEL_SPREAD)));
     const calm = scene < 0.5;
 
-    let text: Rgb = calm && look.fg ? [...look.fg] : solidPaint(look).text;
+    const { plate, text: onPlate } = solidPaint(look);
+    let text: Rgb = calm && look.fg ? [...look.fg] : onPlate;
+    const ownColours = light;
     // Dark letters get no glow, so where the ground is too dark for them they turn white and take the shadow.
     if (bare && !light && (look.flat || look.reach) && contrast(0, low) < LOST && contrast(0, lightness(...look.bg)) >= READS) return null;
     if (bare && !light && (contrast(0, low) < LOST || (contrast(0, low) < PASSES && contrast(1, high) > contrast(0, low)))) {
@@ -958,17 +1249,41 @@ export function labelSpot(look: LabelLook, backdrop: Backdrop, box: LabelBox, st
         text = [255, 255, 255];
     }
     const worst = light ? high : low;
-    for (let n = 0; n < (calm ? 20 : 4) && contrast(lightness(...text), worst) < READS; n++) text = text.map(v => (light ? v + (255 - v) * 0.1 : v * 0.9)) as Rgb;
-    if (bare) return { text: css(text), light, scene, glass: '' };
+    // Where the letters had to change sides, colours made for the other side would not read.
+    const isColoured = (c: Rgb) => light === ownColours && colourfulness(c) >= COLOURED;
+    // A colour need not stand out more than the game lets it.
+    const enough = (c: Rgb) => (light && isColoured(c) ? Math.max(COLOUR_READS, Math.min(READS, contrast(lightness(...c), lightness(...look.bg)))) : READS);
+    if (light && !bare && look.fg) {
+        const colours = [look.fg, ...(look.accents ?? []).map(a => a.colour)].filter(isColoured).map(c => ({ ink: lightness(...c), enough: enough(c) }));
+        for (let i = 0; colours.length && i < rgb.length; i += 3) {
+            let tone = 1;
+            while (tone > COLOUR_GLASS_TONE && colours.some(c => contrast(c.ink, lightness(rgb[i] * tone, rgb[i + 1] * tone, rgb[i + 2] * tone)) < c.enough)) tone -= 0.04;
+            for (let c = 0; c < 3; c++) rgb[i + c] *= tone;
+        }
+    }
+    const ground = groundRange(rgb)[light ? 1 : 0];
+    const against = calm ? ground : light ? Math.min(ground, MIDDLE_GROUND) : Math.max(ground, MIDDLE_GROUND);
+    const floor = calm && !bare ? against : against * GROUND_FLOOR;
+    // Passing on this ground means BARE_READS on the real one.
+    const darkest = bare ? Math.max(floor, BARE_READS * (against + 0.05) / PASSES - 0.05) : floor;
+    const readable = (c: Rgb): Rgb => {
+        if (isColoured(c)) return readableHue(c, light, against, darkest, enough(c), bare ? COLOUR_LIFT_BARE : COLOUR_LIFT);
+        for (let n = 0; n < (calm ? 20 : 4) && contrast(lightness(...c), worst) < READS; n++) c = c.map(v => (light ? v + (255 - v) * 0.1 : v * 0.9)) as Rgb;
+        return c;
+    };
+    const inkEnough = look.fg ? enough(look.fg) : READS;
+    text = readable(look.fg && isColoured(look.fg) ? look.fg : text);
+    const accents = light === ownColours ? look.accents?.map(a => css(readable(calm || isColoured(a.colour) ? a.colour : readableOn(plate, a.colour, light)))) : undefined;
+    if (bare) return { text: css(text), accents, light, scene, glass: '' };
 
     const ink = lightness(...text);
     const towards = (v: number, k: number) => (light ? v * k : 255 - (255 - v) * k);
     for (let i = 0; i < rgb.length; i += 3) {
         let toned = [rgb[i], rgb[i + 1], rgb[i + 2]].map(v => towards(v, 1 - (1 - GLASS_TONE) * scene)) as Rgb;
-        for (let n = 0; n < 24 && contrast(ink, lightness(...toned)) < (calm ? PASSES : READS); n++) toned = toned.map(v => towards(v, 0.94)) as Rgb;
+        for (let n = 0; n < 24 && contrast(ink, lightness(...toned)) < (calm ? PASSES : inkEnough); n++) toned = toned.map(v => towards(v, 0.94)) as Rgb;
         rgb.set(toned, i);
     }
-    return { text: css(text), light, scene, glass: bitmapUrl(w, h, rgb) };
+    return { text: css(text), accents, light, scene, glass: bitmapUrl(w, h, rgb) };
 }
 
 // A bitmap needs no canvas and no encoder, and the browser smooths it when it is stretched over the plate.

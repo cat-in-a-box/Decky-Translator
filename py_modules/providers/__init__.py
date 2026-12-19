@@ -587,10 +587,19 @@ class ProviderManager:
 
     async def translation_versions(self, texts: List[str], source_lang: str, target_lang: str) -> List[Optional[List[str]]]:
         """Other translations of each text, always from the free Google client: no other engine offers them."""
-        # Someone who translates offline has not agreed to send the text anywhere.
-        if self._translation_provider_preference == "ct2" and self._ocr_provider_preference != "gemini_vision":
+        if self._translates_offline():
             return [None] * len(texts)
         return await self.get_translation_provider(ProviderType.FREE_GOOGLE).translate_versions(texts, source_lang, target_lang)
+
+    async def translate_marked(self, texts: List[str], source_lang: str, target_lang: str) -> List[Optional[str]]:
+        """Html with its tags kept, always from the free Google client, so that a paid engine is not billed twice for a text."""
+        if self._translates_offline():
+            return [None] * len(texts)
+        return await self.get_translation_provider(ProviderType.FREE_GOOGLE).translate_marked(texts, source_lang, target_lang)
+
+    def _translates_offline(self) -> bool:
+        """Someone who translates offline has not agreed to send the text anywhere."""
+        return self._translation_provider_preference == "ct2" and self._ocr_provider_preference != "gemini_vision"
 
     def get_provider_status(self) -> dict:
         """

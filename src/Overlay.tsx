@@ -5,7 +5,7 @@ import { VFC, useEffect, useLayoutEffect, useState, useReducer, useRef, useCallb
 import { TranslatedRegion } from "./TextTranslator";
 import { regionLineCount, regionLineHeight } from "./TextRecognizer";
 import {
-    BOX_PAD_X, GROUND_COLS, LABEL_LINE_HEIGHT, LABEL_PAD_X, backdropMoved, eraseText, isErased, labelPaint, labelSpot, layoutLabels, lightStrokes, readBackdrop, sampleLook,
+    BOX_PAD_X, GROUND_COLS, LABEL_LINE_HEIGHT, LABEL_PAD_X, backdropMoved, eraseText, inkRows, inkedLook, isErased, labelPaint, labelSpot, layoutLabels, lightStrokes, readBackdrop, sampleLook,
     textIsLight, turnedRect,
 } from "./LabelLook";
 import type { Backdrop, LabelInput, LabelLook, LabelSpot, LabelStyle, LayoutMemory, Measure } from "./LabelLook";
@@ -454,6 +454,12 @@ export class ImageState {
 
         logger.info('ImageState', `Showing translated image with ${regions.length} text regions`);
 
+        this.notifyListeners();
+    }
+
+    // The same labels with something added to them.
+    setRegions(regions: TranslatedRegion[]): void {
+        this.translatedRegions = regions;
         this.notifyListeners();
     }
 
@@ -907,9 +913,10 @@ export const TranslatedTextOverlay: VFC<{
             ctx.drawImage(img, 0, 0);
             const pixels = ctx.getImageData(0, 0, width, height).data;
             // OCR boxes clip strokes, so the capture helper looks two pixels around them as well.
-            const texts = regions.map(({ rect }) => {
+            const texts = regions.map(({ rect, inks, text }) => {
                 const wide = { left: rect.left - 2, top: rect.top - 2, right: rect.right + 2, bottom: rect.bottom + 2 };
-                return { rect: wide, look: sampleLook(pixels, width, height, wide) };
+                const look = sampleLook(pixels, width, height, wide);
+                return { rect: wide, look: look && inkedLook(look, inks, text) };
             });
             const erased = erasedRef.current;
             if (erased) {
@@ -926,7 +933,7 @@ export const TranslatedTextOverlay: VFC<{
                 if (!look.flat && look.fg && !textIsLight(look)) {
                     erase(look, trial ??= new Uint8ClampedArray(pixels.length));
                     const light = lightStrokes(pixels, trial, width, height, rect, look.bg);
-                    if (light) text.look = { ...look, fg: light };
+                    if (light) text.look = { ...look, fg: light, accents: undefined };
                 }
                 if (clean && (!look.flat || look.fg)) erase(text.look!, clean.data);
             });
@@ -1396,7 +1403,7 @@ export const TranslatedTextOverlay: VFC<{
                         const spotFor = (look: LabelLook | null | undefined, left: number, top: number, width: number, height: number, angle: number) => {
                             // Under two pixels the picture is not laid out yet, and boxes in shares of it come out huge.
                             if (!backdrop || !look || (look.flat && !look.erased && labelStyle !== 'glass') || labelStyle === 'solid' || imgWidth < 2 || imgHeight < 2) return null;
-                            const key = [labelStyle, left, top, width, height, angle, look.bg, look.fg, look.flat, !!look.reach].join();
+                            const key = [labelStyle, left, top, width, height, angle, look.bg, look.fg, look.flat, !!look.reach, look.accents?.map(a => a.colour.join()).join(';')].join();
                             let spot = made.spots.get(key);
                             if (spot === undefined) {
                                 const box = { left: left / imgWidth, top: top / imgHeight, width: width / imgWidth, height: height / imgHeight };
@@ -1432,6 +1439,10 @@ export const TranslatedTextOverlay: VFC<{
                             const spot = spotFor(look, left, top, layout.width, layout.height, tilt);
                             // A plate that carries on the panel under the text has the panel's own colour.
                             const paint = labelPaint(look?.reach && !spot && labelStyle === 'none' ? { ...look, flat: true } : look, labelOpacity);
+                            const inked = look?.accents && region.inks
+                                ? inkRows(layout.lines, [region.translatedText, ...(shorterTexts?.get(shorterKey(region)) ?? []), wholeRegion(region).translatedText], region.inks.length, look.accents, region.inkWords)
+                                : null;
+                            const inkColours = spot ? spot.accents : paint.accents;
                             const { squeeze } = layout;
                             // A font the page does not draw is drawn bigger and shrunk.
                             const shrink = Math.min(1, layout.fontSize / MIN_FONT_PX);
@@ -1517,7 +1528,9 @@ export const TranslatedTextOverlay: VFC<{
                                             <div key={row} style={
                                                 layout.align === 'justify' && row < layout.lines.length - 1
                                                     ? { textAlignLast: 'justify' } : undefined
-                                            }>{line}</div>
+                                            }>{inked?.[row].map(({ text, accent }, i) => (
+                                                accent === undefined ? text : <span key={i} style={{ color: inkColours?.[accent] }}>{text}</span>
+                                            )) ?? line}</div>
                                         ))}
                                     </div>
                                     )}

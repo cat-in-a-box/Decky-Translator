@@ -2,6 +2,7 @@
 
 import type { TextRegion } from "./TextRecognizer";
 import type { TranslatedRegion } from "./TextTranslator";
+import { hexRgb, inkDistance, inkedLook, sameInks } from "./LabelLook";
 import type { Backdrop, LabelLook, Rgb } from "./LabelLook";
 import { hasTakenOff, takenOff, wholeRegion } from "./Beside";
 import type { Beside, Side } from "./Beside";
@@ -34,6 +35,8 @@ const LOST_CONFIRM_MS = 200;
 const UNRELIABLE_INK_FLAPS = 2;
 const UNRELIABLE_HIDE_MS = 1000;
 const LOOK_CHANGE = 40;
+const INK_CHANGE = 6;
+const LOOKS_KEPT = 5;
 
 export function toLabelPercents(raw: Record<string, number> | null | undefined): LabelPercents | null {
     if (!raw) return null;
@@ -44,8 +47,6 @@ export function toLabelPercents(raw: Record<string, number> | null | undefined):
 
 export type LabelLooks = Map<number, LabelLook>;
 export type LabelLooksWire = Record<string, [string, string | null, boolean, [number, number, number] | null]>;
-
-const hexRgb = (hex: string): Rgb => [0, 2, 4].map(i => parseInt(hex.slice(i, i + 2), 16)) as Rgb;
 
 export function toLabelLooks(raw: LabelLooksWire | null | undefined): LabelLooks {
     const out: LabelLooks = new Map();
@@ -73,39 +74,61 @@ function lookChanged(was: LabelLook, now: LabelLook): boolean {
     // Only a clear change counts: a ground between even and uneven goes back and forth from pass to pass.
     if ((was.flat && isUneven(now)) || (isUneven(was) && now.flat)) return true;
     if (!was.fg || !now.fg) return !!was.fg !== !!now.fg;
-    return rgbDistance(was.fg, now.fg) > LOOK_CHANGE;
+    const a = was.accents ?? [], b = now.accents ?? [];
+    return inkDistance(was.fg, now.fg) > INK_CHANGE || a.length !== b.length
+        || a.some((x, i) => x.text !== b[i].text || x.kind !== b[i].kind || inkDistance(x.colour, b[i].colour) > INK_CHANGE);
 }
 
-const textSide = ({ bg, fg }: LabelLook): number => (fg ? Math.sign(0.299 * (fg[0] - bg[0]) + 0.587 * (fg[1] - bg[1]) + 0.114 * (fg[2] - bg[2])) : 0);
+const isLight = (fg: Rgb, bg: Rgb): boolean => 0.299 * (fg[0] - bg[0]) + 0.587 * (fg[1] - bg[1]) + 0.114 * (fg[2] - bg[2]) >= 0;
 
-// Label key -> how many more of its last looks found light text than dark, and the last one counted.
-export type LabelSides = Map<number, { votes: number; look: LabelLook }>;
-const SIDE_VOTES_MAX = 4;
+const middle = (colours: Rgb[]): Rgb => [0, 1, 2].map(c => colours.map(v => v[c]).sort((a, b) => a - b)[colours.length >> 1]) as Rgb;
 
-// Over moving scenery a look now and then gives the colour of a shadow for that of the text. On an even background it is the text that changed.
-function sideOutvoted(key: number, look: LabelLook, sides: LabelSides): boolean {
-    const side = textSide(look), was = sides.get(key);
-    if (was?.look !== look) {
-        const votes = look.flat ? side : Math.max(-SIDE_VOTES_MAX, Math.min(SIDE_VOTES_MAX, (was?.votes ?? 0) + side));
-        sides.set(key, { votes, look });
+// Label key -> the text colours of its last looks, the last look counted, and that look with the colour they give together.
+export type LabelColours = Map<number, { seen: { fg: Rgb; light: boolean }[]; look: LabelLook; steady: LabelLook }>;
+
+// Over moving scenery a look now and then gives the colour of a shadow for that of the text, so the middle of the last ones counts.
+function steadyLook(key: number, look: LabelLook, colours: LabelColours): LabelLook {
+    const was = colours.get(key);
+    if (was?.look === look) return was.steady;
+    if (!look.fg) {
+        colours.set(key, { seen: [], look, steady: look });
+        return look;
     }
-    const votes = sides.get(key)!.votes;
-    return votes * side < 0 || (votes === 0 && side < 0);
+    const now = { fg: look.fg, light: isLight(look.fg, look.bg) }, last = was?.seen[was.seen.length - 1];
+    let seen = [...(was?.seen ?? []), now].slice(-LOOKS_KEPT);
+    const shown = was?.steady.fg ?? null;
+    const isOther = (c: Rgb) => !!shown && rgbDistance(c, shown) > LOOK_CHANGE;
+    if (shown && isOther(now.fg)) {
+        // On an even background it is the text that changed, while elsewhere a second look has to say the same.
+        const again = !!last && isOther(last.fg) && rgbDistance(last.fg, now.fg) <= LOOK_CHANGE;
+        const sameSide = now.light === isLight(shown, was!.look.bg);
+        if (look.flat || (sameSide && look.reach)) seen = [now];
+        else if (sameSide && again) seen = [last, now];
+    }
+    const light = 2 * seen.filter(s => s.light).length >= seen.length;
+    const steady = { ...look, fg: middle(seen.filter(s => s.light === light).map(s => s.fg)) };
+    colours.set(key, { seen, look, steady });
+    return steady;
 }
 
 // A label repaints only when the screen under it really changed colour, or its plate would shimmer from pass to pass.
-export function applyLabelLooks(regions: TranslatedRegion[], looks: LabelLooks, ink: LabelPercents | null, sides: LabelSides = new Map()): TranslatedRegion[] {
+export function applyLabelLooks(regions: TranslatedRegion[], looks: LabelLooks, ink: LabelPercents | null, colours: LabelColours = new Map()): TranslatedRegion[] {
     let changed = false;
     const keys = new Set(regions.map(r => r.labelKey ?? r.liveId));
-    for (const key of [...sides.keys()]) if (!keys.has(key)) sides.delete(key);
+    for (const key of [...colours.keys()]) if (!keys.has(key)) colours.delete(key);
     const next = regions.map(r => {
         const look = r.liveId === undefined ? undefined : looks.get(r.liveId);
         // Where the text is gone the colours are those of whatever replaced it.
         if (!look || r.lost || labelTextGone(r, ink) === true) return r;
-        const outvoted = sideOutvoted((r.labelKey ?? r.liveId)!, look, sides);
-        if (r.look && (outvoted || !lookChanged(r.look, look))) return r;
+        const steady = steadyLook((r.labelKey ?? r.liveId)!, look, colours);
+        const inkedAs = r.inks ? r.inkedAs ?? steady.fg ?? undefined : undefined;
+        const inked = inkedLook(steady, r.inks, r.text, inkedAs);
+        const same = !!r.look && !lookChanged(r.look, inked);
+        if (same && r.inkedAs === inkedAs) return r;
         changed = true;
-        return { ...r, look };
+        // The plate changed and the text did not: its colour stays as it is drawn.
+        const held = !same && !!r.look?.fg && !!inked.fg && inkDistance(r.look.fg, inked.fg) <= INK_CHANGE;
+        return { ...r, look: same ? r.look : held ? { ...inked, fg: r.look!.fg } : inked, inkedAs };
     });
     return changed ? next : regions;
 }
@@ -295,6 +318,15 @@ function holdsBoth(whole: TranslatedRegion, bare: TranslatedRegion): boolean {
 }
 
 const withoutNumbers = (s: string): string => normalizeForMatch(s.replace(NUMBER, ''));
+
+// Colours a later read found in the words of a label. One read can be wrong, so they count once two in a row agree.
+function withInksOf(p: TranslatedRegion, n: TranslatedRegion): TranslatedRegion {
+    if (!n.inks) return p;
+    const same = p.inks && sameInks(p.inks, p.text, n.inks, n.text);
+    if (same) return same === 'other words' || p.reinked ? { ...p, inks: n.inks, reinked: undefined } : p;
+    if (p.inks && !(p.reinked && sameInks(p.reinked, n.text, n.inks, n.text))) return { ...p, reinked: n.inks };
+    return { ...p, inks: n.inks, reinked: undefined, inkedAs: undefined };
+}
 
 // A read that missed the key its label knows, as if it had been set apart there too.
 function asBare(n: TranslatedRegion, p: TranslatedRegion): TranslatedRegion {
@@ -486,7 +518,9 @@ export function reconcileLiveRegions(input: ReconcileInput) {
         const edge = held ? null : edged(before, n.text);
         const tick = edge ?? (held ? null : ticked(before, n.text));
         if (tick || held || before.numberMisses !== undefined) counted = true;
-        const p = held ? { ...before, numberMisses } : (tick ?? before).numberMisses !== undefined ? { ...(tick ?? before), numberMisses: undefined } : tick ?? before;
+        const numbered = held ? { ...before, numberMisses } : (tick ?? before).numberMisses !== undefined ? { ...(tick ?? before), numberMisses: undefined } : tick ?? before;
+        const p = withInksOf(numbered, n);
+        if (p !== numbered) counted = true;
         // A label that keeps its number keeps the box that covers it.
         const off = !!ink && !held && !samePlace(p.rect, n.rect);
         // A label whose text gained or lost a number goes where the new text is, so the number is not shown twice.

@@ -5,7 +5,7 @@ import re
 from statistics import median
 from typing import Dict, List, Optional
 
-from providers.caption_pixels import Caption, Frame
+from providers.caption_pixels import Caption, Frame, ink_distance, word_inks
 
 BEFORE, AFTER = -1, 1
 _SIDES = ((BEFORE, "before"), (AFTER, "after"))
@@ -131,6 +131,33 @@ def _unglued(text, box, letters, spaced) -> List[_Word]:
         out.append(_Word(text[a:b], [min(v[0] for v in part), min(v[1] for v in part), max(v[0] + v[2] for v in part), max(v[1] + v[3] for v in part)],
                          spaced and b == len(text)))
     return out
+
+
+_SAME_INK = 11
+# Words this much paler than the clearest one of their line are not trusted with a colour of their own.
+_PALE = .2
+
+
+def _inks(frame, words) -> List[list]:
+    """The words of a row as [text, colour] parts. A word whose colour cannot be told goes along with the one before it."""
+    inks = word_inks(frame, [w.box for w in words])
+    strongest = max((ink[1] for ink in inks if ink), default=0)
+    parts: List[dict] = []
+    for word, ink in zip(words, inks):
+        size = sum(map(str.isalnum, word.text))
+        colour = ink[0] if ink and size and ink[1] >= _PALE * strongest else None
+        last = parts[-1] if parts else None
+        if not last or (colour is not None and last["colour"] is not None and ink_distance(colour, last["colour"]) >= _SAME_INK):
+            parts.append({"text": "", "colour": colour, "size": size})
+            last = parts[-1]
+        elif colour is not None:
+            known = last["size"] if last["colour"] is not None else 0
+            last["colour"] = colour if not known else (last["colour"] * known + colour * size) / (known + size)
+            last["size"] = known + size
+        last["text"] += word.text + (" " if word.spaced else "")
+    if not parts or parts[0]["colour"] is None:
+        return []
+    return [[p["text"].strip(), "%02x%02x%02x" % tuple(int(round(v)) for v in p["colour"])] for p in parts]
 
 
 class _Look:
@@ -582,6 +609,13 @@ class _Page:
                 piece.sides[side] = {"gap": max(0, min(gap, known["gap"])), "left": left, "right": right,
                                      "text": " ".join(w.text for w in self._plain_words(i))}
 
+    def whole_line(self, index) -> dict:
+        """A line that is not taken apart. On a slope the boxes of its words do not tell which pixels are theirs."""
+        line = self.lines[index]
+        words = [_Word(w["text"], [x, y, x + width, y + height], w["spaced"]) for w in line["words"] for x, y, width, height in (w["box"],)]
+        return {"text": line["text"], "box": self._plain_box(index) if words else None, "cut": False,
+                "inks": _inks(self.frame, words) if words and abs(line["angle"]) <= 3 else []}
+
     def _plain_words(self, index):
         if index not in self._plain:
             boxes = [(w["text"], w["box"]) for w in self.lines[index]["words"]]
@@ -707,22 +741,22 @@ class CaptionReader:
     def __init__(self):
         self._memory: List[dict] = []
 
-    def read(self, rgba, width: int, height: int, lines: List[dict], language: str, now_ms: float) -> List[Optional[List[dict]]]:
+    def read(self, rgba, width: int, height: int, lines: List[dict], language: str, now_ms: float) -> List[List[dict]]:
         """
         lines: text, box (x, y, width, height), angle and words (text, box, spaced, letters) of every recognised line.
-        Returns per line None to keep it as it was read, or the captions in it, none at all for a lone key or count.
-        A caption has text, box (left, top, right, bottom), cut when it is not the whole line, and before / after: gap in px,
-        and for a thing that was read its left, right, text, count and apart.
+        Returns per line the captions in it, none at all for a lone key or count.
+        A caption has text, box (left, top, right, bottom), cut when it is not the whole line, inks: [text, colour] parts of the row,
+        and before / after: gap in px, and for a thing that was read its left, right, text, count and apart.
         """
         page = _Page(Frame(rgba, width, height), lines, (language or "").split("-")[0].lower())
         pieces, lone = page.read(self._memory, now_ms)
         out = []
-        for parts, alone in zip(pieces, lone):
+        for i, (parts, alone) in enumerate(zip(pieces, lone)):
             if alone:
                 out.append([])
             elif not parts:
-                out.append(None)
+                out.append([page.whole_line(i)])
             else:
-                out.append([{"text": p.text, "box": p.box, "cut": len(p.words) < p.whole,
+                out.append([{"text": p.text, "box": p.box, "cut": len(p.words) < p.whole, "inks": _inks(page.frame, p.words),
                              **{name: p.sides[side] for side, name in _SIDES if side in p.sides}} for p in parts])
         return out

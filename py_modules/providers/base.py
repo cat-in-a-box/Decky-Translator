@@ -24,6 +24,11 @@ class RateLimitError(Exception):
     pass
 
 
+class ModelGoneError(Exception):
+    """Raised when the chosen online model was shut down."""
+    pass
+
+
 # One shared session keeps the TLS connection open, because live mode calls Google several times a second.
 _google_session = requests.Session()
 
@@ -82,6 +87,7 @@ class TextRegion:
     block: Optional[int] = None  # The provider's own text block: lines with the same number belong together
     before: Optional[Dict] = None  # What the game draws left of the text: free px up to it, and its own text when it was read
     after: Optional[Dict] = None
+    inks: Optional[List] = None  # The row as [text, rrggbb] parts, one for each colour it is written in
 
     def to_dict(self) -> Dict:
         """Convert to dictionary for JSON serialization."""
@@ -107,6 +113,8 @@ class TextRegion:
             d["before"] = self.before
         if self.after is not None:
             d["after"] = self.after
+        if self.inks:
+            d["inks"] = self.inks
         return d
 
 

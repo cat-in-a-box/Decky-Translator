@@ -90,6 +90,80 @@ def _bounds(mask):
     return int(xs[0]), int(ys[0]), int(xs[-1]) + 1, int(ys[-1]) + 1
 
 
+_TO_CONES = np.array([[.4122214708, .5363325363, .0514459929], [.2119034982, .6806995451, .1073969566], [.0883024619, .2817188376, .6299787005]]).T
+_TO_LAB = np.array([[.2104542553, .793617785, -.0040720468], [1.9779984951, -2.428592205, .4505937099], [.0259040371, .7827717662, -.808675766]]).T
+
+
+def _oklab(colours):
+    """Lightness and two axes of hue, 0 to 100, even to the eye."""
+    v = np.asarray(colours, float) / 255
+    return 100 * (np.cbrt(np.where(v <= .04045, v / 12.92, ((v + .055) / 1.055) ** 2.4) @ _TO_CONES) @ _TO_LAB)
+
+
+def ink_distance(a, b):
+    """Blur makes thin letters paler, so a difference in lightness counts less than one in hue."""
+    off = (_oklab(a) - _oklab(b)) * (.6, 1.6, 1.6)
+    return float(np.sqrt(off @ off))
+
+
+# From here on a pixel is text or scenery, not a shade of the ground.
+_FAR = 60
+_FAINT = 35
+# The columns of a word where its strokes are least blurred.
+_CLEAR_SHARE = .4
+_MIXED = 7
+
+
+def word_inks(frame, boxes):
+    """Per word its colour and how far it stands off the ground of the line, None where that cannot be told."""
+    x0, y0 = max(0, int(min(b[0] for b in boxes)) - 2), max(0, int(min(b[1] for b in boxes)) - 2)
+    x1, y1 = min(frame.width, int(max(b[2] for b in boxes)) + 3), min(frame.height, int(max(b[3] for b in boxes)) + 3)
+    if x1 - x0 < 4 or y1 - y0 < 5:
+        return [None] * len(boxes)
+    pixels = frame.crop(x0, y0, x1, y1)
+    off = (pixels - _median(pixels)).astype(np.float32)
+    far = np.sqrt((off * off).sum(axis=-1))
+    lighter = off @ _LUMA.astype(np.float32) >= 0
+
+    # Scenery goes on around the words, letters stay inside.
+    edge = np.ones(far.shape, bool)
+    edge[2:-2, 2:-2] = False
+    scores = []
+    for side in (lighter, ~lighter):
+        strong = (far > _FAR) & side
+        share = np.count_nonzero(strong) / far.size
+        if share < .01:
+            scores.append(0.)
+            continue
+        count = max(3, int(far.size * .06))
+        top = np.partition(np.where(side, far, 0).ravel(), -count)[-count:].mean()
+        scores.append(top * math.sqrt(share) * max(.02, share - .6 * strong[edge].mean()) / (share + .02))
+    if max(scores) <= 0:
+        return [None] * len(boxes)
+    text = np.where(lighter if 1.2 * scores[0] >= scores[1] else ~lighter, far, 0)
+
+    inks = []
+    for box in boxes:
+        left, right = max(0, round(box[0]) - x0), min(x1 - x0, round(box[2]) - x0)
+        top, bottom = max(0, round(box[1]) - y0), min(y1 - y0, round(box[3]) - y0)
+        if right - left < 2 or bottom - top < 3:
+            inks.append(None)
+            continue
+        part = text[top:bottom, left:right]
+        rows, columns = part.argmax(axis=0), np.arange(right - left)
+        strength = part[rows, columns]
+        count = max(2, int(_CLEAR_SHARE * len(columns)))
+        clear = np.argpartition(strength, -count)[-count:]
+        if strength.max() < _FAINT:
+            inks.append(None)
+            continue
+        colours = pixels[top:bottom, left:right][rows[clear], clear]
+        colour = np.median(colours, axis=0)
+        mixed = np.median(np.abs(_oklab(colours)[:, 1:] - _oklab(colour)[1:]).sum(axis=1))
+        inks.append(None if mixed > _MIXED else (colour, float(np.median(strength[clear]))))
+    return inks
+
+
 class Caption:
     """Words of one line with their own ground and ink. Everything beside them is measured against those."""
 

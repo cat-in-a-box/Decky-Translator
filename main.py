@@ -97,7 +97,7 @@ from providers import ProviderManager, TextRegion, NetworkError, ApiKeyError, Ra
 from providers.capture_provider import GAMESCOPE_SOURCE, find_runtime_dir, system_binary_env
 from providers.gemini_vision import DEFAULT_MODEL as GEMINI_DEFAULT_MODEL
 from providers.translation_cache import TranslationCache, PROVIDER_TIERS, normalize
-from providers.translation_postprocess import split_units, assemble, asked_text, finalize, settle, usable_shorter
+from providers.translation_postprocess import split_units, assemble, asked_text, finalize, marked_text, marked_words, settle, usable_shorter
 from providers.ocr_text_filter import worth_translating, off_script
 from providers.dictionary import Dictionary
 
@@ -107,6 +107,9 @@ _processing_lock = False
 _BLOCK_DELTA = 10
 # Single-block churn is usually a HUD counter or blinking cursor, not real content change.
 _MIN_CHANGED_BLOCKS = 2
+# How much longer than the translation itself a label waits for the place of its coloured words. Live mode asks for late ones afterwards.
+INK_WORDS_WAIT_S = 1.5
+INK_WORDS_WAIT_LIVE_S = 0.2
 # Consecutive stable quick ticks after motion before 'settled' lets OCR fire.
 _SETTLE_TICKS = 2
 
@@ -1747,6 +1750,7 @@ class Plugin:
     _screenai_update_task = None
     _live_last_activity: float = 0.0
     _live_inflight: int = 0
+    _ink_words_lock = asyncio.Lock()
     _LIVE_SESSION_TIMEOUT_S: float = 30.0
     _live_session_lock = None
 
@@ -3177,6 +3181,45 @@ class Plugin:
         )
         return cache_provider, PROVIDER_TIERS.get(cache_provider, 0)
 
+    async def _with_ink_words(self, regions, input_lang, target_lang, ask=True, fresh=False):
+        """The regions, each with where its words in a colour of their own went in the translation. Never fails: such a word only loses its colour."""
+        texts = [marked_text(r) for r in regions]
+        marked = list(dict.fromkeys(filter(None, texts)))
+        if not marked:
+            return regions
+        known = {}
+        try:
+            cache = self._translation_cache if (self._translation_cache_enabled or self._translation_mode == "live") else None
+            if cache and not fresh:
+                known = await asyncio.to_thread(cache.get_versions, marked, input_lang, target_lang)
+            if ask and any(t not in known for t in marked):
+                # A label that asks again while its first question is still out waits for that answer.
+                async with self._ink_words_lock:
+                    if cache and not fresh:
+                        known = await asyncio.to_thread(cache.get_versions, marked, input_lang, target_lang)
+                    missing = [t for t in marked if t not in known]
+                    answers = await self._provider_manager.translate_marked(missing, input_lang, target_lang) if missing else []
+                    found = {t: marked_words(a) for t, a in zip(missing, answers) if a}
+                    if cache and found:
+                        await asyncio.to_thread(cache.put_versions, found, input_lang, target_lang)
+                    known.update(found)
+        except Exception as e:
+            logger.warning(f"Coloured words could not be found in the translation: {e}")
+        out = []
+        for region, text in zip(regions, texts):
+            if text in known:
+                words = {}
+                for mark, word in zip(region["marks"], known[text]):
+                    words.setdefault(mark, []).append(word)
+                region = {**region, "inkWords": words}
+            out.append(region)
+        return out
+
+    async def find_ink_words(self, text_regions, target_language=None, input_language=None):
+        """For each region where its coloured words went in the translation, None where no answer came."""
+        found = await self._with_ink_words(text_regions, input_language or self._input_language, target_language or self._target_language)
+        return [r.get("inkWords") for r in found]
+
     # Cache-only lookup so live mode can paint cached labels instantly; misses come back with translatedText=None.
     async def translate_cached_only(self, text_regions, target_language=None, input_language=None):
         self._live_inflight += 1
@@ -3212,7 +3255,7 @@ class Plugin:
                     else:
                         c["translatedText"] = None
                 out.append(c)
-            return out
+            return await self._with_ink_words(out, input_lang, target_lang, ask=False)
         except Exception as e:
             logger.error(f"translate_cached_only error: {e}")
             return None
@@ -3285,6 +3328,8 @@ class Plugin:
             to_request = [t for t in texts_to_translate if t not in cached]
 
             start_time = time.time()
+            # Asked at the same time as the text itself, so a label does not wait for its colours.
+            inked = asyncio.create_task(self._with_ink_words(text_regions, input_lang, target_lang, fresh=fresh))
             requested = await self._provider_manager.translate_text(
                 to_request, source_lang=input_lang, target_lang=target_lang
             ) if to_request else []
@@ -3309,8 +3354,9 @@ class Plugin:
             # A translation in the wrong script is no translation, so the text is shown as it was read.
             result_map = {s: (s if off_script(t, input_lang, target_lang) else t) for s, t in result_map.items()}
 
+            await asyncio.wait({inked}, timeout=INK_WORDS_WAIT_LIVE_S if self._translation_mode == "live" else INK_WORDS_WAIT_S)
             translated_regions = []
-            for region in text_regions:
+            for region in inked.result() if inked.done() else text_regions:
                 if region.get("translatedText") is not None:
                     translated_regions.append({**region, "translatedText": finalize(region["text"], region["translatedText"])})
                 else:

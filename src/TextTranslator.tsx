@@ -3,7 +3,7 @@
 import { call } from "@decky/api";
 import { TextRegion, NetworkError, ApiKeyError, RateLimitError, ModelNotAvailableError, ErrorResponse } from "./TextRecognizer";
 import { logger } from "./Logger";
-import type { LabelLook } from "./LabelLook";
+import type { Ink, LabelLook, Rgb } from "./LabelLook";
 
 // Type guard to check if response is an error
 function isErrorResponse(value: unknown): value is ErrorResponse {
@@ -50,6 +50,10 @@ export interface TranslatedRegion extends TextRegion {
     retryAt?: number;
     // Colours sampled where the text stood.
     look?: LabelLook | null;
+    // Live mode: the text colour the first look gave after these inks were read. Another one later means the game repainted the text.
+    inkedAs?: Rgb;
+    // Live mode: other inks the last read found in this text.
+    reinked?: Ink[][];
 }
 
 export class TextTranslator {
@@ -101,6 +105,17 @@ export class TextTranslator {
             await call<[string[], string, string], any>('evict_translation_cache', texts, this.targetLanguage, this.inputLanguage);
         } catch (error) {
             logger.warn('TextTranslator', 'Cache eviction failed', error);
+        }
+    }
+
+    // Where the words in a colour of their own went in each translation, null where no answer came.
+    async findInkWords(textRegions: TextRegion[]): Promise<(Record<string, string[]> | null)[] | null> {
+        try {
+            const answers = await call<[TextRegion[], string, string], (Record<string, string[]> | null)[] | null>('find_ink_words', textRegions, this.targetLanguage, this.inputLanguage);
+            return Array.isArray(answers) && answers.length === textRegions.length ? answers : null;
+        } catch (error) {
+            logger.warn('TextTranslator', 'Looking up coloured words failed', error);
+            return null;
         }
     }
 

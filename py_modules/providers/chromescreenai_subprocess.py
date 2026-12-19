@@ -226,6 +226,10 @@ def _captions_of(lines, reader, frame, language):
 
 def _caption_region(region, caption, scale_x, scale_y):
     region = dict(region)
+    if caption["inks"]:
+        region["inks"] = caption["inks"]
+    if caption["box"] is None:
+        return region
     x0, y0, x1, y1 = caption["box"]
     if caption["cut"]:
         region["text"] = caption["text"]

@@ -101,11 +101,11 @@ class FreeTranslateProvider(TranslationProvider):
         return self.SUPPORTED_LANGUAGES.copy()
 
     def _translate_chunk(self, texts: List[str], source_lang: str, target_lang: str,
-                         session: requests.Session, timeout: float) -> List[Optional[str]]:
+                         session: requests.Session, timeout: float, client: str = BATCH_CLIENT, text_format: str = 'text') -> List[Optional[str]]:
         """One request for a whole chunk. None marks an item that didn't come back usable."""
         response = session.post(
             self.BATCH_URL,
-            params={'client': self.BATCH_CLIENT, 'sl': source_lang, 'tl': target_lang},
+            params={'client': client, 'sl': source_lang, 'tl': target_lang, 'format': text_format},
             data=[('q', t) for t in texts],
             timeout=timeout,
         )
@@ -216,6 +216,27 @@ class FreeTranslateProvider(TranslationProvider):
         if not texts:
             return []
         return await asyncio.to_thread(self._run_versions, texts, self._map_language(source_lang), self._map_language(target_lang), 5.0)
+
+    def _run_marked(self, texts: List[str], source_lang: str, target_lang: str, timeout: float) -> List[Optional[str]]:
+        if time.time() < self._versions_blocked_until:
+            return [None] * len(texts)
+        try:
+            with requests.Session() as session:
+                session.headers.update({'User-Agent': self.USER_AGENT})
+                # The client of the per-text requests: the batch one drops some of the marked texts.
+                return self._translate_chunk(texts, source_lang, target_lang, session, timeout, client=self.SINGLE_CLIENT, text_format='html')
+        except RateLimitError as e:
+            logger.warning(f"{e}, coloured words are not looked up for a while")
+            self._versions_blocked_until = time.time() + self.VERSIONS_COOLDOWN_SECONDS
+        except requests.exceptions.RequestException as e:
+            logger.warning(f"Looking up coloured words failed: {e}")
+        return [None] * len(texts)
+
+    async def translate_marked(self, texts: List[str], source_lang: str, target_lang: str) -> List[Optional[str]]:
+        """Translates html and keeps its tags, None where no answer came. A block here never stops normal translation."""
+        if not texts:
+            return []
+        return await asyncio.to_thread(self._run_marked, texts[:self.BATCH_CHUNK], self._map_language(source_lang), self._map_language(target_lang), 3.0)
 
     def _translate_batch_fallback(self, texts: List[str], source_lang: str, target_lang: str,
                                   session: requests.Session, timeout: float) -> List[Optional[str]]:

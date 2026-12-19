@@ -1,6 +1,7 @@
 import { call } from "@decky/api";
 import { logger } from "./Logger";
-import { rowInk } from "./LabelLook";
+import { hexRgb, rowInk, wordsToMark } from "./LabelLook";
+import type { Ink } from "./LabelLook";
 import { latinRowBesideNative } from "./LiveLabels";
 import { takenOff, wholeRegion } from "./Beside";
 import type { Beside } from "./Beside";
@@ -69,6 +70,9 @@ export interface TextRegion {
     rubyRoom?: number;  // height the reading aids over this row took
     before?: Beside;  // what the game draws left of the text
     after?: Beside;
+    inks?: Ink[][];  // the words of each row by the colours they are written in
+    marks?: string[];  // words in a colour of their own that the translator is asked to point out
+    inkWords?: Record<string, string[]>;  // what they became in the translation, one for each time they stand in the text
     joined?: boolean;  // holds a count that was read apart, because its translation does
 }
 
@@ -254,8 +258,15 @@ function joinColumns(columns: TextRegion[]): TextRegion[] {
             lineCount: g.length,
             lineHeight: widths[widths.length >> 1],
             alignment: 'left' as const,
+            inks: joinInks(g, "horizontal"),
         };
     });
+}
+
+// Pieces of one row make one row of colours, and a row that was not measured keeps its place.
+function joinInks(regions: TextRegion[], direction: "horizontal" | "vertical"): Ink[][] | undefined {
+    if (!regions.some(r => r.inks)) return undefined;
+    return direction === "horizontal" ? [regions.flatMap(r => r.inks?.flat() ?? [])] : regions.flatMap(r => r.inks ?? [[]]);
 }
 
 function computeMedianHeight(regions: TextRegion[]): number {
@@ -652,6 +663,8 @@ export class TextRecognizer {
                 const gap = Math.min(...things.filter(t => t === read || t.gap >= 1).map(t => t.gap));
                 if (read || gap < Infinity) result[side] = { ...read, gap: Math.max(0, gap) };
             }
+            const inks = joinInks(sorted, direction);
+            if (inks) result.inks = inks;
             const rubyRoom = Math.max(...sorted.map(r => r.rubyRoom ?? 0));
             if (rubyRoom) result.rubyRoom = rubyRoom;
             if (tilt) result.angle = tilt;
@@ -972,14 +985,18 @@ export class TextRecognizer {
                     return [];
                 }
 
-                const regions = response as TextRegion[];
+                const regions = (response as Array<Omit<TextRegion, 'inks'> & { inks?: [string, string][] }>).map(r => (r.inks
+                    ? { ...r, inks: [r.inks.map(([text, colour]) => ({ text, colour: hexRgb(colour) }))] } : r)) as TextRegion[];
                 logger.info('TextRecognizer', `Got ${regions.length} regions from ${source} OCR`);
 
                 const mergedRegions = this.applyAutoGlue(regions);
                 const filteredRegions = this.filterUntranslatableText(mergedRegions);
                 logger.info('TextRecognizer', `After filtering, ${filteredRegions.length} regions remain`);
 
-                return filteredRegions;
+                return filteredRegions.map(r => {
+                    const marks = r.inks ? wordsToMark(r.inks, r.text) : [];
+                    return marks.length ? { ...r, marks } : r;
+                });
             }
             logger.error('TextRecognizer', `Failed to recognize text (${source})`);
             return [];

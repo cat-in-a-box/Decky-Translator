@@ -13,7 +13,7 @@ import {
     LiveDebug, LiveOcrPacer, applyLabelInk, applyLabelLooks, keepLabelKeys, latinRowsAreDecor, livePacingFor, reconcileLiveRegions, rejoinReads, toBackdrop,
     toLabelLooks, toLabelPercents, translationAddsNothing,
 } from "./LiveLabels";
-import type { BackdropWire, LabelLooks, LabelLooksWire, LabelPercents, LabelSides } from "./LiveLabels";
+import type { BackdropWire, LabelLooks, LabelLooksWire, LabelColours, LabelPercents } from "./LiveLabels";
 import { hasTakenOff, wholeRegion } from "./Beside";
 import { MIN_LABEL_OPACITY } from "./LabelLook";
 import type { Backdrop, LabelStyle } from "./LabelLook";
@@ -72,6 +72,7 @@ const LIVE_RETRY_MAX = 3;
 const LIVE_SHORTER_WAIT_MS = 400;
 const SHORTER_RETRY_MS = 60_000;
 const SHORTER_KEPT = 400;
+const INK_WORDS_KEPT = 400;
 
 // Main app logic
 export class GameTranslatorLogic {
@@ -90,6 +91,8 @@ export class GameTranslatorLogic {
     private shorterTranslations: boolean = false;
     // Labels already asked about, and when they may be asked about again.
     private shorterAsked: Map<string, number> = new Map();
+    // Source text -> where its coloured words went in the translation, null while nobody knows. That answer often comes after the label is up.
+    private inkWords: Map<string, Record<string, string[]> | null> = new Map();
     private currentRunId: number = 0;
     // Last screenshot-mode result, so a retry can redo it on the same frame without a new capture.
     private lastShot: { image: string; regions: TextRegion[] } | null = null;
@@ -116,7 +119,7 @@ export class GameTranslatorLogic {
     private liveLastInk: LabelPercents | null = null;
     private liveLooks: LabelLooks | null = null;
     private liveBackdrop: Backdrop | null = null;
-    private liveSides: LabelSides = new Map();
+    private liveColours: LabelColours = new Map();
     private liveLabelSeq: number = 0;
     private livePacer: LiveOcrPacer = new LiveOcrPacer(livePacingFor(''), 0);
     private liveDebug: LiveDebug | null = null;
@@ -680,7 +683,8 @@ export class GameTranslatorLogic {
         this.liveTracking = false;
         this.liveLastInk = null;
         this.liveLooks = null;
-        this.liveSides.clear();
+        this.liveColours.clear();
+        this.inkWords.clear();
         const pacing = { ...livePacingFor(this.ocrProvider), ...this.liveDebug?.switches.pacing };
         this.livePacer = new LiveOcrPacer(pacing, Date.now());
         this.liveDebug?.log('start', { provider: this.ocrProvider, pacing, switches: this.liveDebug.switches });
@@ -764,9 +768,27 @@ export class GameTranslatorLogic {
         }
     }
 
+    private withInkWords(regions: TranslatedRegion[]): TranslatedRegion[] {
+        const late = (r: TranslatedRegion) => (r.marks && !r.inkWords && this.inkWords.get(r.text)) || undefined;
+        return regions.some(late) ? regions.map(r => ({ ...r, inkWords: late(r) ?? r.inkWords })) : regions;
+    }
+
+    private findInkWords = async (runId: number): Promise<void> => {
+        const wanted = this.imageState.getRegions().filter(r => r.marks && !r.inkWords && !r.pending && !r.carried && !r.lost && !r.silent && !this.inkWords.has(r.text));
+        if (!wanted.length) return;
+        if (this.inkWords.size > INK_WORDS_KEPT) this.inkWords.clear();
+        for (const r of wanted) this.inkWords.set(r.text, null);
+        const answers = await this.textTranslator.findInkWords(wanted);
+        if (!answers || runId !== this.liveLoopRunId) return;
+        wanted.forEach((r, i) => this.inkWords.set(r.text, answers[i]));
+        const shown = this.imageState.getRegions(), filled = this.withInkWords(shown);
+        if (filled !== shown && !this.selectionModeActive) this.imageState.setRegions(filled);
+    }
+
     // Before commit, hold the latest labels back so nothing shows until the user finishes the hold.
     private renderLiveRegions = (regions: TranslatedRegion[], frameDims: { width: number; height: number }): void => {
-        if (this.liveLooks) regions = applyLabelLooks(regions, this.liveLooks, this.liveLastInk, this.liveSides);
+        regions = this.withInkWords(regions);
+        if (this.liveLooks) regions = applyLabelLooks(regions, this.liveLooks, this.liveLastInk, this.liveColours);
         // Text that left while OCR or translation ran must not flash its label.
         if (this.liveLastInk) regions = applyLabelInk(regions, this.liveLastInk, Date.now());
         regions = keepLabelKeys(this.imageState.getRegions(), regions);
@@ -1051,7 +1073,7 @@ export class GameTranslatorLogic {
                 unread: unread.map(k => [k.liveId, ink?.get(k.liveId as number) ?? null, same?.get(k.liveId as number) ?? null, k.misses ?? 0]),
             });
             // A highlight that moved to another menu row changes colours, not text.
-            const repainted = !!this.liveLooks && applyLabelLooks(merged, this.liveLooks, ink, this.liveSides) !== merged;
+            const repainted = !!this.liveLooks && applyLabelLooks(merged, this.liveLooks, ink, this.liveColours) !== merged;
 
             if (!this.liveRegionsDirty && !changed && !repainted && retry.length === 0) {
                 if (counted || backdropMoved) this.renderLiveRegions(merged, frameDims);
@@ -1113,6 +1135,7 @@ export class GameTranslatorLogic {
             }
 
             this.renderLiveRegions(finalRegions, frameDims);
+            void this.findInkWords(runId);
             this.liveRegionsDirty = false;
             this.livePhase2Failures = 0;
             this.restoreAutoHiddenLabels();
@@ -1406,6 +1429,7 @@ export class GameTranslatorLogic {
 
     setTargetLanguage = (language: string): void => {
         this.textTranslator.setTargetLanguage(language);
+        this.inkWords.clear();
         this.imageState.setLabelLanguage(language);
     }
 
