@@ -1211,7 +1211,7 @@ class CustomBindingMonitor:
 
 
 class ButtonCalibrator:
-    """Button capture for the Add Custom Button modal"""
+    """Button capture for the window that asks to hold a button"""
 
     HOLD_SEC = 2.0
     RELEASE_SEC = 0.12

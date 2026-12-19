@@ -33,8 +33,8 @@ export const languageOptions = [
 ];
 
 export const cacheProviderLabel = (p: string) => ({
-    ct2: "On-Device",
-    ct2_sugoi: "On-Device (Sugoi)",
+    ct2: "NLLB-200",
+    ct2_sugoi: "Sugoi V4",
     freegoogle: "Google Translate",
     googlecloud: "Google Cloud",
     gemini_vision: "Gemini Vision",
@@ -48,3 +48,5 @@ export const cacheLangFlag = (code: string) => {
 // compare by word content only, ignoring spacing, punctuation and case
 const cacheWordContent = (s: string) => (s || "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
 export const cacheSameText = (a: string, b: string) => cacheWordContent(a) === cacheWordContent(b);
+
+export const cacheLangName = (code: string) => languageOptions.find(o => o.data === code)?.label.split(" ").slice(1).join(" ") ?? code;

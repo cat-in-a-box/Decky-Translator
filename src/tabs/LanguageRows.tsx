@@ -1,0 +1,90 @@
+// src/tabs/LanguageRows.tsx - From and to which language, and what the engines allow there
+
+import { VFC, useEffect } from "react";
+import { HiLockClosed } from "react-icons/hi2";
+import { useSettings } from "../SettingsContext";
+import { SelectRow } from "./Rows";
+import { translatesItself } from "./engines";
+import { languageOptions } from "./cacheFormat";
+
+// Languages RapidOCR able to work with
+const rapidocrLanguages = new Set([
+    'en', 'zh-CN', 'zh-TW', 'ja', 'ko',
+    'de', 'fr', 'es', 'it', 'pt', 'nl', 'no', 'pl', 'tr', 'ro', 'vi', 'fi', 'hr',
+    'cs', 'hu', 'sv', 'da', 'id',
+    'ru', 'uk', 'el', 'th', 'bg'
+]);
+
+const useEngineRules = () => {
+    const { settings } = useSettings();
+    const offline = !translatesItself(settings) && settings.translationProvider === 'ct2';
+    return {
+        rapidocr: settings.ocrProvider === 'rapidocr',
+        sugoi: offline && settings.ct2Model === 'sugoi',
+        // The offline model has to be told the language of the game.
+        exact: offline && settings.ct2Model !== 'sugoi',
+    };
+};
+
+// Engines can be changed on the settings page with the menu closed and the other way around, so both call this.
+export const useLanguageRules = (): void => {
+    const { settings, updateSetting } = useSettings();
+    const { rapidocr, sugoi, exact } = useEngineRules();
+    const { initialized, inputLanguage, targetLanguage } = settings;
+
+    useEffect(() => {
+        if (!initialized) return;
+        if (sugoi) {
+            if (inputLanguage !== 'ja') updateSetting('inputLanguage', 'ja', 'Input language');
+            if (targetLanguage !== 'en') updateSetting('targetLanguage', 'en', 'Output language');
+        } else if ((exact && inputLanguage === 'auto') || (rapidocr && inputLanguage !== '' && !rapidocrLanguages.has(inputLanguage))) {
+            updateSetting('inputLanguage', '', 'Input language');
+        }
+    }, [initialized, rapidocr, sugoi, exact, inputLanguage, targetLanguage]);
+};
+
+const languageName = (code: string) => languageOptions.find(l => l.data === code)?.label ?? 'Choose';
+const locked = (code: string) => <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}><HiLockClosed size={12} />{languageName(code)}</span>;
+
+export type EngineLine = { name: string; ready: boolean | null };
+
+// The engine doing the part a row is about, with a dot that tells whether it can work now.
+const Engine: VFC<EngineLine> = ({ name, ready }) => (
+    <span className="dt-engine"><i className={`dt-dot ${ready === false ? 'dt-warn' : ready === null ? 'dt-dim' : ''}`} />{name}</span>
+);
+
+// The menu shows the engine under the language rows, the first run and the Engines page a hint.
+export const FromLanguageRow: VFC<{ plain?: boolean; engine?: EngineLine }> = ({ plain, engine }) => {
+    const { settings, updateSetting } = useSettings();
+    const { rapidocr, sugoi, exact } = useEngineRules();
+    const chosen = settings.inputLanguage !== '';
+    return (
+        <SelectRow
+            label="From"
+            hint={plain ? engine && <Engine {...engine} /> : sugoi ? 'Fixed by Sugoi' : !chosen && exact ? 'This engine has no auto-detect' : 'Language of the game'}
+            value={sugoi ? locked('ja') : languageName(settings.inputLanguage)}
+            valueTone={chosen ? undefined : 'warn'}
+            choices={languageOptions.filter(l => !(exact && l.data === 'auto') && !(rapidocr && !rapidocrLanguages.has(l.data)))}
+            selected={settings.inputLanguage}
+            disabled={sugoi}
+            onChange={(code) => updateSetting('inputLanguage', code, 'Input language')}
+        />
+    );
+};
+
+export const ToLanguageRow: VFC<{ plain?: boolean; engine?: EngineLine }> = ({ plain, engine }) => {
+    const { settings, updateSetting } = useSettings();
+    const { sugoi } = useEngineRules();
+    return (
+        <SelectRow
+            label="To"
+            hint={plain ? engine && <Engine {...engine} /> : sugoi ? 'Fixed by Sugoi' : 'Your language'}
+            value={sugoi ? locked('en') : languageName(settings.targetLanguage)}
+            valueTone={settings.targetLanguage === '' ? 'warn' : undefined}
+            choices={languageOptions.filter(l => l.data !== 'auto')}
+            selected={settings.targetLanguage}
+            disabled={sugoi}
+            onChange={(code) => updateSetting('targetLanguage', code, 'Output language')}
+        />
+    );
+};
