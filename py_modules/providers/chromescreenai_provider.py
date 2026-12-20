@@ -410,7 +410,7 @@ class ChromeScreenAIProvider(OCRProvider):
             except Exception:
                 pass
 
-    def _recognize_oneshot(self, image_data: bytes) -> List[TextRegion]:
+    def _recognize_oneshot(self, image_data: bytes, language: str = "auto") -> List[TextRegion]:
         temp_path = None
         try:
             start = time.time()
