@@ -1726,9 +1726,9 @@ class Plugin:
     _rapidocr_confidence: float = 0.5  # RapidOCR-specific confidence threshold (0.0-1.0)
     _rapidocr_box_thresh: float = 0.5  # RapidOCR detection box threshold (0.0-1.0)
     _rapidocr_unclip_ratio: float = 1.6  # RapidOCR box expansion ratio (1.0-3.0)
-    _rapidocr_persistent_mode: bool = False  # Keep RapidOCR worker alive between requests
-    _chromescreenai_persistent_mode: bool = False  # Keep Chrome Screen AI worker alive between requests
-    _ct2_persistent_mode: bool = False  # Keep CT2/NLLB worker alive between requests
+    _rapidocr_persistent_mode: bool = True  # Keep RapidOCR worker alive between requests
+    _chromescreenai_persistent_mode: bool = True  # Keep Chrome Screen AI worker alive between requests
+    _ct2_persistent_mode: bool = True  # Keep CT2/NLLB worker alive between requests
     _ct2_model: str = "nllb"
     _pause_game_on_overlay: bool = False  # Default to not pausing game on overlay
     _stopped_pids: list = []  # Processes pause_game froze and resume_game has not released yet
@@ -2153,9 +2153,9 @@ class Plugin:
                 "rapidocr_confidence": self._settings.get_setting("rapidocr_confidence", 0.5),
                 "rapidocr_box_thresh": self._settings.get_setting("rapidocr_box_thresh", 0.5),
                 "rapidocr_unclip_ratio": self._settings.get_setting("rapidocr_unclip_ratio", 1.6),
-                "rapidocr_persistent_mode": self._settings.get_setting("rapidocr_persistent_mode", False),
-                "chromescreenai_persistent_mode": self._settings.get_setting("chromescreenai_persistent_mode", False),
-                "ct2_persistent_mode": self._settings.get_setting("ct2_persistent_mode", False),
+                "rapidocr_persistent_mode": self._settings.get_setting("rapidocr_persistent_mode", True),
+                "chromescreenai_persistent_mode": self._settings.get_setting("chromescreenai_persistent_mode", True),
+                "ct2_persistent_mode": self._settings.get_setting("ct2_persistent_mode", True),
                 "ct2_model": self._ct2_model,
                 "pause_game_on_overlay": self._settings.get_setting("pause_game_on_overlay", False),
                 "quick_toggle_enabled": self._settings.get_setting("quick_toggle_enabled", False),
