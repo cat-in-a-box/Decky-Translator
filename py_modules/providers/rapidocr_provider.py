@@ -556,6 +556,8 @@ class RapidOCRProvider(OCRProvider):
                     rect=region["rect"],
                     confidence=region["confidence"],
                     is_dialog=region.get("is_dialog", False),
+                    angle=region.get("angle"),
+                    upright_height=region.get("upright_height"),
                 ))
             logger.debug(f"RapidOCR (worker): {len(text_regions)} regions in {elapsed:.2f}s")
             return text_regions
@@ -654,6 +656,8 @@ class RapidOCRProvider(OCRProvider):
                     rect=region["rect"],
                     confidence=region["confidence"],
                     is_dialog=region.get("is_dialog", False),
+                    angle=region.get("angle"),
+                    upright_height=region.get("upright_height"),
                 ))
 
             logger.debug(f"RapidOCR: Found {len(text_regions)} text regions in {elapsed:.2f}s")

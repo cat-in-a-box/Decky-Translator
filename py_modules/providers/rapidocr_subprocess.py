@@ -20,6 +20,7 @@ async environment. Supports two modes:
 """
 
 import json
+import math
 import os
 import sys
 
@@ -110,7 +111,19 @@ def _load_image_rgb(image_path):
     return np.array(img)
 
 
-def _result_to_regions(result, min_confidence):
+def _turned_box(text, corners, pixels):
+    """Box and slope of a line that is not level, None for any other."""
+    # The other providers are not loaded in this worker, so this one is taken from beside the script.
+    from line_tilt import seen_tilt, turned_box, upright_rect
+    cx, cy, w, h, angle = turned_box(corners)
+    turn = math.radians(angle)
+    left = cx - (w * math.cos(turn) - h * math.sin(turn)) / 2
+    top = cy - (w * math.sin(turn) + h * math.cos(turn)) / 2
+    tilt = seen_tilt(text, (left, top, w, h), angle, pixels)
+    return None if tilt is None else (upright_rect(cx, cy, w, h), round(tilt, 1))
+
+
+def _result_to_regions(result, min_confidence, pixels):
     # Parse results -- rapidocr 3.x returns a dataclass with .boxes, .txts, .scores
     regions = []
     if result and result.txts:
@@ -134,12 +147,17 @@ def _result_to_regions(result, min_confidence):
                 rect = {"left": 0, "top": 0, "right": 0, "bottom": 0}
 
             is_dialog = len(text) > 15 or any(p in text for p in '.?!,:;"')
-            regions.append({
+            region = {
                 "text": text.strip(),
                 "rect": rect,
                 "confidence": float(confidence),
                 "is_dialog": is_dialog,
-            })
+            }
+            turned = _turned_box(text, box, pixels) if box is not None and len(box) == 4 else None
+            if turned:
+                region["upright_height"] = rect["bottom"] - rect["top"]
+                region["rect"], region["angle"] = turned
+            regions.append(region)
     return regions
 
 
@@ -169,7 +187,7 @@ def run_ocr(image_path, models_dir, min_confidence, box_thresh=0.5,
 
         # Run OCR
         result = engine(img_np)
-        regions = _result_to_regions(result, min_confidence)
+        regions = _result_to_regions(result, min_confidence, img_np)
         return {"error": None, "regions": regions, "debug": debug_info}
 
     except Exception as e:
@@ -258,7 +276,7 @@ def worker_main():
 
                     img_np = _load_image_rgb(image_path)
                     result = engine(img_np)
-                    regions = _result_to_regions(result, cfg["min_confidence"])
+                    regions = _result_to_regions(result, cfg["min_confidence"], img_np)
                     _write_line({"type": "result", "error": None, "regions": regions})
                 except Exception as e:
                     import traceback

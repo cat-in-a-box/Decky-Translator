@@ -84,6 +84,7 @@ class TextRegion:
     line_count: Optional[int] = None  # Screen lines the text took, when the provider knows
     line_height: Optional[int] = None  # Height of its letters in image px, when the provider knows
     angle: Optional[float] = None  # Degrees clockwise the text is turned around the centre of rect
+    upright_height: Optional[int] = None  # Height of the upright box around a tilted line
     block: Optional[int] = None  # The provider's own text block: lines with the same number belong together
     before: Optional[Dict] = None  # What the game draws left of the text: free px up to it, and its own text when it was read
     after: Optional[Dict] = None
@@ -107,6 +108,8 @@ class TextRegion:
             d["lineHeight"] = self.line_height
         if self.angle is not None:
             d["angle"] = self.angle
+        if self.upright_height is not None:
+            d["uprightHeight"] = self.upright_height
         if self.block is not None:
             d["block"] = self.block
         if self.before is not None:

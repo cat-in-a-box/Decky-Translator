@@ -66,6 +66,8 @@ export interface TextRegion {
     lineCount?: number;  // screen lines the text took
     lineHeight?: number;  // height of one of those lines in image px
     angle?: number;  // degrees clockwise the text is turned around the centre of rect
+    tilts?: number[];  // the angles the last live reads gave
+    uprightHeight?: number;  // height of the upright box around a tilted line
     block?: number;  // the OCR's own text block: lines with the same number belong together
     rubyRoom?: number;  // height the reading aids over this row took
     before?: Beside;  // what the game draws left of the text
@@ -213,6 +215,51 @@ function tiltsApart(a: TextRegion, b: TextRegion): boolean {
     return Math.abs((a.angle ?? 0) - (b.angle ?? 0)) > 5;
 }
 
+type Point = [number, number];
+const SLOPE_FROM = 3;
+
+const middleOf = ({ rect }: TextRegion): Point => [(rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2];
+
+function movedTo(r: TextRegion, [x, y]: Point): TextRegion {
+    const [cx, cy] = middleOf(r), dx = Math.round(x - cx), dy = Math.round(y - cy);
+    return { ...r, rect: { left: r.rect.left + dx, top: r.rect.top + dy, right: r.rect.right + dx, bottom: r.rect.bottom + dy } };
+}
+
+function turnedAbout([x, y]: Point, [ox, oy]: Point, angle: number): Point {
+    const cos = Math.cos(angle * Math.PI / 180), sin = Math.sin(angle * Math.PI / 180);
+    return [ox + (x - ox) * cos - (y - oy) * sin, oy + (x - ox) * sin + (y - oy) * cos];
+}
+
+interface Slope {
+    rows: TextRegion[];
+    angle: number;
+}
+
+// Rows on one slope that stand close together, with the slope most of their text has.
+function findSlopes(regions: TextRegion[], medianH: number): Slope[] {
+    const near = (a: TextRegion, b: TextRegion) =>
+        Math.max(a.rect.left, b.rect.left) - Math.min(a.rect.right, b.rect.right) <= 3 * medianH
+        && Math.max(a.rect.top, b.rect.top) - Math.min(a.rect.bottom, b.rect.bottom) <= 4 * medianH;
+    const left = regions.filter(r => Math.abs(r.angle ?? 0) >= SLOPE_FROM);
+    const found: Slope[] = [];
+    while (left.length) {
+        const rows = [left.shift()!];
+        for (let i = 0; i < rows.length; i++) {
+            for (let j = left.length - 1; j >= 0; j--) {
+                if (!tiltsApart(rows[i], left[j]) && near(rows[i], left[j])) rows.push(left.splice(j, 1)[0]);
+            }
+        }
+        // A short row of the same text can be read as level.
+        const mates = regions.filter(r => Math.abs(r.angle ?? 0) < SLOPE_FROM && r.block !== undefined
+            && rows.some(q => q.block === r.block && near(q, r) && (r.angle === undefined || !tiltsApart(q, r))));
+        const widths = rows.map(r => ({ angle: r.angle!, width: r.rect.right - r.rect.left })).sort((a, b) => a.angle - b.angle);
+        let rest = widths.reduce((sum, w) => sum + w.width, 0) / 2;
+        const { angle } = widths.find(w => (rest -= w.width) <= 0) ?? widths[0];
+        if (rows.length + mates.length > 1) found.push({ rows: [...rows, ...mates], angle });
+    }
+    return found;
+}
+
 const COLUMN_SCRIPTS = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
 
 // Japanese and Chinese set top to bottom come as columns far taller than wide.
@@ -271,7 +318,7 @@ function joinInks(regions: TextRegion[], direction: "horizontal" | "vertical"): 
 
 function computeMedianHeight(regions: TextRegion[]): number {
     const heights = regions
-        .map(r => r.rect.bottom - r.rect.top)
+        .map(r => r.uprightHeight ?? r.rect.bottom - r.rect.top)
         .filter(h => h > 0)
         .sort((a, b) => a - b);
 
@@ -359,7 +406,7 @@ export class TextRecognizer {
     // Phase 2: group text lines into paragraphs.
     // Checks: vertical gap, horizontal overlap ratio, height compatibility.
     // groupingPower scales the vertical gap threshold.
-    private assembleParagraphs(lines: TextRegion[], medianH: number): TextRegion[] {
+    private assembleParagraphs(lines: TextRegion[], medianH: number, knownRows = false): TextRegion[] {
         const n = lines.length;
         if (n <= 1) return [...lines];
 
@@ -420,8 +467,8 @@ export class TextRecognizer {
                 // For multi-line regions (e.g. OCR returned a block spanning
                 // multiple visual lines), normalize by estimated line count
                 // so the comparison reflects per-line font size, not total height.
-                const estLinesA = Math.max(1, Math.round(hA / medianH));
-                const estLinesB = Math.max(1, Math.round(hB / medianH));
+                const estLinesA = knownRows ? regionLineCount(la) : Math.max(1, Math.round(hA / medianH));
+                const estLinesB = knownRows ? regionLineCount(lb) : Math.max(1, Math.round(hB / medianH));
                 const lineHA = sameBlock ? hA : hA / estLinesA;
                 const lineHB = sameBlock ? hB : hB / estLinesB;
                 const apart = (p: number, q: number) => p <= 0 || q <= 0 ? 1 : Math.max(p, q) / Math.min(p, q);
@@ -824,6 +871,17 @@ export class TextRecognizer {
         return result.filter((_, i) => !removed.has(i));
     }
 
+    // Rows on a slope are laid level around one point, put together like any others and turned back.
+    private assembleSlope({ rows, angle }: Slope, medianH: number): TextRegion[] {
+        const about = middleOf(rows[0]);
+        const level = rows.map(r => ({ ...movedTo(r, turnedAbout(middleOf(r), about, -angle)), angle: undefined }));
+        const knownRows = rows.some(r => regionLineCount(r) > 1);
+        return this.assembleParagraphs(this.assembleLines(level, medianH), medianH, knownRows).map(p => {
+            const alone = level.findIndex(r => r.text === p.text && r.rect.left === p.rect.left && r.rect.top === p.rect.top);
+            return alone >= 0 ? rows[alone] : { ...movedTo(p, turnedAbout(middleOf(p), about, angle)), angle };
+        });
+    }
+
     applyAutoGlue(regions: TextRegion[]): TextRegion[] {
         if (!regions || regions.length <= 1) return regions;
 
@@ -844,12 +902,15 @@ export class TextRecognizer {
         logger.debug('TextRecognizer', `Auto-glue: Median line height = ${medianH}px, grouping power = ${this.groupingPower}`);
 
         // Phase 1: assemble word-level boxes into lines
-        const lines = this.assembleLines(regions, medianH);
+        const slopes = findSlopes(regions, medianH);
+        const onSlope = new Set(slopes.flatMap(s => s.rows));
+        const lines = this.assembleLines(regions.filter(r => !onSlope.has(r)), medianH);
         logger.debug('TextRecognizer', `Auto-glue: Phase 1 produced ${lines.length} lines from ${regions.length} boxes`);
 
         // Phase 2: assemble lines into paragraphs
         const paragraphs = this.assembleParagraphs(lines, medianH);
         logger.debug('TextRecognizer', `Auto-glue: Phase 2 produced ${paragraphs.length} paragraphs from ${lines.length} lines`);
+        for (const slope of slopes) paragraphs.push(...this.assembleSlope(slope, medianH));
         paragraphs.push(...joinColumns([...columns].filter(c => !ruby.has(c))));
 
         // Sort into reading order: top-to-bottom, left-to-right with tolerance

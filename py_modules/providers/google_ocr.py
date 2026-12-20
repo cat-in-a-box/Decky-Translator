@@ -11,6 +11,7 @@ from typing import List, Optional, Tuple
 import requests
 
 from .base import OCRProvider, ProviderType, TextRegion, NetworkError, ApiKeyError, RateLimitError, classify_google_error, google_post
+from .line_tilt import ends_apart, may_be_tilted, turned_box, upright_rect
 
 logger = logging.getLogger(__name__)
 
@@ -219,7 +220,7 @@ class GoogleVisionProvider(OCRProvider):
             # Determine if dialog
             is_dialog = len(para_text) > 15 or any(p in para_text for p in '.?!,:;"')
 
-            return TextRegion(
+            region = TextRegion(
                 text=para_text,
                 rect={
                     "left": min(x_coords),
@@ -232,9 +233,30 @@ class GoogleVisionProvider(OCRProvider):
                 line_count=line_count,
                 line_height=self._line_height(paragraph)
             )
+            self._lay_on_slope(region, paragraph)
+            return region
         except Exception as e:
             logger.debug(f"Error parsing paragraph {block_idx}_{para_idx}: {e}")
             return None
+
+    @staticmethod
+    def _lay_on_slope(region: TextRegion, paragraph: dict) -> None:
+        """Gives a tilted paragraph its own box and angle, while a level one stays as it is."""
+        def corners(part):
+            return [(v.get('x', 0), v.get('y', 0)) for v in part.get('boundingBox', {}).get('vertices', [])]
+
+        around = corners(paragraph)
+        if len(around) != 4:
+            return
+        cx, cy, width, height, angle = turned_box(around)
+        rows = sorted(turned_box(c)[3] for c in map(corners, paragraph.get('words', [])) if len(c) == 4)
+        row = rows[min(len(rows) - 1, len(rows) * 3 // 4)] if rows else height
+        if not may_be_tilted(region.text, width, row, angle) or not ends_apart(width, angle):
+            return
+        region.upright_height = region.rect["bottom"] - region.rect["top"]
+        region.rect = upright_rect(cx, cy, width, height)
+        region.angle = round(angle, 1)
+        region.line_height = int(round(row))
 
     @staticmethod
     def _line_height(paragraph: dict) -> Optional[int]:

@@ -6,7 +6,7 @@ import { TranslatedRegion } from "./TextTranslator";
 import { regionLineCount, regionLineHeight } from "./TextRecognizer";
 import {
     BOX_PAD_X, GROUND_COLS, LABEL_LINE_HEIGHT, LABEL_PAD_X, backdropMoved, eraseText, inkRows, inkedLook, isErased, labelPaint, labelSpot, layoutLabels, lightStrokes, readBackdrop, sampleLook,
-    textIsLight, turnedRect,
+    textIsLight, turnedPlace, turnedRect,
 } from "./LabelLook";
 import type { Backdrop, LabelInput, LabelLook, LabelSpot, LabelStyle, LayoutMemory, Measure } from "./LabelLook";
 import { applyLabelInk, rectTouchesBlocks } from "./LiveLabels";
@@ -1431,10 +1431,8 @@ export const TranslatedTextOverlay: VFC<{
                         return regions.map((region, index) => {
                             const layout = layouts[index];
                             if (region.lost || region.silent || layout.lines.length === 0) return null;
-                            // A label on a slope turns around the centre of its text, so it is centred there too.
                             const tilt = region.angle ?? 0;
-                            const left = tilt ? scaled[index].left + (scaled[index].width - layout.width) / 2 : layout.left;
-                            const top = tilt ? scaled[index].top + (scaled[index].height - layout.height) / 2 : layout.top;
+                            const { left, top } = tilt ? turnedPlace(layout, scaled[index], tilt) : layout;
                             const look = region.look ?? shot.looks[index];
                             const spot = spotFor(look, left, top, layout.width, layout.height, tilt);
                             // A plate that carries on the panel under the text has the panel's own colour.

@@ -249,6 +249,19 @@ def _caption_region(region, caption, scale_x, scale_y):
     return region
 
 
+def _tilt_of(text, box, angle, frame):
+    """Slope to draw the label at, None for a level one."""
+    # A smaller tilt keeps both ends of the text inside an upright label.
+    if box[2] * math.sin(math.radians(abs(angle))) >= box[3] / 2:
+        return angle
+    if frame is None:
+        return None
+    import numpy as np
+    from providers.line_tilt import seen_tilt
+    rgba, width, height = frame
+    return seen_tilt(text, box, angle, np.frombuffer(rgba, np.uint8, width * height * 4).reshape(height, width, 4))
+
+
 def _proto_to_regions(proto_bytes, scale_x, scale_y, min_confidence, reader=None, frame=None, language=""):
     from providers.chromescreenai_protos.chrome_screen_ai_pb2 import VisualAnnotation
 
@@ -288,9 +301,9 @@ def _proto_to_regions(proto_bytes, scale_x, scale_y, min_confidence, reader=None
             "is_dialog": _is_dialog(text),
             "block": line.block_id,
         }
-        # A smaller tilt keeps both ends of the text inside an upright label.
-        if w * math.sin(abs(turn)) >= h / 2:
-            region["angle"] = round(angle, 1)
+        tilt = _tilt_of(text, (bb.x, bb.y, w, h), angle, frame)
+        if tilt is not None:
+            region["angle"] = round(tilt, 1)
         lines.append(line)
         whole.append(region)
 

@@ -328,6 +328,21 @@ function withInksOf(p: TranslatedRegion, n: TranslatedRegion): TranslatedRegion 
     return { ...p, inks: n.inks, reinked: undefined, inkedAs: undefined };
 }
 
+const TILT_READS = 5;
+const TILT_STEP_DEG = 0.5;
+
+// One wrong read turns no label, and a turned one goes level only when most of the last reads say so.
+function withTiltOf(p: TranslatedRegion, n: TranslatedRegion): TranslatedRegion {
+    if (!p.angle && !n.angle && !p.tilts) return p;
+    const tilts = [...(p.tilts ?? [p.angle ?? 0]), n.angle ?? 0].slice(-TILT_READS);
+    const turned = tilts.filter(t => t).sort((a, b) => a - b);
+    const onSlope = p.angle ? turned.length * 3 >= tilts.length : turned.length * 2 > tilts.length;
+    const middle = onSlope ? turned[turned.length >> 1] : undefined;
+    const angle = middle && p.angle && Math.abs(middle - p.angle) < TILT_STEP_DEG ? p.angle : middle;
+    if (angle === p.angle && String(tilts) === String(p.tilts)) return p;
+    return { ...p, angle, tilts: turned.length ? tilts : undefined };
+}
+
 // A read that missed the key its label knows, as if it had been set apart there too.
 function asBare(n: TranslatedRegion, p: TranslatedRegion): TranslatedRegion {
     const was = wholeRegion(p).rect;
@@ -519,7 +534,7 @@ export function reconcileLiveRegions(input: ReconcileInput) {
         const tick = edge ?? (held ? null : ticked(before, n.text));
         if (tick || held || before.numberMisses !== undefined) counted = true;
         const numbered = held ? { ...before, numberMisses } : (tick ?? before).numberMisses !== undefined ? { ...(tick ?? before), numberMisses: undefined } : tick ?? before;
-        const p = withInksOf(numbered, n);
+        const p = withTiltOf(withInksOf(numbered, n), n);
         if (p !== numbered) counted = true;
         // A label that keeps its number keeps the box that covers it.
         const off = !!ink && !held && !samePlace(p.rect, n.rect);

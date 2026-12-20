@@ -1381,6 +1381,14 @@ export function turnedRect(r: { left: number; top: number; right: number; bottom
     return { left: x - w * cos - h * sin, top: y - w * sin - h * cos, right: x + w * cos + h * sin, bottom: y + w * sin + h * cos };
 }
 
+// Where a plate turned about its centre goes: what the layout moved it by from its box is moved along the slope.
+export function turnedPlace(plate: LabelBox, box: LabelBox, angle: number): { left: number; top: number } {
+    const cos = Math.cos(angle * Math.PI / 180), sin = Math.sin(angle * Math.PI / 180);
+    const growX = (box.width - plate.width) / 2, growY = (box.height - plate.height) / 2;
+    const dx = plate.left - box.left - growX, dy = plate.top - box.top - growY;
+    return { left: box.left + growX + dx * cos - dy * sin, top: box.top + growY + dx * sin + dy * cos };
+}
+
 const ERASE_STEP = 34;
 const ERASE_CONTEXT = 8;
 const GROUND_WEIGHT = 0.5;
