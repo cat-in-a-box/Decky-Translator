@@ -38,7 +38,10 @@ export const OCR_ENGINES: Engine[] = [
     { id: 'ocrspace', name: 'OCR.space', logo: ocrspaceLogo, facts: 'Free, based in Europe, for light use: 500 screens a day', quality: 2, speed: 3 },
     { id: 'rapidocr', name: 'RapidOCR', logo: steamdeckLogo, facts: 'Open-source reader, can be fine-tuned', quality: 1, speed: 1 },
 ];
-export const LIVE_OCR_ENGINES = ['chromescreenai', 'googlecloud'];
+// Live reads with this engine only, so the one picked for Screenshot stays in the settings and comes back after Live.
+export const LIVE_OCR_ENGINE = 'chromescreenai';
+export const liveOn = (s: Settings): boolean => s.enabled && s.translationMode === 'live';
+const ocrId = (s: Settings): string => liveOn(s) ? LIVE_OCR_ENGINE : s.ocrProvider;
 
 // Both offline models are one provider in the settings, while here each is an engine of its own.
 export const TRANSLATION_ENGINES: Engine[] = [
@@ -48,17 +51,17 @@ export const TRANSLATION_ENGINES: Engine[] = [
     { id: 'nllb', name: 'NLLB-200', logo: steamdeckLogo, facts: 'Model from Meta, you choose the game language yourself', quality: 1, speed: 1, tag: 'experimental' },
 ];
 
-export const ocrEngine = (s: Settings): Engine => OCR_ENGINES.find(e => e.id === s.ocrProvider) ?? OCR_ENGINES[0];
+export const ocrEngine = (s: Settings): Engine => OCR_ENGINES.find(e => e.id === ocrId(s)) ?? OCR_ENGINES[0];
 const translationEngineId = (s: Settings): string => s.translationProvider === 'ct2' ? s.ct2Model : s.translationProvider;
 export const translationEngine = (s: Settings): Engine => TRANSLATION_ENGINES.find(e => e.id === translationEngineId(s)) ?? TRANSLATION_ENGINES[1];
 // Gemini translates what it reads, so no other engine is in use beside it.
-export const translatesItself = (s: Settings): boolean => s.ocrProvider === 'gemini_vision';
+export const translatesItself = (s: Settings): boolean => ocrId(s) === 'gemini_vision';
 export const translatesOffline = (s: Settings): boolean => s.translationProvider === 'ct2' && !translatesItself(s);
 // Other wordings come from Google, and whoever translates offline does not want the text sent there.
 export const asksShorter = (s: Settings): boolean => s.shorterTranslations && !s.allowLabelGrowth && !translatesOffline(s);
 const translatesWith = (s: Settings, id: string): boolean => !translatesItself(s) && translationEngineId(s) === id;
 
-const usesGoogleKey = (s: Settings): boolean => s.ocrProvider === 'googlecloud' || translatesWith(s, 'googlecloud');
+const usesGoogleKey = (s: Settings): boolean => ocrId(s) === 'googlecloud' || translatesWith(s, 'googlecloud');
 
 // The setting with the key an engine cannot work without.
 export const keySetting = (id: string): 'googleApiKey' | 'geminiApiKey' | null =>
@@ -80,7 +83,7 @@ interface EngineFiles { id: string; downloading: boolean; progress: number }
 export const missingFiles = (s: Settings, status: EngineStatus): EngineFiles | null => {
     const { provider } = status;
     if (!provider || provider.error) return null;
-    for (const id of [s.ocrProvider, translatesItself(s) ? '' : translationEngineId(s)]) {
+    for (const id of [ocrId(s), translatesItself(s) ? '' : translationEngineId(s)]) {
         if (hasFiles(id) && !provider[`${id}_downloaded`]) {
             return { id, downloading: !!provider[`${id}_downloading`], progress: provider[`${id}_progress`] || 0 };
         }
@@ -95,15 +98,15 @@ export const sizeToDownload = (id: string, { provider }: EngineStatus): string |
 // Why a web engine does not answer, null when it does or when that is not known yet.
 export const engineProblem = (s: Settings, status: EngineStatus, kind: 'ocr' | 'translation'): string | null => {
     const reach = status.reach?.[kind];
-    if (reach && !reach.ok && reach.provider === (kind === 'ocr' ? s.ocrProvider : s.translationProvider)) {
+    if (reach && !reach.ok && reach.provider === (kind === 'ocr' ? ocrId(s) : s.translationProvider)) {
         return `Not reachable: ${reach.reason || 'no answer'}`;
     }
-    const usage = kind === 'ocr' && s.ocrProvider === 'ocrspace' ? status.provider?.ocr_usage : null;
+    const usage = kind === 'ocr' && ocrId(s) === 'ocrspace' ? status.provider?.ocr_usage : null;
     if (usage?.rate_remaining === 0 && usage.rate_reset_seconds > 0) return `Limit reached, resets in ${Math.ceil(usage.rate_reset_seconds / 60)} min`;
     return usage?.remaining === 0 ? 'No requests left for today' : null;
 };
 
-const engineId = (s: Settings, kind: 'ocr' | 'translation'): string => kind === 'ocr' || translatesItself(s) ? s.ocrProvider : translationEngineId(s);
+const engineId = (s: Settings, kind: 'ocr' | 'translation'): string => kind === 'ocr' || translatesItself(s) ? ocrId(s) : translationEngineId(s);
 
 export const engineName = (s: Settings, kind: 'ocr' | 'translation'): string =>
     kind === 'ocr' || translatesItself(s) ? ocrEngine(s).name : translationEngine(s).name;
@@ -146,7 +149,7 @@ export function useEngineStatus(settings: Settings, active: boolean): { status: 
         refresh();
         const id = setInterval(refresh, downloading ? DOWNLOAD_MS : STATUS_MS);
         return () => clearInterval(id);
-    }, [active, downloading, settings.ocrProvider, settings.translationProvider, settings.ct2Model, refresh]);
+    }, [active, downloading, ocrId(settings), settings.translationProvider, settings.ct2Model, refresh]);
 
     useEffect(() => {
         setReach(null);
@@ -169,7 +172,7 @@ export function useEngineStatus(settings: Settings, active: boolean): { status: 
         };
         probe();
         return () => { gone = true; clearTimeout(timer); };
-    }, [active, settings.enabled, settings.ocrProvider, settings.translationProvider, settings.googleApiKey, settings.geminiApiKey]);
+    }, [active, settings.enabled, ocrId(settings), settings.translationProvider, settings.googleApiKey, settings.geminiApiKey]);
 
     return { status: { provider, reach }, refresh };
 }

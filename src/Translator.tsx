@@ -147,7 +147,7 @@ export class GameTranslatorLogic {
     private toggleHeldListeners: Array<(held: boolean) => void> = [];
 
     // Provider settings for upfront validation
-    private ocrProvider: string = "rapidocr";
+    private chosenOcrProvider: string = "rapidocr";
     private translationProvider: string = "freegoogle";
     private ct2Model: string = "nllb";
     private hasGoogleApiKey: boolean = false;
@@ -1568,9 +1568,14 @@ export class GameTranslatorLogic {
         this.imageState.setTranslatedTextFontStyle(style);
     }
 
+    // Live reads with Chrome Screen AI only, whatever is chosen for Screenshot.
+    private get ocrProvider(): string {
+        return this.translationMode === 'live' ? 'chromescreenai' : this.chosenOcrProvider;
+    }
+
     // Methods for provider settings (used for upfront API key validation)
     setOcrProvider = (provider: string): void => {
-        this.ocrProvider = provider;
+        this.chosenOcrProvider = provider;
         logger.debug('Translator', `OCR provider set to: ${provider}`);
     }
 

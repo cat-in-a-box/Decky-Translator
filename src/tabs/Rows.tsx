@@ -32,6 +32,9 @@ const CSS = `
     .dt-value { flex: 0 0 auto; max-width: 66%; display: flex; align-items: center; gap: 6px; font-size: 14px; color: #929aa3; white-space: nowrap; overflow: hidden; }
     .dt-value > span { overflow: hidden; text-overflow: ellipsis; }
     .dt-disabled { opacity: 0.5; }
+    .dt-locked { margin-bottom: 10px; border: 1px solid rgba(255, 255, 255, 0.13); border-radius: 8px; overflow: hidden; }
+    .dt-locked > .dt-row { color: #ffffff; }
+    .dt-locked > .dt-row > * { opacity: 0.5; }
     .dt-row.dt-focus { background: var(--dt-focus); color: #ffffff; }
     .dt-focus > .dt-label .dt-hint:not(.dt-warn):not(.dt-bad), .dt-focus > .dt-hint, .dt-focus > .dt-value:not(.dt-warn) { color: #dcdedf; }
     .dt-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: #4caf50; }

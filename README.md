@@ -51,7 +51,7 @@ Pick a mode at the top of the plugin menu:
 - **Screenshot** - press "Translate". The plugin takes a screenshot, translates the text on it and shows the result as an overlay. Press <picture><source media="(prefers-color-scheme: dark)" srcset="assets/icons/light/qam.svg"><img height="16" alt="QAM" src="assets/icons/dark/qam.svg"></picture> to open the menu again and press "Close" to dismiss it
 - **Live** - press "Start Live". The plugin keeps watching the screen and updates the translations whenever the picture changes. The labels are drawn over the running game, so you can keep playing. Press "Stop Live" to stop
 
-Live mode works only with Chrome Screen AI or Google Cloud as the OCR provider, and the translation cache is always on there to keep repeated text from burning API usage. The game is not paused in Live mode.
+Live mode always reads the screen with Chrome Screen AI. The OCR provider you picked for Screenshot mode comes back when you leave it. The translation cache is always on in Live mode to keep repeated text from burning API usage, and the game is not paused.
 
 The languages are right there in the menu too. Everything else is on the settings page behind <picture><source media="(prefers-color-scheme: dark)" srcset="assets/icons/light/gear.svg"><img height="16" alt="Settings" src="assets/icons/dark/gear.svg"></picture>, next to the main button.
 

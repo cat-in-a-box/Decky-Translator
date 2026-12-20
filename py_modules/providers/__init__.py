@@ -274,6 +274,8 @@ class ProviderManager:
         rapidocr = self.get_ocr_provider(ProviderType.RAPIDOCR)
         if rapidocr:
             rapidocr.set_persistent_mode(True)
+            # Stopping the worker leaves the flag on, so the line above alone would not bring it back.
+            rapidocr.start_worker()
 
     def set_chromescreenai_persistent_mode(
         self, enabled: bool, apply_to_provider: bool = True

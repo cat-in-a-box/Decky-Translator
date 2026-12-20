@@ -1,7 +1,7 @@
 // src/tabs/TabMain.tsx - What the Quick Access menu shows: the mode, the languages and the translate button
 
 import { Focusable, NavEntryPositionPreferences, Navigation, Router, showModal } from "@decky/ui";
-import { toaster, useQuickAccessVisible } from "@decky/api";
+import { useQuickAccessVisible } from "@decky/api";
 import { ReactNode, VFC, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { BsArrowRepeat, BsBook, BsBroadcast, BsCloudArrowDownFill, BsGearFill, BsKeyFill, BsPower, BsQrCode, BsTranslate, BsXLg } from "react-icons/bs";
 import { SiKofi } from "react-icons/si";
@@ -12,7 +12,7 @@ import { logger } from "../Logger";
 import { DictionaryModal, useDictionaryDue } from "./DictionaryModal";
 import { ActButton, PluginMark, SettingsLook, useModeClass } from "./Rows";
 import { FromLanguageRow, ToLanguageRow, useLanguageRules } from "./LanguageRows";
-import { LIVE_OCR_ENGINES, engineName, engineReady, hasProblem, missingFiles, missingKey, useEngineStatus } from "./engines";
+import { engineName, engineReady, hasProblem, missingFiles, missingKey, useEngineStatus } from "./engines";
 import { askForKey } from "./KeyModal";
 import { openSettings } from "./SettingsPage";
 import { FirstRun, firstRunStep } from "./FirstRun";
@@ -144,10 +144,6 @@ export const TabMain: VFC<{ logic: GameTranslatorLogic; overlayVisible: boolean 
         }
         const translationMode = value === 2 ? 'live' : 'screenshot';
         if (settings.translationMode !== translationMode) {
-            if (translationMode === 'live' && !LIVE_OCR_ENGINES.includes(settings.ocrProvider)) {
-                await updateSetting('ocrProvider', 'chromescreenai', 'OCR provider');
-                toaster.toast({ title: 'OCR switched to Chrome Screen AI', body: 'Live mode works only with Chrome Screen AI or Google Cloud OCR', duration: 3500 });
-            }
             await updateSetting('translationMode', translationMode, 'Translation mode');
         }
         // Goes last: it waits for the OCR worker to load, and the menu would show the old mode all that time.
@@ -186,7 +182,7 @@ export const TabMain: VFC<{ logic: GameTranslatorLogic; overlayVisible: boolean 
             {settings.enabled ? (
                 <>
                     <div className="dt-card dt-langs">
-                        <FromLanguageRow plain engine={{ name: engineName(settings, 'ocr'), ready: engineReady(settings, status, 'ocr') }} />
+                        <FromLanguageRow plain engine={{ name: engineName(settings, 'ocr'), ready: engineReady(settings, status, 'ocr'), locked: live }} />
                         <ToLanguageRow plain engine={{ name: engineName(settings, 'translation'), ready: engineReady(settings, status, 'translation') }} />
                     </div>
                     <Focusable className="dt-acts" flow-children="horizontal" navEntryPreferPosition={NavEntryPositionPreferences.PREFERRED_CHILD}>

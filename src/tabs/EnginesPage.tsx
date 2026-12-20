@@ -11,11 +11,11 @@ import { CacheEntriesModal } from "./CacheEntriesModal";
 import { askForKey } from "./KeyModal";
 import { FromLanguageRow } from "./LanguageRows";
 import {
-    Engine, EngineStatus, LIVE_OCR_ENGINES, OCR_ENGINES, TRANSLATION_ENGINES, engineProblem, hasFiles, keySetting,
-    missingFiles, ocrEngine, sizeToDownload, translatesItself, translationEngine, useModelDownload,
+    Engine, EngineStatus, LIVE_OCR_ENGINE, OCR_ENGINES, TRANSLATION_ENGINES, engineProblem, hasFiles, keySetting,
+    liveOn, missingFiles, ocrEngine, sizeToDownload, translatesItself, translationEngine, useModelDownload,
 } from "./engines";
 
-const Logo: VFC<{ src: string; size?: number }> = ({ src, size = 24 }) => <img src={src} alt="" style={{ width: `${size}px`, height: `${size}px`, objectFit: 'contain', flex: 'none' }} />;
+const Logo: VFC<{ src: string }> = ({ src }) => <img src={src} alt="" style={{ width: '24px', height: '24px', objectFit: 'contain', flex: 'none' }} />;
 
 const Rating: VFC<{ name: string; value: number }> = ({ name, value }) => (
     <span style={{ display: 'flex', alignItems: 'center', gap: '2px' }}>
@@ -26,7 +26,7 @@ const Rating: VFC<{ name: string; value: number }> = ({ name, value }) => (
 
 // Five engines with three lines each only fit between Steam's two bars with less air around them, hence dt-tight.
 const PICKER_CSS = `
-    .dt-picker-title { display: flex; align-items: baseline; gap: 10px; padding: 0 12px 10px; font-size: 18px; line-height: 24px; font-weight: 600; color: #ffffff; }
+    .dt-picker-title { padding: 0 12px 10px; font-size: 18px; line-height: 24px; font-weight: 600; color: #ffffff; }
     .dt-tight { margin: -13px 0; }
     .dt-tight > .dt-picker-title { padding-bottom: 5px; }
     .dt-tight .dt-group { margin-bottom: 8px; }
@@ -45,28 +45,25 @@ const PICKER_CSS = `
     .dt-pills > .dt-pill-no { background: rgba(255, 255, 255, 0.06); color: #68717b; text-decoration: line-through; }
     .dt-focus .dt-pill-no { color: #98a1ab; }
     .dt-rating { flex: none; display: grid; gap: 4px; }
-    .dt-unfit { opacity: 0.42; }
 `;
 
 const EnginePicker: VFC<{ kind: 'ocr' | 'translation'; settings: Settings; status: EngineStatus; selected: string; mode: string; onPick: (id: string) => void; closeModal?: () => void }> = ({ kind, settings, status, selected, mode, onPick, closeModal }) => {
     const ocr = kind === 'ocr';
-    const live = ocr && settings.translationMode === 'live';
     const engines = ocr ? OCR_ENGINES : TRANSLATION_ENGINES;
     const recommended = engines.filter(e => e.recommended);
 
     const rowOf = (e: Engine) => {
         const key = keySetting(e.id);
         const size = sizeToDownload(e.id, status);
-        const worksLive = LIVE_OCR_ENGINES.includes(e.id);
-        const usable = !live || worksLive;
+        const worksLive = e.id === LIVE_OCR_ENGINE;
         return (
             <Focusable
                 key={e.id}
-                className={`dt-row ${usable ? '' : 'dt-unfit'}`}
+                className="dt-row"
                 focusClassName="dt-focus"
                 noFocusRing
                 preferredFocus={e.id === selected}
-                onActivate={usable ? () => { onPick(e.id); closeModal?.(); } : undefined}
+                onActivate={() => { onPick(e.id); closeModal?.(); }}
             >
                 <Logo src={e.logo} />
                 <div className="dt-label">
@@ -92,10 +89,7 @@ const EnginePicker: VFC<{ kind: 'ocr' | 'translation'; settings: Settings; statu
         <ModalRoot onCancel={closeModal} onEscKeypress={closeModal}>
             <SettingsLook mode={mode} className={ocr ? 'dt-tight' : ''}>
                 <style>{PICKER_CSS}</style>
-                <div className="dt-picker-title">
-                    {ocr ? 'Recognition' : 'Translation'}
-                    {live && <div className="dt-hint" style={{ margin: 0, fontWeight: 400 }}>Live works with the first two</div>}
-                </div>
+                <div className="dt-picker-title">{ocr ? 'Recognition for Screenshot mode' : 'Translation'}</div>
                 {recommended.length > 0 && <Part look="best" tab={<><BsStarFill size={9} />Recommended</>}>{recommended.map(rowOf)}</Part>}
                 <div className="dt-card">{engines.filter(e => !e.recommended).map(rowOf)}</div>
             </SettingsLook>
@@ -113,6 +107,24 @@ const EngineRow: VFC<{ caption: string; engine: Engine; ready: boolean; problem:
         onActivate={onActivate}
     />
 );
+
+// Live has no choice of engine, so A only shakes the lock.
+const LockedEngineRow: VFC<{ engine: Engine; ready: boolean }> = ({ engine, ready }) => {
+    const lock = useRef<HTMLDivElement>(null);
+    const shake = () => { lock.current?.animate({ transform: ['none', 'translateX(-3px)', 'translateX(3px)', 'translateX(-3px)', 'translateX(3px)', 'none'] }, 400); };
+    return (
+        <div className="dt-group dt-locked">
+            <ActionRow
+                icon={<Logo src={engine.logo} />}
+                label={<><div className="dt-hint" style={{ margin: 0 }}>Recognition</div>{engine.name}</>}
+                hint="Locked to this engine in Live mode"
+                value={<><div className={`dt-dot ${ready ? '' : 'dt-warn'}`} /><div ref={lock} style={{ color: '#ffffff' }}><HiLockClosed size={14} /></div></>}
+                onActivate={shake}
+                actionName="Locked"
+            />
+        </div>
+    );
+};
 
 // The files of an offline engine: getting them, how far that is, what is installed and how to be rid of it.
 const FilesRows: VFC<{ engine: Engine; blocked?: string; focus: boolean; onFocused: () => void; onChanged: () => void }> = ({ engine, blocked, focus, onFocused, onChanged }) => {
@@ -312,6 +324,7 @@ export const EnginesPage: VFC<{ status: EngineStatus; focusFiles: boolean; onFil
         return saved;
     };
     const live = settings.translationMode === 'live';
+    const locked = liveOn(settings);
     const ocr = ocrEngine(settings);
     const translation = translatesItself(settings) ? null : translationEngine(settings);
     const missing = missingFiles(settings, status);
@@ -374,7 +387,7 @@ export const EnginesPage: VFC<{ status: EngineStatus; focusFiles: boolean; onFil
     const blocked = status.provider?.[`${otherModel}_downloading`]
         ? `${otherModel === 'sugoi' ? 'Sugoi V4' : 'NLLB-200'} is still downloading, wait for it to finish`
         : undefined;
-    const usage = settings.ocrProvider === 'ocrspace' ? status.provider?.ocr_usage : null;
+    const usage = ocr.id === 'ocrspace' ? status.provider?.ocr_usage : null;
     const problem = { ocr: engineProblem(settings, status, 'ocr'), translation: engineProblem(settings, status, 'translation') };
     const keyValue = (id: string, key: string) => {
         if (!key) return <>Not added<div className="dt-dot dt-warn" /></>;
@@ -418,7 +431,7 @@ export const EnginesPage: VFC<{ status: EngineStatus; focusFiles: boolean; onFil
             );
             case 'gemini_vision': return (
                 <>
-                    <ActionRow label="Gemini key" hint="Free at aistudio.google.com" value={keyValue('gemini_vision', settings.geminiApiKey)} onActivate={() => askForKey('gemini', settings, saveKey)} />
+                    <ActionRow label="Gemini key" value={keyValue('gemini_vision', settings.geminiApiKey)} onActivate={() => askForKey('gemini', settings, saveKey)} />
                     <GeminiModelRows selectedModel={settings.geminiModel} hasApiKey={!!settings.geminiApiKey} keySaves={keySaves} onChange={(model) => updateSetting('geminiModel', model, 'Gemini model')} />
                 </>
             );
@@ -447,14 +460,17 @@ export const EnginesPage: VFC<{ status: EngineStatus; focusFiles: boolean; onFil
 
     return (
         <>
+            {locked && <LockedEngineRow engine={ocr} ready={missing?.id !== ocr.id} />}
             <Group>
-                <EngineRow
-                    caption={translation ? 'Recognition' : 'Recognition and translation'}
-                    engine={ocr}
-                    ready={missing?.id !== ocr.id && !(ocr.id === 'googlecloud' && !settings.googleApiKey) && !(ocr.id === 'gemini_vision' && !settings.geminiApiKey)}
-                    problem={problem.ocr}
-                    onActivate={pickOcr}
-                />
+                {!locked && (
+                    <EngineRow
+                        caption={translation ? 'Recognition' : 'Recognition and translation'}
+                        engine={ocr}
+                        ready={missing?.id !== ocr.id && !(ocr.id === 'googlecloud' && !settings.googleApiKey) && !(ocr.id === 'gemini_vision' && !settings.geminiApiKey)}
+                        problem={problem.ocr}
+                        onActivate={pickOcr}
+                    />
+                )}
                 {translation && (
                     <EngineRow
                         caption="Translation"
@@ -469,7 +485,7 @@ export const EnginesPage: VFC<{ status: EngineStatus; focusFiles: boolean; onFil
 
             {inUse.map(engine => {
                 const options = optionsOf(engine);
-                return options && <Group key={engine.id} title={<><Logo src={engine.logo} size={14} />{engine.name}</>}>{options}</Group>;
+                return options && <Group key={engine.id} title={engine.name}>{options}</Group>;
             })}
 
             <Group title="General">

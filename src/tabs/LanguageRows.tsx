@@ -4,7 +4,7 @@ import { VFC, useEffect } from "react";
 import { HiLockClosed } from "react-icons/hi2";
 import { useSettings } from "../SettingsContext";
 import { SelectRow } from "./Rows";
-import { translatesItself } from "./engines";
+import { ocrEngine, translatesItself } from "./engines";
 import { languageOptions } from "./cacheFormat";
 
 // Languages RapidOCR able to work with
@@ -19,7 +19,7 @@ const useEngineRules = () => {
     const { settings } = useSettings();
     const offline = !translatesItself(settings) && settings.translationProvider === 'ct2';
     return {
-        rapidocr: settings.ocrProvider === 'rapidocr',
+        rapidocr: ocrEngine(settings).id === 'rapidocr',
         sugoi: offline && settings.ct2Model === 'sugoi',
         // The offline model has to be told the language of the game.
         exact: offline && settings.ct2Model !== 'sugoi',
@@ -30,27 +30,28 @@ const useEngineRules = () => {
 export const useLanguageRules = (): void => {
     const { settings, updateSetting } = useSettings();
     const { rapidocr, sugoi, exact } = useEngineRules();
-    const { initialized, inputLanguage, targetLanguage } = settings;
+    const { initialized, enabled, inputLanguage, targetLanguage } = settings;
 
     useEffect(() => {
-        if (!initialized) return;
+        // Off between two Live sessions must not cost a language that only the engine of Live knows.
+        if (!initialized || !enabled) return;
         if (sugoi) {
             if (inputLanguage !== 'ja') updateSetting('inputLanguage', 'ja', 'Input language');
             if (targetLanguage !== 'en') updateSetting('targetLanguage', 'en', 'Output language');
         } else if ((exact && inputLanguage === 'auto') || (rapidocr && inputLanguage !== '' && !rapidocrLanguages.has(inputLanguage))) {
             updateSetting('inputLanguage', '', 'Input language');
         }
-    }, [initialized, rapidocr, sugoi, exact, inputLanguage, targetLanguage]);
+    }, [initialized, enabled, rapidocr, sugoi, exact, inputLanguage, targetLanguage]);
 };
 
 const languageName = (code: string) => languageOptions.find(l => l.data === code)?.label ?? 'Choose';
 const locked = (code: string) => <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}><HiLockClosed size={12} />{languageName(code)}</span>;
 
-export type EngineLine = { name: string; ready: boolean | null };
+export type EngineLine = { name: string; ready: boolean | null; locked?: boolean };
 
 // The engine doing the part a row is about, with a dot that tells whether it can work now.
-const Engine: VFC<EngineLine> = ({ name, ready }) => (
-    <span className="dt-engine"><i className={`dt-dot ${ready === false ? 'dt-warn' : ready === null ? 'dt-dim' : ''}`} />{name}</span>
+const Engine: VFC<EngineLine> = ({ name, ready, locked }) => (
+    <span className="dt-engine"><i className={`dt-dot ${ready === false ? 'dt-warn' : ready === null ? 'dt-dim' : ''}`} />{name}{locked && <HiLockClosed size={9} />}</span>
 );
 
 // The menu shows the engine under the language rows, the first run and the Engines page a hint.

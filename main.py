@@ -1768,6 +1768,7 @@ class Plugin:
     # Provider system
     _provider_manager: ProviderManager = None
     _use_free_providers: bool = True  # Default to free providers (no API key needed)
+    _chosen_ocr_provider: str = "chromescreenai"  # The user's pick, while _ocr_provider is the one that reads in the current mode
     _ocr_provider: str = "chromescreenai"  # "rapidocr" (RapidOCR), "ocrspace" (OCR.space), or "googlecloud" (Google Cloud)
     _translation_provider: str = "freegoogle"  # "freegoogle" or "googlecloud"
 
@@ -2043,29 +2044,8 @@ class Plugin:
                         translation_provider=self._translation_provider
                     )
             elif key == "ocr_provider":
-                self._ocr_provider = value
-                # Derive use_free_providers for backwards compatibility
-                self._use_free_providers = (value != "googlecloud")
-                # Update provider manager configuration
-                if self._provider_manager:
-                    self._provider_manager.configure(
-                        use_free_providers=self._use_free_providers,
-                        google_api_key=self._google_vision_api_key,
-                        gemini_api_key=self._gemini_api_key,
-                        ocr_provider=value,
-                        translation_provider=self._translation_provider
-                    )
-                    # Don't leave the RapidOCR worker running when the user
-                    # switches providers; resume it if they switch back.
-                    plugin_enabled = self._settings.get_setting("enabled", True)
-                    if value != "rapidocr":
-                        self._provider_manager.stop_rapidocr_worker()
-                    elif plugin_enabled:
-                        self._provider_manager.resume_rapidocr_worker()
-                    if value != "chromescreenai":
-                        self._provider_manager.stop_chromescreenai_worker()
-                    elif plugin_enabled:
-                        self._provider_manager.resume_chromescreenai_worker()
+                self._chosen_ocr_provider = value
+                await self._apply_ocr_provider()
             elif key == "translation_provider":
                 self._translation_provider = value
                 # Update provider manager configuration
@@ -2104,6 +2084,7 @@ class Plugin:
                 pass  # matched on the frontend; just needs to persist
             elif key == "translation_mode":
                 self._translation_mode = value
+                await self._apply_ocr_provider()
             else:
                 logger.warning(f"Unknown setting key: {key}")
 
@@ -2113,6 +2094,44 @@ class Plugin:
             logger.error(traceback.format_exc())
             return False
 
+    def _ocr_provider_for_mode(self):
+        # Live reads with Chrome Screen AI only, so the user's pick waits in the settings until Screenshot is back.
+        return "chromescreenai" if self._translation_mode == "live" else self._chosen_ocr_provider
+
+    async def _apply_ocr_provider(self):
+        provider = self._ocr_provider_for_mode()
+        if provider == self._ocr_provider:
+            return
+        self._ocr_provider = provider
+        # Derive use_free_providers for backwards compatibility
+        self._use_free_providers = (provider != "googlecloud")
+        if not self._provider_manager:
+            return
+        self._provider_manager.configure(
+            use_free_providers=self._use_free_providers,
+            google_api_key=self._google_vision_api_key,
+            gemini_api_key=self._gemini_api_key,
+            ocr_provider=provider,
+            translation_provider=self._translation_provider
+        )
+        # A live session must not start or end halfway through the swap.
+        async with self._session_lock():
+            await asyncio.to_thread(self._swap_ocr_workers, provider)
+
+    def _swap_ocr_workers(self, provider):
+        manager = self._provider_manager
+        # The old engine's worker goes first, so that two are never in memory together.
+        if provider != "rapidocr":
+            manager.stop_rapidocr_worker()
+        if provider != "chromescreenai":
+            manager.stop_chromescreenai_worker()
+        if not self._settings.get_setting("enabled", True):
+            return
+        if provider == "rapidocr":
+            manager.resume_rapidocr_worker()
+        elif provider == "chromescreenai":
+            manager.resume_chromescreenai_worker()
+
     async def get_all_settings(self):
         try:
             settings = {
@@ -2121,7 +2140,7 @@ class Plugin:
                 "input_mode": self._input_mode,
                 "enabled": self._settings.get_setting("enabled", True),
                 "use_free_providers": self._use_free_providers,
-                "ocr_provider": self._ocr_provider,
+                "ocr_provider": self._chosen_ocr_provider,
                 "translation_provider": self._translation_provider,
                 "google_api_key": self._google_vision_api_key,  # Single key for frontend
                 "google_vision_api_key": self._google_vision_api_key,
@@ -4110,26 +4129,27 @@ class Plugin:
 
             saved_ocr_provider = self._settings.get_setting("ocr_provider")
             if saved_ocr_provider is not None:
-                self._ocr_provider = saved_ocr_provider
-                self._use_free_providers = (saved_ocr_provider != "googlecloud")
+                self._chosen_ocr_provider = saved_ocr_provider
             else:
-                self._settings.set_setting("ocr_provider", self._ocr_provider)
+                self._settings.set_setting("ocr_provider", self._chosen_ocr_provider)
 
             # One-shot migration of the old rapidocr default to chromescreenai
             if not self._settings.get_setting("default_ocr_provider_migrated_v1", False):
                 if saved_ocr_provider == "rapidocr":
-                    self._ocr_provider = "chromescreenai"
-                    self._use_free_providers = True
+                    self._chosen_ocr_provider = "chromescreenai"
                     self._settings.set_setting("ocr_provider", "chromescreenai")
                     logger.info("Migrated default OCR provider rapidocr -> chromescreenai")
                 self._settings.set_setting("default_ocr_provider_migrated_v1", True)
+
+            self._ocr_provider = self._ocr_provider_for_mode()
+            self._use_free_providers = (self._ocr_provider != "googlecloud")
 
             # Load translation provider
             saved_translation_provider = self._settings.get_setting("translation_provider")
             if saved_translation_provider is not None:
                 self._translation_provider = saved_translation_provider
             else:
-                if self._ocr_provider == "googlecloud":
+                if self._chosen_ocr_provider == "googlecloud":
                     self._translation_provider = "googlecloud"
                 else:
                     self._translation_provider = "freegoogle"
