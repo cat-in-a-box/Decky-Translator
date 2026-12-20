@@ -84,6 +84,11 @@ const CSS = `
     .dt-part > .dt-card > .dt-row:first-child, .dt-part > .dt-card > .dt-pair:first-child > .dt-row { padding-top: 19.5px; }
     .dt-part > .dt-card > .dt-pair:first-child > .dt-clear { padding-top: 11.5px; }
     .dt-part-tab { position: relative; z-index: 1; width: fit-content; height: 18px; margin: -1.5px 0 -16.5px 10px; padding: 0 9px 1px; border-radius: 0 0 9px 9px; background: var(--dt-mode); color: #ffffff; font-size: 9.5px; line-height: 17px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; }
+    .dt-menu-head { flex: none; box-sizing: border-box; height: 30px; padding: 8px 14px 0; background: #23262e; font-size: 12px; line-height: 16px; font-weight: 600; color: #8b929a; }
+    .contextMenuItem + .dt-menu-head { border-top: 1px solid rgba(255, 255, 255, 0.07); }
+    .dt-menu-head + .contextMenuItem { scroll-margin-top: 44px; }
+    .contextMenuItem > .dt-menu-mark { flex: none; width: 14px; height: 14px; margin: 0 0 0 auto; color: #ffcf5c; }
+    .contextMenuItem.gpfocus > .dt-menu-mark { color: #9a6b00; }
     .dt-part-best > .dt-part-tab { display: flex; align-items: center; gap: 4px; color: #2a1d00; }
 `;
 
@@ -202,10 +207,13 @@ export const ToggleRow: VFC<RowProps & { checked: boolean; disabled?: boolean; i
     </Focusable>
 );
 
-export type Choice = { label: ReactNode; data: any } | { label: string; options: { label: ReactNode; data: any }[] };
+// Options open as a menu of their own, a heading only stands above what follows it.
+export type Choice = { label: ReactNode; data: any } | { label: string; options: { label: ReactNode; data: any }[] } | { heading: string };
 
 const menuItems = (choices: Choice[], selected: any, onChange: (data: any) => void): ReactNode =>
-    choices.map(choice => 'options' in choice ? (
+    choices.map(choice => 'heading' in choice ? (
+        <div key={choice.heading} className="dt-menu-head">{choice.heading}</div>
+    ) : 'options' in choice ? (
         <MenuGroup key={choice.label} label={choice.label}>{menuItems(choice.options, selected, onChange)}</MenuGroup>
     ) : (
         <MenuItem key={String(choice.data)} selected={choice.data === selected} onSelected={() => onChange(choice.data)}>{choice.label}</MenuItem>

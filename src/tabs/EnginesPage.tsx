@@ -3,10 +3,10 @@
 import { ConfirmModal, Focusable, ModalRoot, showModal } from "@decky/ui";
 import { call, toaster } from "@decky/api";
 import { ReactNode, VFC, useCallback, useEffect, useRef, useState } from "react";
-import { BsArrowRepeat, BsCheckLg, BsDownload, BsKeyFill, BsStarFill, BsTrash, BsWifi, BsWifiOff } from "react-icons/bs";
+import { BsArrowRepeat, BsCheckLg, BsCurrencyDollar, BsDownload, BsKeyFill, BsStarFill, BsTrash, BsWifi, BsWifiOff } from "react-icons/bs";
 import { HiLockClosed } from "react-icons/hi2";
 import { Settings, useSettings } from "../SettingsContext";
-import { ActionRow, Chevron, Group, Part, SelectRow, SettingsLook, StepRow, ToggleRow, useModeClass } from "./Rows";
+import { ActionRow, Chevron, Choice, Group, Part, SelectRow, SettingsLook, StepRow, ToggleRow, useModeClass } from "./Rows";
 import { CacheEntriesModal } from "./CacheEntriesModal";
 import { askForKey } from "./KeyModal";
 import { FromLanguageRow } from "./LanguageRows";
@@ -171,8 +171,9 @@ const FilesRows: VFC<{ engine: Engine; blocked?: string; focus: boolean; onFocus
 };
 
 // Shown only until the key's own model list arrives (no key yet, or the request failed).
-const fallbackGeminiModels = ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash", "gemini-2.5-flash-lite"];
+const fallbackGeminiModels = ["gemini-helium", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash-lite"];
 const defaultGeminiModel = "gemini-3.5-flash-lite";
+const UPDATED_MS = 2500;
 
 // "gemini-3.5-flash-lite" reads as "3.5 Flash Lite", "gemini-3-flash-preview" as "3 Flash (Preview)".
 const geminiModelLabel = (id: string): string => {
@@ -184,10 +185,16 @@ const geminiModelLabel = (id: string): string => {
     }
     return words.join(" ") + (preview ? " (Preview)" : "");
 };
+// Google's list does not say which models have no free tier.
+const isPaidOnly = (id: string): boolean => /-(pro|neon|carbon)(-|$)/.test(id);
+const NEWEST = Number.MAX_SAFE_INTEGER;
+// Google gave this one no number, but it belongs to Gemini 4.
+const UNNUMBERED: Record<string, number[]> = { 'gemini-helium': [4, NEWEST] };
 // Compared part by part, so a future 3.10 sorts above 3.9 instead of between 3.1 and 3.2.
 const geminiModelVersion = (id: string): number[] => {
     const m = /[0-9]+([.][0-9]+)*/.exec(id);
-    return m ? m[0].split(".").map(Number) : [0];
+    if (m) return m[0].split(".").map(Number);
+    return UNNUMBERED[id] ?? [id.endsWith("-latest") ? 0 : NEWEST];
 };
 const compareVersions = (a: number[], b: number[]): number => {
     for (let i = 0; i < Math.max(a.length, b.length); i++) {
@@ -196,41 +203,85 @@ const compareVersions = (a: number[], b: number[]): number => {
     }
     return 0;
 };
-// Newest first, stable before preview.
+// Newest first, and within a version the free ones before the paid ones and stable before preview.
 const sortGeminiModels = (ids: string[]): string[] => [...ids].sort((a, b) => {
     const byVersion = compareVersions(geminiModelVersion(b), geminiModelVersion(a));
     if (byVersion !== 0) return byVersion;
+    const byPrice = Number(isPaidOnly(a)) - Number(isPaidOnly(b));
+    if (byPrice !== 0) return byPrice;
     const previewA = a.includes("preview") ? 1 : 0;
     const previewB = b.includes("preview") ? 1 : 0;
     if (previewA !== previewB) return previewA - previewB;
     return a.localeCompare(b);
 });
 
-const GeminiModelRows: VFC<{ selectedModel: string; hasApiKey: boolean; onChange: (model: string) => void }> = ({ selectedModel, hasApiKey, onChange }) => {
+// A model without a number that nobody knows yet counts to the newest generation.
+const geminiModelChoices = (ids: string[]): Choice[] => {
+    const generations = ids.map(id => geminiModelVersion(id)[0]);
+    const newest = Math.max(...generations.filter(g => g !== NEWEST));
+    const headingOf = (generation: number) => generation === 0 ? 'Always the latest' : `Gemini ${generation === NEWEST ? newest : generation}`;
+    let heading = '';
+    return sortGeminiModels(ids).flatMap((id): Choice[] => {
+        const item = { label: <>{geminiModelLabel(id)}{isPaidOnly(id) && <BsCurrencyDollar className="dt-menu-mark" size={14} />}</>, data: id };
+        const next = headingOf(geminiModelVersion(id)[0]);
+        if (next === heading) return [item];
+        heading = next;
+        return [{ heading }, item];
+    });
+};
+
+type GeminiModels = { models?: string[]; replaced?: Record<string, string>; message?: string };
+
+const GeminiModelRows: VFC<{ selectedModel: string; hasApiKey: boolean; keySaves: number; onChange: (model: string) => void }> = ({ selectedModel, hasApiKey, keySaves, onChange }) => {
     // The saved model stays listed even offline, otherwise the list would have nothing selected.
     const [models, setModels] = useState<string[]>([...new Set([selectedModel, ...fallbackGeminiModels])]);
     const [loading, setLoading] = useState(false);
+    const [problem, setProblem] = useState('');
+    const [updated, setUpdated] = useState(false);
+    const asked = useRef(0);
 
-    const refresh = async () => {
+    const refresh = async (): Promise<boolean> => {
+        const mine = ++asked.current;
         setLoading(true);
-        try {
-            const available = await call<[], string[]>('get_gemini_models');
-            if (available && available.length > 0) {
-                setModels(available);
-                // The saved model may be one this key cannot use anymore, so fall back to the default or the newest.
-                if (!available.includes(selectedModel)) {
-                    const next = available.includes(defaultGeminiModel) ? defaultGeminiModel : sortGeminiModels(available)[0];
-                    onChange(next);
-                    toaster.toast({ title: "Gemini model changed", body: `${geminiModelLabel(selectedModel)} is not available for this key, using ${geminiModelLabel(next)}`, duration: 4000 });
-                }
-            }
-        } catch (e) {
-            // keep full list on error
-        }
+        const { models: available = [], replaced = {}, message } = await call<[], GeminiModels>('get_gemini_models')
+            .catch((): GeminiModels => ({ message: 'The plugin did not answer' }));
+        // A key saved in the meantime has started a newer request.
+        if (mine !== asked.current) return false;
         setLoading(false);
+        setProblem(available.length > 0 ? '' : message || 'This key has no model that reads the screen');
+        if (available.length === 0) return false;
+        setModels(available);
+        if (available.includes(selectedModel)) return true;
+        const heir = replaced[selectedModel];
+        const newestFirst = sortGeminiModels(available);
+        const next = [heir, defaultGeminiModel].find(id => available.includes(id)) ?? newestFirst.find(id => !isPaidOnly(id)) ?? newestFirst[0];
+        onChange(next);
+        toaster.toast({
+            title: "Gemini model changed",
+            body: next === heir
+                ? `Google now runs ${geminiModelLabel(next)} in place of ${geminiModelLabel(selectedModel)}`
+                : `${geminiModelLabel(selectedModel)} is not available for this key, using ${geminiModelLabel(next)}`,
+            duration: 4000,
+        });
+        return true;
     };
 
-    useEffect(() => { if (hasApiKey) refresh(); }, [hasApiKey]);
+    useEffect(() => { if (hasApiKey) refresh(); }, [hasApiKey, keySaves]);
+    useEffect(() => {
+        if (!updated) return undefined;
+        const id = setTimeout(() => setUpdated(false), UPDATED_MS);
+        return () => clearTimeout(id);
+    }, [updated]);
+
+    // The row keeps its press while loading, or Steam would take the focus off it.
+    const press = async () => {
+        if (loading) return;
+        setUpdated(false);
+        setUpdated(await refresh());
+    };
+    const state = loading ? 'Loading...'
+        : updated ? <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#5fc487' }}><BsCheckLg size={13} />Updated</div>
+        : <BsArrowRepeat size={15} />;
 
     return (
         <>
@@ -238,11 +289,11 @@ const GeminiModelRows: VFC<{ selectedModel: string; hasApiKey: boolean; onChange
                 label="Gemini model"
                 hint="The newest ones are at the top"
                 value={geminiModelLabel(selectedModel)}
-                choices={sortGeminiModels(models).map(id => ({ label: geminiModelLabel(id), data: id }))}
+                choices={geminiModelChoices(models)}
                 selected={selectedModel}
                 onChange={onChange}
             />
-            <ActionRow label="Refresh the models" hint="Asks Google what your key can use" value={loading ? 'Loading...' : <BsArrowRepeat size={15} />} onActivate={loading || !hasApiKey ? undefined : refresh} />
+            <ActionRow label="Refresh the models" hint={problem || 'Asks Google what your key can use'} tone={problem ? 'bad' : undefined} value={state} onActivate={hasApiKey ? press : undefined} />
         </>
     );
 };
@@ -253,6 +304,13 @@ export const EnginesPage: VFC<{ status: EngineStatus; focusFiles: boolean; onFil
     const { settings, updateSetting } = useSettings();
     const mode = useModeClass();
     const [cacheEntries, setCacheEntries] = useState<number | null>(null);
+    // The models may only be asked for once the backend has the new key.
+    const [keySaves, setKeySaves] = useState(0);
+    const saveKey: typeof updateSetting = async (...args) => {
+        const saved = await updateSetting(...args);
+        setKeySaves(n => n + 1);
+        return saved;
+    };
     const live = settings.translationMode === 'live';
     const ocr = ocrEngine(settings);
     const translation = translatesItself(settings) ? null : translationEngine(settings);
@@ -360,8 +418,8 @@ export const EnginesPage: VFC<{ status: EngineStatus; focusFiles: boolean; onFil
             );
             case 'gemini_vision': return (
                 <>
-                    <ActionRow label="Gemini key" hint="Free at aistudio.google.com" value={keyValue('gemini_vision', settings.geminiApiKey)} onActivate={() => askForKey('gemini', settings, updateSetting)} />
-                    <GeminiModelRows selectedModel={settings.geminiModel} hasApiKey={!!settings.geminiApiKey} onChange={(model) => updateSetting('geminiModel', model, 'Gemini model')} />
+                    <ActionRow label="Gemini key" hint="Free at aistudio.google.com" value={keyValue('gemini_vision', settings.geminiApiKey)} onActivate={() => askForKey('gemini', settings, saveKey)} />
+                    <GeminiModelRows selectedModel={settings.geminiModel} hasApiKey={!!settings.geminiApiKey} keySaves={keySaves} onChange={(model) => updateSetting('geminiModel', model, 'Gemini model')} />
                 </>
             );
             case 'ocrspace': return usage && (

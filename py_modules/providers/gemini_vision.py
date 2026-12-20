@@ -18,6 +18,7 @@ from .base import (
     NetworkError,
     ApiKeyError,
     RateLimitError,
+    ModelGoneError,
     classify_google_error,
 )
 
@@ -25,15 +26,29 @@ logger = logging.getLogger(__name__)
 
 GEMINI_API_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
+# Google keeps this name pointed at a living model, so it still works once the default is shut down.
+_LAST_RESORT_MODEL = "gemini-flash-lite-latest"
+# Google still lists these, but another model answers in their place.
+REPLACED_MODELS = {
+    "gemini-2.5-flash": "gemini-3.5-flash-lite",
+    "gemini-2.5-pro": "gemini-3.8-flash",
+    "gemini-3.1-flash-lite-preview": "gemini-3.1-flash-lite",
+    "gemini-3.5-flash": "gemini-3.6-flash",
+    "gemini-3.7-flash": "gemini-3.8-flash",
+    "gemini-4-argon": "gemini-4-carbon",
+    "gemini-4-helium": "gemini-helium",
+}
 # Gemini 3 only knows thinking levels; the 2.x line only knows a token budget, where 0 switches thinking off.
 _BUDGET_THINKING_PREFIXES = ("gemini-2.", "gemini-1.")
 # Settings to try in order; a 400 moves one step down and the step that works sticks for the session.
 _THINKING_STEPS_BUDGET = ({"thinkingBudget": 0}, None)
 _THINKING_STEPS_LEVEL = ({"thinkingLevel": "minimal"}, {"thinkingLevel": "low"}, None)
-# 3.7 and 3.8 Flash have no minimal level, so skip the request that would fail.
-_START_AT_LOW_PREFIXES = ("gemini-3.7", "gemini-3.8")
-# Flash-named models that take no screenshot or answer with something other than text.
-_NON_VISION_MODEL_MARKERS = ("tts", "image", "live", "audio", "transcribe", "computer-use", "embedding", "robotics")
+# These have no minimal level, so skip the request that would fail.
+_START_AT_LOW_PREFIXES = ("gemini-3.7", "gemini-3.8", "gemini-4-")
+# Models that take no screenshot, answer with something other than text or are tuned for another job.
+_OTHER_JOB_MARKERS = ("tts", "image", "live", "audio", "transcribe", "computer-use", "embedding", "robotics", "omni", "customtools")
+# Only the general models have a context this big, while speech, image and video models stay far below.
+_MIN_INPUT_TOKENS = 1_000_000
 REQUEST_TIMEOUT = 30
 
 # Language code to natural name for the prompt
@@ -137,6 +152,24 @@ def _parse_json_response(text: str) -> Optional[list]:
     logger.warning("Failed to parse JSON from Gemini response")
     logger.debug(f"Response text: {cleaned[:500]}")
     return None
+
+
+def _reads_screens(model: dict) -> bool:
+    """Judged by what Google says about a model, because new names follow no pattern."""
+    name = model.get("name", "").replace("models/", "")
+    return (
+        name.startswith("gemini-")
+        and "generateContent" in model.get("supportedGenerationMethods", [])
+        and bool(model.get("thinking"))
+        and model.get("inputTokenLimit", 0) >= _MIN_INPUT_TOKENS
+        and name not in REPLACED_MODELS
+        and not any(marker in name for marker in _OTHER_JOB_MARKERS)
+    )
+
+
+def model_after(model: str) -> str:
+    """The model to go on with once this one was shut down."""
+    return REPLACED_MODELS.get(model) or (DEFAULT_MODEL if model != DEFAULT_MODEL else _LAST_RESORT_MODEL)
 
 
 def _validate_region(region: dict) -> bool:
@@ -244,7 +277,6 @@ class GeminiVisionProvider(OCRProvider):
                 ]
             }],
             "generationConfig": {
-                "temperature": 0.1,
                 "maxOutputTokens": 32768,
                 "responseMimeType": "application/json",
                 "responseSchema": {
@@ -297,6 +329,8 @@ class GeminiVisionProvider(OCRProvider):
             raise NetworkError(f"Gemini API error (400): {error_msg}")
         elif response.status_code == 401 or response.status_code == 403:
             raise ApiKeyError("Invalid or unauthorized Gemini API key")
+        elif response.status_code == 404:
+            raise ModelGoneError(self._model)
         elif response.status_code == 429:
             raise RateLimitError("Gemini API rate limit exceeded. Check the quota for your key in AI Studio")
         elif response.status_code != 200:
@@ -391,29 +425,21 @@ class GeminiVisionProvider(OCRProvider):
         return text_regions
 
     def list_available_models(self) -> List[str]:
-        """Fetch available flash models from Gemini API."""
+        """Models of this key that can read a screenshot. Raises when Google does not give the list."""
         if not self._api_key:
-            return []
+            raise ApiKeyError("Gemini API key not configured")
 
         try:
-            resp = requests.get(GEMINI_API_URL, headers=self._key_header(), timeout=10)
-            if resp.status_code != 200:
-                logger.warning(f"Failed to list Gemini models: {resp.status_code}")
-                return []
+            # Without a size Google sends 50 models and leaves the rest for a second page.
+            resp = requests.get(f"{GEMINI_API_URL}?pageSize=1000", headers=self._key_header(), timeout=10)
+        except (requests.ConnectionError, requests.Timeout):
+            raise NetworkError("No connection to Google")
+        if resp.status_code != 200:
+            raise NetworkError(classify_google_error(resp.status_code, resp.text))
 
-            models = []
-            for m in resp.json().get("models", []):
-                name = m.get("name", "").replace("models/", "")
-                methods = m.get("supportedGenerationMethods", [])
-                # Only flash models that support generateContent and have vision input
-                if "generateContent" in methods and "flash" in name and not any(m in name for m in _NON_VISION_MODEL_MARKERS):
-                    models.append(name)
-
-            logger.info(f"Available Gemini models: {models}")
-            return sorted(models)
-        except Exception as e:
-            logger.warning(f"Failed to fetch Gemini models: {e}")
-            return []
+        models = [m["name"].replace("models/", "") for m in resp.json().get("models", []) if _reads_screens(m)]
+        logger.info(f"Available Gemini models: {models}")
+        return models
 
     async def verify_api_key(self) -> tuple:
         """Quick check that the API key works. Returns (success, error_message)."""

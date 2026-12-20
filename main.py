@@ -93,9 +93,9 @@ import urllib3
 import requests
 
 # Import provider system
-from providers import ProviderManager, TextRegion, NetworkError, ApiKeyError, RateLimitError
+from providers import ProviderManager, TextRegion, NetworkError, ApiKeyError, RateLimitError, ModelGoneError
 from providers.capture_provider import GAMESCOPE_SOURCE, find_runtime_dir, system_binary_env
-from providers.gemini_vision import DEFAULT_MODEL as GEMINI_DEFAULT_MODEL
+from providers.gemini_vision import DEFAULT_MODEL as GEMINI_DEFAULT_MODEL, REPLACED_MODELS as GEMINI_REPLACED_MODELS, model_after as gemini_model_after
 from providers.translation_cache import TranslationCache, PROVIDER_TIERS, normalize
 from providers.translation_postprocess import split_units, assemble, asked_text, finalize, marked_text, marked_words, settle, usable_shorter
 from providers.ocr_text_filter import worth_translating, off_script
@@ -2179,8 +2179,6 @@ class Plugin:
 
     async def get_gemini_models(self):
         try:
-            if not self._gemini_api_key:
-                return []
             gemini = self._provider_manager.get_ocr_provider() if (
                 self._provider_manager and self._ocr_provider == "gemini_vision"
             ) else None
@@ -2188,10 +2186,10 @@ class Plugin:
                 from providers.gemini_vision import GeminiVisionProvider
                 gemini = GeminiVisionProvider(api_key=self._gemini_api_key)
             import asyncio
-            return await asyncio.to_thread(gemini.list_available_models)
+            return {"models": await asyncio.to_thread(gemini.list_available_models), "replaced": GEMINI_REPLACED_MODELS}
         except Exception as e:
             logger.error(f"Error fetching Gemini models: {e}")
-            return []
+            return {"message": str(e)}
 
     async def get_provider_status(self):
         try:
@@ -3142,6 +3140,11 @@ class Plugin:
         except RateLimitError as e:
             logger.error(f"Rate limit during OCR: {e}")
             return {"error": "rate_limit_error", "message": str(e)}
+        except ModelGoneError as e:
+            model = gemini_model_after(str(e))
+            logger.warning(f"{e} was shut down, going on with {model}")
+            await Plugin.set_setting(self, "gemini_model", model)
+            return {"error": "model_not_available", "message": f"{e} was shut down.\nNow using {model}, translate once more"}
         except Exception as e:
             logger.error(f"Text recognition error: {e}")
             logger.error(traceback.format_exc())

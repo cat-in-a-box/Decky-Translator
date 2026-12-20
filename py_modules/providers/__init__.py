@@ -14,6 +14,7 @@ from .base import (
     NetworkError,
     ApiKeyError,
     RateLimitError,
+    ModelGoneError,
 )
 from .google_ocr import GoogleVisionProvider
 from .google_translate import GoogleTranslateProvider
@@ -47,6 +48,7 @@ __all__ = [
     'NetworkError',
     'ApiKeyError',
     'RateLimitError',
+    'ModelGoneError',
     'GoogleVisionProvider',
     'GoogleTranslateProvider',
     'OCRSpaceProvider',
