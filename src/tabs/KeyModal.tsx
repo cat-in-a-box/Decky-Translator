@@ -2,50 +2,57 @@
 
 import { ConfirmModal, Focusable, ModalRoot, TextField, showModal } from "@decky/ui";
 import { call } from "@decky/api";
-import { VFC, useEffect, useRef, useState } from "react";
-import { BsCheckLg, BsExclamationLg, BsEyeFill, BsEyeSlashFill, BsTrash } from "react-icons/bs";
+import { VFC, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { BsArrowRepeat, BsCheckLg, BsExclamationLg, BsEyeFill, BsEyeSlashFill, BsTrash } from "react-icons/bs";
 import { QRCodeSVG } from "qrcode.react";
 import { Settings, useSettings } from "../SettingsContext";
 import { ActButton, SettingsLook, modeClass } from "./Rows";
 
-const README = 'https://github.com/cat-in-a-box/Decky-Translator';
-// The guides are folded on the page, and the text part of a link is what can unfold one.
+const GUIDES = 'https://github.com/cat-in-a-box/Decky-Translator/blob/main/guides';
 const KEYS = {
-    google: { engine: 'googlecloud', setting: 'googleApiKey', name: 'Google Cloud key', hint: 'For recognition and translation', guide: `${README}#how-to-get-google-cloud-api-key:~:text=Step%201` },
-    gemini: { engine: 'gemini_vision', setting: 'geminiApiKey', name: 'Gemini key', hint: 'Free at aistudio.google.com', guide: `${README}#how-to-get-gemini-api-key:~:text=separate%20key` },
+    google: { engine: 'googlecloud', setting: 'googleApiKey', name: 'Google Cloud API key', hint: 'For recognition and translation', guide: `${GUIDES}/google-cloud-key.md` },
+    gemini: { engine: 'gemini_vision', setting: 'geminiApiKey', name: 'Gemini API key', hint: '', guide: `${GUIDES}/gemini-key.md` },
 } as const;
 type KeyKind = keyof typeof KEYS;
 
 // Steam's field knows the type of an input, but its typings do not.
 const fieldType = (shown: boolean): {} => ({ type: shown ? 'text' : 'password' });
 const DONE_MS = 1200;
+// As high as the field, the gap and the buttons beside it.
+const QR_PX = 100;
+const KEY_PX = 16;
+const SMALLEST_KEY_PX = 9;
 
 const CSS = `
-    .dt-key-title { padding: 0 12px; font-size: 18px; line-height: 24px; font-weight: 600; color: #ffffff; }
-    .dt-key-columns { display: grid; grid-template-columns: minmax(0, 1fr) 150px; gap: 18px; align-items: start; margin-top: 10px; }
+    .dt-key-title { margin-bottom: 10px; padding: 0 12px; font-size: 18px; line-height: 24px; font-weight: 600; color: #ffffff; }
+    .dt-key-name { display: flex; justify-content: space-between; align-items: center; gap: 12px; white-space: nowrap; }
+    .dt-key-why { display: flex; align-items: center; gap: 7px; overflow: hidden; font-size: 13px; line-height: 18px; font-weight: 400; color: #ffb02e; }
+    .dt-key-columns { display: grid; grid-template-columns: minmax(0, 1fr) ${QR_PX}px; gap: 18px; align-items: start; }
     .dt-key-line { display: flex; gap: 8px; }
-    .dt-key-line > :first-child { flex: 1; }
-    .dt-ui .dt-key-field.DialogInput { height: 44px; padding: 0 14px; border: none; border-radius: 8px; background: var(--dt-card); box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, 0.12); color: #ffffff; font-size: 16px; }
+    .dt-key-in { position: relative; flex: 1; }
+    .dt-ui .dt-key-field.DialogInput { height: 44px; padding: 0 14px; border: none; border-radius: 8px; background: var(--dt-card); box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, 0.12); color: #ffffff; font-size: ${KEY_PX}px; }
     .dt-ui .dt-key-field.DialogInput:focus { background: var(--dt-focus); box-shadow: inset 0 0 0 2px #ffffff; }
     .dt-ui .dt-key-field.DialogInput::placeholder { color: #8b929a; font-style: normal; }
-    .dt-key-full { margin: 10px 12px 0; font-size: 15px; line-height: 20px; color: #ffffff; word-break: break-all; user-select: text; }
-    .dt-key-verdict { display: flex; align-items: center; gap: 7px; min-height: 18px; margin: 10px 12px 0; font-size: 13px; line-height: 18px; color: #aab0b6; }
-    .dt-key-verdict.dt-good { color: #5fc487; }
-    .dt-key-verdict.dt-warn { color: #ffb02e; }
+    .dt-ui .dt-marked .dt-key-field.DialogInput { padding-right: 40px; }
+    .dt-key-mark { position: absolute; top: 14px; right: 14px; pointer-events: none; }
+    .dt-key-mark.dt-good { color: #5fc487; }
+    .dt-key-mark.dt-warn { color: #ffb02e; }
+    .dt-key-mark.dt-wait { color: #aab0b6; animation: dt-key-turn 1s linear infinite; }
+    @keyframes dt-key-turn { to { transform: rotate(360deg); } }
     .dt-key-acts { display: flex; gap: 8px; margin-top: 12px; }
     .dt-key-acts > .dt-square:not(.dt-focus) { color: #ff9d94; }
-    .dt-key-guide { display: grid; justify-items: center; gap: 8px; padding: 12px 10px 10px; border-radius: 8px; background: var(--dt-card); font-size: 12px; line-height: 16px; text-align: center; color: #aab0b6; }
-    .dt-key-guide b { display: block; font-weight: 600; color: #ffffff; }
+    .dt-key-guide { display: grid; justify-content: center; justify-items: center; gap: 6px; font-size: 12px; line-height: 16px; white-space: nowrap; color: #aab0b6; }
     .dt-key-guide svg { border-radius: 4px; }
 `;
 
-type Verdict = { tone: '' | 'good' | 'warn'; text: string };
+type Verdict = { tone: 'wait' | 'good' | 'warn'; text: string };
+const MARKS = { wait: BsArrowRepeat, good: BsCheckLg, warn: BsExclamationLg };
 
 const askGoogle = async (engine: string): Promise<Verdict> => {
     try {
         const reach = await call<[], any>('check_web_reachability');
         const part = [reach?.ocr, reach?.translation].find(r => r?.provider === engine);
-        if (part?.ok) return { tone: 'good', text: 'Google accepts this key' };
+        if (part?.ok) return { tone: 'good', text: '' };
         if (part) return { tone: 'warn', text: part.reason || 'No answer from Google' };
     } catch {
         // said below
@@ -57,24 +64,44 @@ const KeyModal: VFC<{ kind: KeyKind; current: string; mode: string; onSave: (key
     const { engine, name, hint, guide } = KEYS[kind];
     const [typed, setTyped] = useState('');
     const [shown, setShown] = useState(false);
-    const [verdict, setVerdict] = useState<Verdict | null>(null);
+    const [verdict, setVerdict] = useState<Verdict & { key: string } | null>(null);
+    const line = useRef<HTMLDivElement>(null);
     const open = useRef(true);
     const closeTimer = useRef<ReturnType<typeof setTimeout>>();
 
-    const check = async (): Promise<Verdict> => {
-        setVerdict({ tone: '', text: 'Checking...' });
+    const check = async (key: string): Promise<Verdict> => {
+        setVerdict({ tone: 'wait', text: '', key });
         const answer = await askGoogle(engine);
-        if (open.current) setVerdict(answer);
+        if (open.current) setVerdict({ ...answer, key });
         return answer;
     };
+    // Google answered about one key, so the answer is gone while another one is being typed.
+    const answer = verdict?.key === (typed.trim() || current) ? verdict : null;
+    const Mark = answer && MARKS[answer.tone];
 
     useEffect(() => {
-        if (current) check();
+        if (current) check(current);
         return () => {
             open.current = false;
             clearTimeout(closeTimer.current);
         };
     }, []);
+
+    // Google's longer keys are wider than the field, and a shown key has to be seen whole.
+    useLayoutEffect(() => {
+        const input = line.current?.querySelector('input');
+        if (!input) return;
+        input.style.fontSize = '';
+        if (!shown) return;
+        for (let px = KEY_PX - 0.5; px >= SMALLEST_KEY_PX && input.scrollWidth > input.clientWidth; px -= 0.5) input.style.fontSize = `${px}px`;
+    }, [shown, typed, !Mark]);
+
+    // The saved key is in the field only while the eye is open, so it does not end up on a stream by itself.
+    const toggleShown = () => {
+        if (!shown && !typed) setTyped(current);
+        if (shown && typed === current) setTyped('');
+        setShown(!shown);
+    };
 
     const save = async () => {
         const key = typed.trim();
@@ -83,7 +110,7 @@ const KeyModal: VFC<{ kind: KeyKind; current: string; mode: string; onSave: (key
             return;
         }
         await onSave(key);
-        const { tone } = await check();
+        const { tone } = await check(key);
         if (tone === 'good' && open.current) closeTimer.current = setTimeout(() => closeModal?.(), DONE_MS);
     };
 
@@ -101,40 +128,39 @@ const KeyModal: VFC<{ kind: KeyKind; current: string; mode: string; onSave: (key
         <ModalRoot onCancel={closeModal} onEscKeypress={closeModal}>
             <SettingsLook mode={mode}>
                 <style>{CSS}</style>
-                <div className="dt-key-title">{name}<div className="dt-hint" style={{ margin: 0, fontWeight: 400 }}>{hint}</div></div>
+                <div className="dt-key-title">
+                    <div className="dt-key-name">{name}{answer?.tone === 'warn' && <div className="dt-key-why"><BsExclamationLg size={13} />{answer.text}</div>}</div>
+                    {hint && <div className="dt-hint" style={{ margin: 0, fontWeight: 400 }}>{hint}</div>}
+                </div>
                 <div className="dt-key-columns">
                     <div>
-                        <Focusable className="dt-key-line" flow-children="horizontal">
-                            {/* The saved key stays out of the field, so it is on a stream or a screenshot only after a press on the eye. */}
-                            <TextField
-                                {...fieldType(shown)}
-                                className="dt-key-field"
-                                placeholder={current ? `${'\u2022'.repeat(12)} ${current.slice(-4)}` : 'Paste the key here'}
-                                value={typed}
-                                onChange={(e) => setTyped(e.target.value)}
-                            />
+                        <Focusable ref={line} className="dt-key-line" flow-children="horizontal">
+                            <div className={`dt-key-in ${Mark ? 'dt-marked' : ''}`}>
+                                <TextField
+                                    {...fieldType(shown)}
+                                    className="dt-key-field"
+                                    placeholder={current ? `${'\u2022'.repeat(12)} ${current.slice(-4)}` : 'Paste the key here'}
+                                    value={typed}
+                                    onChange={(e) => setTyped(e.target.value)}
+                                />
+                                {Mark && <Mark className={`dt-key-mark dt-${answer.tone}`} size={16} />}
+                            </div>
                             {(current || typed) && (
                                 <ActButton
                                     kind="square"
                                     icon={shown ? <BsEyeSlashFill size={18} /> : <BsEyeFill size={18} />}
-                                    onActivate={() => setShown(!shown)}
+                                    onActivate={toggleShown}
                                     actionName={shown ? 'Hide API key' : 'Show API key'}
                                 />
                             )}
                         </Focusable>
-                        {shown && !typed && <div className="dt-key-full">{current}</div>}
-                        <div className={`dt-key-verdict ${verdict?.tone ? `dt-${verdict.tone}` : ''}`}>
-                            {verdict?.tone === 'good' && <BsCheckLg size={13} />}
-                            {verdict?.tone === 'warn' && <BsExclamationLg size={13} />}
-                            {verdict?.text}
-                        </div>
                         <Focusable className="dt-key-acts" flow-children="horizontal">
                             <ActButton onActivate={save}>Save</ActButton>
                             <ActButton kind="quiet" onActivate={closeModal}>Cancel</ActButton>
                             {current && <ActButton kind="square" icon={<BsTrash size={16} />} onActivate={askRemove} actionName="Remove key" />}
                         </Focusable>
                     </div>
-                    <div className="dt-key-guide"><QRCodeSVG value={guide} size={116} includeMargin /><div><b>How to get a key</b>Opens this section of the README</div></div>
+                    <div className="dt-key-guide"><QRCodeSVG value={guide} size={QR_PX} includeMargin /><div>How to get API key</div></div>
                 </div>
             </SettingsLook>
         </ModalRoot>

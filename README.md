@@ -44,24 +44,30 @@ Might be helpful for learning a new language by playing games or some other purp
 
 ## How to use it?
 
-Pick a mode in the main tab of the plugin:
+On the first start the plugin walks you through three steps: your languages, the recognition engine and the shortcut.
 
-- **Screenshot** - press "Translate". The plugin takes a screenshot, translates the text on it and shows the result as an overlay. Press <picture><source media="(prefers-color-scheme: dark)" srcset="assets/icons/light/qam.svg"><img height="16" alt="QAM" src="assets/icons/dark/qam.svg"></picture> to open the menu again and press "Close Overlay" to dismiss it
-- **Live** - press "Live Translation". The plugin keeps watching the screen and updates the translations whenever the picture changes. The labels are drawn over the running game, so you can keep playing. Press "Stop Live" to stop
+Pick a mode at the top of the plugin menu:
+
+- **Screenshot** - press "Translate". The plugin takes a screenshot, translates the text on it and shows the result as an overlay. Press <picture><source media="(prefers-color-scheme: dark)" srcset="assets/icons/light/qam.svg"><img height="16" alt="QAM" src="assets/icons/dark/qam.svg"></picture> to open the menu again and press "Close" to dismiss it
+- **Live** - press "Start Live". The plugin keeps watching the screen and updates the translations whenever the picture changes. The labels are drawn over the running game, so you can keep playing. Press "Stop Live" to stop
 
 Live mode works only with Chrome Screen AI or Google Cloud as the OCR provider, and the translation cache is always on there to keep repeated text from burning API usage. The game is not paused in Live mode.
+
+The languages are right there in the menu too. Everything else is on the settings page behind <picture><source media="(prefers-color-scheme: dark)" srcset="assets/icons/light/gear.svg"><img height="16" alt="Settings" src="assets/icons/dark/gear.svg"></picture>, next to the main button.
 
 ## How to quickly use it?
 
 1. Hold L4 button for a Quick Translation (in Live mode this starts the live session instead)
 2. Hold L4 button again to disable the translation overlay (or to stop the live session)
-3. 
-The shortcuts can be changed in the Controls tab.
+
+The shortcuts can be changed on the Buttons page of the settings: select one and hold the button or key you want.
 
 You can assign buttons for other actions as well:
 
-- **Hide / Show Labels** - toggles the translation labels while the overlay is up
-- **Retry Translation** - translates the current screenshot again, ignoring the cache (Screenshot mode only)
+- **Show original** - hides the translation while the overlay is up, another press brings it back. Hold the button to peek at the original text, the translation comes back when you let go. With a two-button shortcut the right button can do this by itself, and then the separate button is not needed
+- **Retry without cache** - translates the current screenshot again, without saved translations (Screenshot mode only)
+
+A small tab on the top edge of the screen shows what the plugin is doing, and a bar on the bottom edge lists the buttons that work at the moment. Both move aside when there is text under them. The colored border and the button hints can be turned off on the Look page.
 
 ## How does it do that? 
 
@@ -91,7 +97,7 @@ Decky Translator allows you to choose different Text Recognition and Translation
 
 Translated text is remembered, so a menu you keep opening or a recurring line of dialogue is not sent to the provider again
 A translation made with a higher-quality engine can be reused by a lower-quality one, but not the other way around
-You can look through the cache with "View Cached Translations" in the Translation tab or turn it off with the "Cache Translations" toggle
+You can look through it with "View saved translations" on the Engines page or turn it off with "Remember translations"
 In Live mode the cache is always on
 
 ### Supported Languages
@@ -101,84 +107,10 @@ Arabic, Bulgarian, Chinese (Simplified), Chinese (Traditional), Croatian, Czech,
 A few provider-specific limits: RapidOCR has no models for Arabic and Hindi, NLLB-200 needs a specific source language and does not work with auto-detect, and Sugoi V4 is locked to Japanese to English.
 
 
-**Note:** Google Cloud and Gemini require an API key but offer a generous free tier for personal use.
+**Note:** Google Cloud and Gemini require an API key but offer a generous free tier for personal use. Here is how to get one:
 
-<details>
-<summary><h2>How to get Google Cloud API key?</h2></summary>
-
-
-### Step 1: Create a Google Cloud Project
-1. Go to [Google Cloud Console](https://console.cloud.google.com/)
-2. Click "Select a project" at the top, then "New Project"
-3. Give your project a name (any name would work) and click "Create"
-
-### Step 2: Enable Required APIs
-1. Go to [APIs & Services > Library](https://console.cloud.google.com/apis/library)
-2. Search for and enable:
-   - **Cloud Vision API**
-   - **Cloud Translation API**
-
-### Step 3: Create an API Key
-1. Go to [APIs & Services > Credentials](https://console.cloud.google.com/apis/credentials)
-2. Click "Create Credentials" > "API Key"
-   - *Authenticate API calls through a service account*: keep unchecked
-   - Application Restrictions: None
-3. Copy your new API key
-4. If you need to find this API key later - press "Show key" button
-
-![API-Key-page](assets/google-cloud-key-1.jpg)
-![API-Key-modal](assets/google-cloud-key-2.jpg)
-
-
-### Step 4: (Optional) Restrict Your API Key
-For security, you can restrict the API key to only the Vision and Translation APIs:
-1. Click on your API key in the Credentials page
-2. Under "API restrictions", select "Restrict key"
-3. Select "Cloud Vision API" and "Cloud Translation API"
-4. Click "Save"
-
-![API-Key-Restriction](assets/google-cloud-key-4.jpg)
-
-### Step 5: Add API Key to Plugin
-1. Open the Decky Translator plugin on your Steam Deck
-2. Go to the Translation tab
-3. Select Google Cloud Vision and/or Google Cloud Translation as your providers
-4. Click "Set Key"
-5. Enter your Google Cloud API key
-6. Click "Save"
-
-### API Key usually looks like this (but you should have your own):
-![API-Key-SteamOS](assets/google-cloud-key-3.jpg)
-
-### IMPORTANT: NEVER SHARE THIS API KEY WITH ANYONE!
-
-### Pricing Note
-Google Cloud offers a free tier that should be sufficient for personal use:
-- **Vision API**: First 1,000 units/month free
-- **Translation API**: First 500,000 characters/month free
-
-**From my own experience**, even everyday usage of Decky Translator with Google Cloud for both recognition and translation rarely goes beyond their free tier. 
-Only once I had to pay around 1€/month - and that was during VERY active development and testing phase. 
-
-**But if you want to stay on the safe side anyway** - you could set up a budget limit and notification in [Billing > Budgets & Alerts](https://console.cloud.google.com/billing/budgets)
-
-![API-Key-Budget](assets/google-cloud-key-5.jpg)
-
-
-</details>
-
-<details>
-<summary><h2>How to get Gemini API key?</h2></summary>
-
-Gemini Vision uses a separate key from Google Cloud — it comes from Google AI Studio, not the Cloud Console.
-
-1. Go to [Google AI Studio](https://aistudio.google.com/app/apikey)
-2. Sign in with your Google account
-3. Click "Create API key" and pick a project (or let it create one for you)
-4. Copy the key
-5. In the plugin, open the Translation tab, select **Gemini Vision** as the OCR provider, click "Set Key", paste it, and Save
-
-</details>
+- [How to get a Google Cloud API key](guides/google-cloud-key.md)
+- [How to get a Gemini API key](guides/gemini-key.md)
 
 ## Troubleshooting
 
@@ -186,7 +118,7 @@ Gemini Vision uses a separate key from Google Cloud — it comes from Google AI 
 Try triggering translation again. If persistent, reboot your Steam Deck
 
 ### Translated text is too small
-Try increasing the "Font Scaling" option in plugin settings
+Try a bigger "Text size" on the Look page of the settings
 
 ### Plugin says I'm using a wrong API key
 Double-check that you entered it correctly. If the issue persists, please raise an issue - let's investigate it together
