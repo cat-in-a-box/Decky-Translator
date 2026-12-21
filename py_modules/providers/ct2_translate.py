@@ -562,6 +562,8 @@ class CT2TranslateProvider(TranslationProvider):
                     [self._worker_process.stdout], [], [], timeout
                 )
                 if not ready:
+                    # Its late answer would be taken for the answer to the next text.
+                    self._kill_worker_unlocked()
                     return {"ok": False, "error": "Worker timed out"}
 
                 response_line = self._worker_process.stdout.readline()
@@ -950,14 +952,17 @@ class CT2TranslateProvider(TranslationProvider):
 
     def _kill_worker(self):
         with self._worker_lock:
-            if self._worker_process:
-                try:
-                    self._worker_process.kill()
-                    self._worker_process.wait(timeout=5)
-                except Exception:
-                    pass
-                self._worker_process = None
-                self._loaded_model_dir = None
+            self._kill_worker_unlocked()
+
+    def _kill_worker_unlocked(self):
+        if self._worker_process:
+            try:
+                self._worker_process.kill()
+                self._worker_process.wait(timeout=5)
+            except Exception:
+                pass
+            self._worker_process = None
+            self._loaded_model_dir = None
 
     def set_persistent_mode(self, enabled: bool) -> None:
         """Returns once the model is loaded or the worker is gone, so it belongs in a thread."""
