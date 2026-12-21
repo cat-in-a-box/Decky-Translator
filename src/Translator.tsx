@@ -492,8 +492,8 @@ export class GameTranslatorLogic {
             this.liveAutoHidden = false;
             this.imageState.setLiveStatus(null);
             this.imageState.setLiveMode(false);
-            call('set_session_persistent_ocr', false).catch(err =>
-                logger.warn('Translator', 'set_session_persistent_ocr(false) failed', err)
+            call('set_session_light_ocr', false).catch(err =>
+                logger.warn('Translator', 'set_session_light_ocr(false) failed', err)
             );
             call('set_session_persistent_capture', false).catch(err =>
                 logger.warn('Translator', 'set_session_persistent_capture(false) failed', err)
@@ -695,9 +695,9 @@ export class GameTranslatorLogic {
         this.notifyLiveModeListeners();
 
         try {
-            await call<[boolean], boolean>('set_session_persistent_ocr', true);
+            await call<[boolean], boolean>('set_session_light_ocr', true);
         } catch (err) {
-            logger.warn('Translator', 'set_session_persistent_ocr(true) failed', err);
+            logger.warn('Translator', 'set_session_light_ocr(true) failed', err);
         }
         try {
             // The appid lets the backend lock the pipewire stream to game-only frames.
@@ -714,7 +714,7 @@ export class GameTranslatorLogic {
 
         // A quick hold-release can cancel us mid-setup; undo the session flags dismiss raced with.
         if (runId !== this.liveLoopRunId || !this.liveLoopActive) {
-            call('set_session_persistent_ocr', false).catch(() => {});
+            call('set_session_light_ocr', false).catch(() => {});
             call('set_session_persistent_capture', false).catch(() => {});
             return;
         }

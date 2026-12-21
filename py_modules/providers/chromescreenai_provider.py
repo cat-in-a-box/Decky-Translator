@@ -155,15 +155,16 @@ class ChromeScreenAIProvider(OCRProvider):
         return self._init_error
 
     def set_persistent_mode(self, enabled: bool) -> None:
+        """Returns once the worker is loaded or gone, so it belongs in a thread."""
         enabled = bool(enabled)
-        if enabled == self._persistent_mode:
-            return
-        self._persistent_mode = enabled
-        logger.info(f"Chrome Screen AI persistent mode: {enabled}")
+        if enabled != self._persistent_mode:
+            logger.info(f"Chrome Screen AI persistent mode: {enabled}")
+            self._persistent_mode = enabled
+            if not enabled:
+                self.stop_worker()
+        # A worker that died or had no files yet gets its next chance here.
         if enabled:
-            threading.Thread(target=self._warmup_worker, daemon=True).start()
-        else:
-            self.stop_worker()
+            self.start_worker()
 
     def _warmup_worker(self) -> None:
         if self._persistent_mode:
@@ -307,11 +308,11 @@ class ChromeScreenAIProvider(OCRProvider):
             self._apply_light(False)
 
     def _apply_light(self, enabled: bool) -> None:
-        if self._light_mode == enabled:
-            return
-        self._light_mode = enabled
-        logger.info(f"Chrome Screen AI light mode: {enabled}")
         with self._worker_lock:
+            if self._light_mode == enabled:
+                return
+            self._light_mode = enabled
+            logger.info(f"Chrome Screen AI light mode: {enabled}")
             if self._worker_proc is None or self._worker_proc.poll() is not None:
                 return
             try:
@@ -334,16 +335,17 @@ class ChromeScreenAIProvider(OCRProvider):
         if self._persistent_mode:
             # The light model turns every other script into Latin lookalikes.
             scripts = language_scripts(language)
-            self._apply_light(self._light_wanted and scripts is not None and scripts <= _LIGHT_MODEL_SCRIPTS)
+            light = self._light_wanted and scripts is not None and scripts <= _LIGHT_MODEL_SCRIPTS
             # In a thread, because the plugin answers no other call while its loop waits for a read.
-            result = await asyncio.to_thread(self._recognize_via_worker, image_data, source_path, language)
+            result = await asyncio.to_thread(self._recognize_via_worker, image_data, source_path, language, light)
             if result is not None:
                 return result
             logger.warning("Chrome Screen AI worker unavailable, falling back to oneshot")
 
         return await asyncio.to_thread(self._recognize_oneshot, image_data, language)
 
-    def _recognize_via_worker(self, image_data: bytes, source_path: str = None, language: str = "auto") -> Optional[List[TextRegion]]:
+    def _recognize_via_worker(self, image_data: bytes, source_path: str = None, language: str = "auto", light: bool = False) -> Optional[List[TextRegion]]:
+        self._apply_light(light)
         if not self._is_worker_alive():
             if not self.start_worker():
                 return None

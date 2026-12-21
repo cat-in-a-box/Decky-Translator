@@ -65,6 +65,7 @@ class RapidOCRDownloader:
         self._download_error: Optional[str] = None
         self._download_cancel = False
         self._download_thread: Optional[threading.Thread] = None
+        self.on_finished = None  # called from the download thread, also after a failure
         self._lock = threading.Lock()
 
         os.makedirs(base_dir, exist_ok=True)
@@ -128,7 +129,7 @@ class RapidOCRDownloader:
             self._download_cancel = False
 
         self._download_thread = threading.Thread(
-            target=self._download, daemon=True
+            target=self._run_download, daemon=True
         )
         self._download_thread.start()
         return True
@@ -151,6 +152,13 @@ class RapidOCRDownloader:
                 logger.error(f"RapidOCRDownloader: delete failed: {e}")
                 return False
         return True
+
+    def _run_download(self):
+        try:
+            self._download()
+        finally:
+            if self.on_finished:
+                self.on_finished()
 
     def _download(self):
         import requests

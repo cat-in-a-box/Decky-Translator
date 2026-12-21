@@ -146,7 +146,7 @@ export const TabMain: VFC<{ logic: GameTranslatorLogic; overlayVisible: boolean 
         if (settings.translationMode !== translationMode) {
             await updateSetting('translationMode', translationMode, 'Translation mode');
         }
-        // Goes last: it waits for the OCR worker to load, and the menu would show the old mode all that time.
+        // Goes last, or the engine of the old mode would be loaded first.
         if (!settings.enabled) {
             await updateSetting('enabled', true, 'Decky Translator');
         }

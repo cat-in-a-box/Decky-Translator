@@ -1726,9 +1726,6 @@ class Plugin:
     _rapidocr_confidence: float = 0.5  # RapidOCR-specific confidence threshold (0.0-1.0)
     _rapidocr_box_thresh: float = 0.5  # RapidOCR detection box threshold (0.0-1.0)
     _rapidocr_unclip_ratio: float = 1.6  # RapidOCR box expansion ratio (1.0-3.0)
-    _rapidocr_persistent_mode: bool = True  # Keep RapidOCR worker alive between requests
-    _chromescreenai_persistent_mode: bool = True  # Keep Chrome Screen AI worker alive between requests
-    _ct2_persistent_mode: bool = True  # Keep CT2/NLLB worker alive between requests
     _ct2_model: str = "nllb"
     _pause_game_on_overlay: bool = False  # Default to not pausing game on overlay
     _stopped_pids: list = []  # Processes pause_game froze and resume_game has not released yet
@@ -1747,7 +1744,13 @@ class Plugin:
     _live_sig_at_capture: bytes = None
     _LIVE_WARMUP_TICKS: int = 4
     _live_watchdog_task = None
-    _screenai_update_task = None
+    _engines_task = None
+    _engines_changed: bool = False
+    # Settings that decide which engines stay in memory or how they were started
+    _ENGINE_KEYS = frozenset((
+        "enabled", "ocr_provider", "translation_mode", "translation_provider", "ct2_model",
+        "rapidocr_confidence", "rapidocr_box_thresh", "rapidocr_unclip_ratio",
+    ))
     _live_last_activity: float = 0.0
     _live_inflight: int = 0
     _ink_words_lock = asyncio.Lock()
@@ -1891,17 +1894,7 @@ class Plugin:
                 self._input_mode = value
             elif key == "enabled":
                 if self._provider_manager:
-                    if value:
-                        if self._rapidocr_persistent_mode:
-                            self._provider_manager.resume_rapidocr_worker()
-                        if self._chromescreenai_persistent_mode:
-                            self._provider_manager.resume_chromescreenai_worker()
-                        if self._ct2_persistent_mode:
-                            self._provider_manager.resume_ct2_worker()
-                    else:
-                        self._provider_manager.stop_rapidocr_worker()
-                        self._provider_manager.stop_chromescreenai_worker()
-                        self._provider_manager.stop_ct2_worker()
+                    self._provider_manager.set_plugin_on(value)
             elif key == "google_api_key":
                 # Single API key for both Vision and Translate
                 self._google_vision_api_key = value
@@ -1961,36 +1954,6 @@ class Plugin:
                 self._rapidocr_unclip_ratio = value
                 if self._provider_manager:
                     self._provider_manager.set_rapidocr_unclip_ratio(value)
-            elif key == "rapidocr_persistent_mode":
-                self._rapidocr_persistent_mode = bool(value)
-                if self._provider_manager:
-                    plugin_enabled = self._settings.get_setting("enabled", True)
-                    self._provider_manager.set_rapidocr_persistent_mode(
-                        self._rapidocr_persistent_mode,
-                        apply_to_provider=plugin_enabled,
-                    )
-                    if not plugin_enabled and not self._rapidocr_persistent_mode:
-                        self._provider_manager.stop_rapidocr_worker()
-            elif key == "chromescreenai_persistent_mode":
-                self._chromescreenai_persistent_mode = bool(value)
-                if self._provider_manager:
-                    plugin_enabled = self._settings.get_setting("enabled", True)
-                    self._provider_manager.set_chromescreenai_persistent_mode(
-                        self._chromescreenai_persistent_mode,
-                        apply_to_provider=plugin_enabled,
-                    )
-                    if not plugin_enabled and not self._chromescreenai_persistent_mode:
-                        self._provider_manager.stop_chromescreenai_worker()
-            elif key == "ct2_persistent_mode":
-                self._ct2_persistent_mode = bool(value)
-                if self._provider_manager:
-                    plugin_enabled = self._settings.get_setting("enabled", True)
-                    self._provider_manager.set_ct2_persistent_mode(
-                        self._ct2_persistent_mode,
-                        apply_to_provider=plugin_enabled,
-                    )
-                    if not plugin_enabled and not self._ct2_persistent_mode:
-                        self._provider_manager.stop_ct2_worker()
             elif key == "ct2_model":
                 self._ct2_model = value
                 if self._provider_manager:
@@ -2045,7 +2008,7 @@ class Plugin:
                     )
             elif key == "ocr_provider":
                 self._chosen_ocr_provider = value
-                await self._apply_ocr_provider()
+                self._apply_ocr_provider()
             elif key == "translation_provider":
                 self._translation_provider = value
                 # Update provider manager configuration
@@ -2057,11 +2020,6 @@ class Plugin:
                         ocr_provider=self._ocr_provider,
                         translation_provider=value
                     )
-                    plugin_enabled = self._settings.get_setting("enabled", True)
-                    if value != "ct2":
-                        self._provider_manager.stop_ct2_worker()
-                    elif plugin_enabled:
-                        self._provider_manager.resume_ct2_worker()
             elif key == "translation_cache_enabled":
                 self._translation_cache_enabled = bool(value)
             elif key == "custom_binding":
@@ -2084,11 +2042,14 @@ class Plugin:
                 pass  # matched on the frontend; just needs to persist
             elif key == "translation_mode":
                 self._translation_mode = value
-                await self._apply_ocr_provider()
+                self._apply_ocr_provider()
             else:
                 logger.warning(f"Unknown setting key: {key}")
 
-            return self._settings.set_setting(key, value)
+            saved = self._settings.set_setting(key, value)
+            if key in self._ENGINE_KEYS:
+                self._update_engines()
+            return saved
         except Exception as e:
             logger.error(f"Error setting {key}: {str(e)}")
             logger.error(traceback.format_exc())
@@ -2098,7 +2059,7 @@ class Plugin:
         # Live reads with Chrome Screen AI only, so the user's pick waits in the settings until Screenshot is back.
         return "chromescreenai" if self._translation_mode == "live" else self._chosen_ocr_provider
 
-    async def _apply_ocr_provider(self):
+    def _apply_ocr_provider(self):
         provider = self._ocr_provider_for_mode()
         if provider == self._ocr_provider:
             return
@@ -2114,23 +2075,23 @@ class Plugin:
             ocr_provider=provider,
             translation_provider=self._translation_provider
         )
-        # A live session must not start or end halfway through the swap.
-        async with self._session_lock():
-            await asyncio.to_thread(self._swap_ocr_workers, provider)
 
-    def _swap_ocr_workers(self, provider):
-        manager = self._provider_manager
-        # The old engine's worker goes first, so that two are never in memory together.
-        if provider != "rapidocr":
-            manager.stop_rapidocr_worker()
-        if provider != "chromescreenai":
-            manager.stop_chromescreenai_worker()
-        if not self._settings.get_setting("enabled", True):
+    def _update_engines(self):
+        """Loads the engines in use and frees the others in the background. Changes that come in meanwhile are taken together."""
+        if not self._provider_manager:
             return
-        if provider == "rapidocr":
-            manager.resume_rapidocr_worker()
-        elif provider == "chromescreenai":
-            manager.resume_chromescreenai_worker()
+        self._engines_changed = True
+        if self._engines_task is None or self._engines_task.done():
+            self._engines_task = asyncio.create_task(self._run_engine_updates())
+
+    async def _run_engine_updates(self):
+        while self._engines_changed:
+            self._engines_changed = False
+            try:
+                await asyncio.to_thread(self._provider_manager.update_engines)
+            except Exception as e:
+                logger.error(f"Updating the engines failed: {e}")
+                logger.error(traceback.format_exc())
 
     async def get_all_settings(self):
         try:
@@ -2153,9 +2114,6 @@ class Plugin:
                 "rapidocr_confidence": self._settings.get_setting("rapidocr_confidence", 0.5),
                 "rapidocr_box_thresh": self._settings.get_setting("rapidocr_box_thresh", 0.5),
                 "rapidocr_unclip_ratio": self._settings.get_setting("rapidocr_unclip_ratio", 1.6),
-                "rapidocr_persistent_mode": self._settings.get_setting("rapidocr_persistent_mode", True),
-                "chromescreenai_persistent_mode": self._settings.get_setting("chromescreenai_persistent_mode", True),
-                "ct2_persistent_mode": self._settings.get_setting("ct2_persistent_mode", True),
                 "ct2_model": self._ct2_model,
                 "pause_game_on_overlay": self._settings.get_setting("pause_game_on_overlay", False),
                 "quick_toggle_enabled": self._settings.get_setting("quick_toggle_enabled", False),
@@ -2234,31 +2192,17 @@ class Plugin:
             self._live_session_lock = asyncio.Lock()
         return self._live_session_lock
 
-    async def set_session_persistent_ocr(self, active: bool):
+    # Live tolerates the faster light model of Chrome Screen AI, single-shot keeps full quality.
+    async def set_session_light_ocr(self, active: bool):
         try:
             if not self._provider_manager:
                 return False
-            # to_thread: these can block seconds on worker locks and shutdown waits, stalling every backend call.
+            # to_thread: waits for a running read, which would stall every backend call.
             async with self._session_lock():
-                if active:
-                    if self._ocr_provider == "rapidocr":
-                        await asyncio.to_thread(self._provider_manager.set_rapidocr_persistent_mode, True, apply_to_provider=True)
-                    elif self._ocr_provider == "chromescreenai":
-                        await asyncio.to_thread(self._provider_manager.set_chromescreenai_persistent_mode, True, apply_to_provider=True)
-                        # Live tolerates the faster light model; single-shot keeps full quality.
-                        await asyncio.to_thread(self._provider_manager.set_chromescreenai_light_mode, True)
-                    return True
-                # Restore both providers: the active one may have changed mid-session, leaving the old one forced.
-                await asyncio.to_thread(self._provider_manager.set_rapidocr_persistent_mode, self._rapidocr_persistent_mode, apply_to_provider=True)
-                if not self._rapidocr_persistent_mode:
-                    await asyncio.to_thread(self._provider_manager.stop_rapidocr_worker)
-                await asyncio.to_thread(self._provider_manager.set_chromescreenai_light_mode, False)
-                await asyncio.to_thread(self._provider_manager.set_chromescreenai_persistent_mode, self._chromescreenai_persistent_mode, apply_to_provider=True)
-                if not self._chromescreenai_persistent_mode:
-                    await asyncio.to_thread(self._provider_manager.stop_chromescreenai_worker)
+                await asyncio.to_thread(self._provider_manager.set_chromescreenai_light_mode, active)
                 return True
         except Exception as e:
-            logger.error(f"set_session_persistent_ocr error: {e}")
+            logger.error(f"set_session_light_ocr error: {e}")
             return False
 
     # Persistent capture worker for the live-mode phase 1 hot path.
@@ -2299,7 +2243,7 @@ class Plugin:
                 # OCR and translation make no capture calls, so a long phase 2 must not look like a dead frontend.
                 if self._live_inflight == 0 and time.monotonic() - self._live_last_activity > self._LIVE_SESSION_TIMEOUT_S:
                     logger.warning("Live session watchdog: no ticks, tearing the session down")
-                    await self.set_session_persistent_ocr(False)
+                    await self.set_session_light_ocr(False)
                     await self.set_session_persistent_capture(False)
                     return
         except asyncio.CancelledError:
@@ -3874,7 +3818,7 @@ class Plugin:
         try:
             if not self._provider_manager:
                 return False
-            return self._provider_manager.delete_nllb_model()
+            return await asyncio.to_thread(self._provider_manager.delete_nllb_model)
         except Exception as e:
             logger.error(f"Error deleting NLLB model: {e}")
             return False
@@ -3921,7 +3865,7 @@ class Plugin:
         try:
             if not self._provider_manager:
                 return False
-            return self._provider_manager.delete_sugoi_model()
+            return await asyncio.to_thread(self._provider_manager.delete_sugoi_model)
         except Exception as e:
             logger.error(f"Error deleting Sugoi model: {e}")
             return False
@@ -3988,7 +3932,7 @@ class Plugin:
         try:
             if not self._provider_manager:
                 return False
-            return self._provider_manager.delete_chromescreenai()
+            return await asyncio.to_thread(self._provider_manager.delete_chromescreenai)
         except Exception as e:
             logger.error(f"Error deleting Chrome Screen AI files: {e}")
             return False
@@ -4000,23 +3944,12 @@ class Plugin:
             live_active = self._live_watchdog_task is not None and not self._live_watchdog_task.done()
             if _processing_lock or live_active:
                 return {"ok": False, "error": "Finish the current translation first"}
-            if not self._provider_manager.update_chromescreenai():
+            if not await asyncio.to_thread(self._provider_manager.update_chromescreenai):
                 return {"ok": False, "error": "A download is already running"}
-            self._screenai_update_task = asyncio.create_task(self._resume_screenai_after_update())
             return {"ok": True}
         except Exception as e:
             logger.error(f"Error starting Chrome Screen AI update: {e}")
             return {"ok": False, "error": str(e)}
-
-    # The download runs in its own thread and must not touch the provider; bring the worker back from the loop.
-    async def _resume_screenai_after_update(self):
-        for _ in range(14400):
-            await asyncio.sleep(0.5)
-            status = self._provider_manager.get_chromescreenai_status() if self._provider_manager else {}
-            if not status.get("downloading"):
-                break
-        if self._provider_manager:
-            await asyncio.to_thread(self._provider_manager.resume_chromescreenai_worker)
 
     # -- RapidOCR model download API --
 
@@ -4062,7 +3995,7 @@ class Plugin:
         try:
             if not self._provider_manager:
                 return False
-            return self._provider_manager.delete_rapidocr_models()
+            return await asyncio.to_thread(self._provider_manager.delete_rapidocr_models)
         except Exception as e:
             logger.error(f"Error deleting RapidOCR models: {e}")
             return False
@@ -4207,37 +4140,15 @@ class Plugin:
                 self._rapidocr_confidence = load_setting("rapidocr_confidence", self._rapidocr_confidence)
                 self._rapidocr_box_thresh = load_setting("rapidocr_box_thresh", self._rapidocr_box_thresh)
                 self._rapidocr_unclip_ratio = load_setting("rapidocr_unclip_ratio", self._rapidocr_unclip_ratio)
-            self._rapidocr_persistent_mode = bool(
-                load_setting("rapidocr_persistent_mode", self._rapidocr_persistent_mode)
-            )
-            self._chromescreenai_persistent_mode = bool(
-                load_setting("chromescreenai_persistent_mode", self._chromescreenai_persistent_mode)
-            )
-            self._ct2_persistent_mode = bool(
-                load_setting("ct2_persistent_mode", self._ct2_persistent_mode)
-            )
             self._ct2_model = load_setting("ct2_model", self._ct2_model)
             self._provider_manager.set_ct2_model(self._ct2_model)
             self._provider_manager.set_rapidocr_confidence(self._rapidocr_confidence)
             self._provider_manager.set_rapidocr_box_thresh(self._rapidocr_box_thresh)
             self._provider_manager.set_rapidocr_unclip_ratio(self._rapidocr_unclip_ratio)
-            # Only spin up the worker if the plugin is enabled right now;
-            # the preference is always stored so re-enable can pick it up.
-            plugin_enabled_at_boot = self._settings.get_setting("enabled", True)
-            self._provider_manager.set_rapidocr_persistent_mode(
-                self._rapidocr_persistent_mode,
-                apply_to_provider=plugin_enabled_at_boot,
-            )
-            self._provider_manager.set_chromescreenai_persistent_mode(
-                self._chromescreenai_persistent_mode,
-                apply_to_provider=plugin_enabled_at_boot
-                                  and self._ocr_provider == "chromescreenai",
-            )
-            self._provider_manager.set_ct2_persistent_mode(
-                self._ct2_persistent_mode,
-                apply_to_provider=plugin_enabled_at_boot
-                                  and self._translation_provider == "ct2",
-            )
+            self._provider_manager.set_plugin_on(self._settings.get_setting("enabled", True))
+            loop = asyncio.get_running_loop()
+            self._provider_manager.on_download_finished(lambda: loop.call_soon_threadsafe(self._update_engines))
+            self._update_engines()
 
             # Apply debug_mode log level
             if self._settings.get_setting("debug_mode", False):
@@ -4292,9 +4203,8 @@ class Plugin:
             self._live_watchdog_task = None
             if task:
                 task.cancel()
-            if self._screenai_update_task:
-                self._screenai_update_task.cancel()
-                self._screenai_update_task = None
+            if self._engines_task:
+                self._engines_task.cancel()
 
             if self._provider_manager:
                 self._provider_manager.shutdown()

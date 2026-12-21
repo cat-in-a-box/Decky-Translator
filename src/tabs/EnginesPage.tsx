@@ -310,8 +310,6 @@ const GeminiModelRows: VFC<{ selectedModel: string; hasApiKey: boolean; keySaves
     );
 };
 
-const KEEP_KEYS = { chromescreenai: 'chromeScreenAiPersistentMode', rapidocr: 'rapidocrPersistentMode', nllb: 'ct2PersistentMode', sugoi: 'ct2PersistentMode' } as const;
-
 export const EnginesPage: VFC<{ status: EngineStatus; focusFiles: boolean; onFilesFocused: () => void; onFilesChanged: () => void }> = ({ status, focusFiles, onFilesFocused, onFilesChanged }) => {
     const { settings, updateSetting } = useSettings();
     const mode = useModeClass();
@@ -343,14 +341,6 @@ export const EnginesPage: VFC<{ status: EngineStatus; focusFiles: boolean; onFil
     }, []);
     useEffect(() => { refreshCacheStats(); }, [refreshCacheStats]);
 
-    const keepKeys = [ocr.id, translation?.id ?? ''].map(id => KEEP_KEYS[id as keyof typeof KEEP_KEYS]).filter(Boolean);
-    const keep = keepKeys.every(key => settings[key]);
-    const setKeep = (value: boolean) => new Set(Object.values(KEEP_KEYS)).forEach(key => {
-        if (settings[key] !== value) updateSetting(key, value, 'Keep engines in memory');
-    });
-    // Older versions had a switch for each engine, and a new engine would show its own old value.
-    const carryKeep = () => { if (keepKeys.length > 0) setKeep(keep); };
-
     const pickOcr = () => showModal(
         <EnginePicker
             kind="ocr"
@@ -360,7 +350,6 @@ export const EnginesPage: VFC<{ status: EngineStatus; focusFiles: boolean; onFil
             mode={mode}
             onPick={(id) => {
                 if (id === ocr.id) return;
-                carryKeep();
                 updateSetting('ocrProvider', id, 'OCR provider');
             }}
         />
@@ -374,7 +363,6 @@ export const EnginesPage: VFC<{ status: EngineStatus; focusFiles: boolean; onFil
             mode={mode}
             onPick={async (id) => {
                 if (id === translation.id) return;
-                carryKeep();
                 const offline = id === 'nllb' || id === 'sugoi';
                 if (offline) await updateSetting('ct2Model', id, 'Offline model');
                 await updateSetting('translationProvider', offline ? 'ct2' : id, 'Translation provider');
@@ -489,7 +477,6 @@ export const EnginesPage: VFC<{ status: EngineStatus; focusFiles: boolean; onFil
             })}
 
             <Group title="General">
-                {keepKeys.length > 0 && <ToggleRow label="Keep engines in memory" hint="Starts faster, uses more memory" checked={keep} onChange={setKeep} />}
                 <ToggleRow
                     label="Remember translations"
                     hint={live ? 'Always on in Live' : 'Repeated lines are not translated again'}

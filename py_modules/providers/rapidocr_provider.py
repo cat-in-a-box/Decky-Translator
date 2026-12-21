@@ -125,6 +125,7 @@ class RapidOCRProvider(OCRProvider):
         self._logged_python_path: Optional[str] = None
 
         self._persistent_mode = False
+        self._worker_outdated = False  # its settings were changed after it started
         self._worker_proc: Optional[subprocess.Popen] = None
         self._worker_lock = threading.Lock()
 
@@ -233,7 +234,7 @@ class RapidOCRProvider(OCRProvider):
             return
         self._min_confidence = value
         logger.debug(f"RapidOCRProvider min_confidence set to {value}")
-        self._restart_worker_if_running()
+        self._worker_outdated = True
 
     def set_box_thresh(self, box_thresh: float) -> None:
         """
@@ -249,7 +250,7 @@ class RapidOCRProvider(OCRProvider):
             return
         self._box_thresh = value
         logger.debug(f"RapidOCRProvider box_thresh set to {value}")
-        self._restart_worker_if_running()
+        self._worker_outdated = True
 
     def set_unclip_ratio(self, unclip_ratio: float) -> None:
         """
@@ -264,22 +265,18 @@ class RapidOCRProvider(OCRProvider):
             return
         self._unclip_ratio = value
         logger.debug(f"RapidOCRProvider unclip_ratio set to {value}")
-        self._restart_worker_if_running()
+        self._worker_outdated = True
 
     def set_persistent_mode(self, enabled: bool) -> None:
+        """Returns once the worker is loaded or gone, so it belongs in a thread."""
         enabled = bool(enabled)
-        if enabled == self._persistent_mode:
-            return
-        self._persistent_mode = enabled
-        logger.info(f"RapidOCR persistent mode: {enabled}")
+        if enabled != self._persistent_mode:
+            logger.info(f"RapidOCR persistent mode: {enabled}")
+            self._persistent_mode = enabled
+            if not enabled:
+                self.stop_worker()
+        # A worker that died, had no files yet or runs on old settings gets its next chance here.
         if enabled:
-            # Warm up off the caller's thread so the first translate is fast.
-            threading.Thread(target=self._warmup_worker, daemon=True).start()
-        else:
-            self.stop_worker()
-
-    def _warmup_worker(self) -> None:
-        if self._persistent_mode:
             self.start_worker()
 
     def get_init_error(self) -> Optional[str]:
@@ -379,7 +376,10 @@ class RapidOCRProvider(OCRProvider):
             if not self._persistent_mode:
                 return False
             if self._worker_proc is not None and self._worker_proc.poll() is None:
-                return True
+                if not self._worker_outdated:
+                    return True
+                self._kill_worker_unlocked()
+            self._worker_outdated = False
 
             if not self._check_availability() or not self._python_path:
                 logger.warning("Cannot start RapidOCR worker: provider not available")
@@ -476,15 +476,6 @@ class RapidOCRProvider(OCRProvider):
             except Exception:
                 pass
         logger.debug("RapidOCR worker stopped")
-
-    def _restart_worker_if_running(self) -> None:
-        if not self._persistent_mode:
-            return
-        if not self._is_worker_alive():
-            return
-        logger.debug("RapidOCR settings changed, restarting worker")
-        self.stop_worker()
-        threading.Thread(target=self._warmup_worker, daemon=True).start()
 
     async def recognize(self, image_data: bytes, language: str = "auto") -> List[TextRegion]:
         if not self._check_availability():

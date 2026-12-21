@@ -3,6 +3,7 @@
 
 import hashlib
 import logging
+import threading
 import time
 from typing import List, Optional
 
@@ -85,15 +86,16 @@ class ProviderManager:
         self._rapidocr_confidence = 0.5  # Default RapidOCR confidence threshold (0.0-1.0)
         self._rapidocr_box_thresh = 0.5  # Default RapidOCR box detection threshold (0.0-1.0)
         self._rapidocr_unclip_ratio = 1.6  # Default RapidOCR box expansion ratio (1.0-3.0)
-        self._rapidocr_persistent_mode = False  # Keep worker alive between requests
-        self._chromescreenai_persistent_mode = False  # Same for Chrome Screen AI
-        self._ct2_persistent_mode = False  # Same for CT2/NLLB translation
         self._capture_persistent_mode = False  # Persistent PipeWire capture worker for live-mode phase 1
 
         # Capture workers are singletons, live across configure() calls.
         self._capture_provider = CaptureProvider()
         self._pw_capture = PipewireCaptureProvider()
         self._pw_capture_failed = False
+
+        # An engine must not be started while its files are deleted or replaced.
+        self._engines_lock = threading.Lock()
+        self._plugin_on = True
 
         # CT2 translation
         self._ct2_models_dir = None
@@ -240,79 +242,41 @@ class ProviderManager:
             rapidocr.set_unclip_ratio(unclip_ratio)
         logger.debug(f"RapidOCR unclip_ratio set to {unclip_ratio}")
 
-    def set_rapidocr_persistent_mode(
-        self, enabled: bool, apply_to_provider: bool = True
-    ) -> None:
-        self._rapidocr_persistent_mode = bool(enabled)
-        if not apply_to_provider:
-            logger.debug(
-                f"RapidOCR persistent_mode preference: {self._rapidocr_persistent_mode} "
-                f"(not applied)"
-            )
-            return
+    def set_plugin_on(self, plugin_on: bool) -> None:
+        self._plugin_on = bool(plugin_on)
 
-        if self._rapidocr_persistent_mode and self._ocr_provider_preference == "rapidocr":
-            rapidocr = self.get_ocr_provider(ProviderType.RAPIDOCR)
-        else:
-            rapidocr = self._ocr_providers.get(ProviderType.RAPIDOCR)
-        if rapidocr:
-            rapidocr.set_persistent_mode(self._rapidocr_persistent_mode)
-        logger.debug(
-            f"RapidOCR persistent_mode set to {self._rapidocr_persistent_mode}"
-        )
+    def update_engines(self) -> None:
+        """Keeps the local engines in use loaded and frees the others. Waits for a running read, so it belongs in a thread."""
+        with self._engines_lock:
+            ocr = None
+            if self._plugin_on and self._ocr_provider_preference == "rapidocr":
+                ocr = ProviderType.RAPIDOCR
+            # Not while its files are being replaced.
+            elif self._plugin_on and self._ocr_provider_preference == "chromescreenai" and not self._screenai_downloader.is_downloading():
+                ocr = ProviderType.CHROME_SCREEN_AI
 
-    def stop_rapidocr_worker(self) -> None:
-        rapidocr = self._ocr_providers.get(ProviderType.RAPIDOCR)
-        if rapidocr:
-            rapidocr.stop_worker()
+            # What is not needed goes first, so that two OCR engines are never in memory together.
+            for kind in (ProviderType.RAPIDOCR, ProviderType.CHROME_SCREEN_AI):
+                if kind != ocr and kind in self._ocr_providers:
+                    self._ocr_providers[kind].set_persistent_mode(False)
+            if not (self._plugin_on and self._translates_offline()):
+                self._free_offline_translation()
 
-    def resume_rapidocr_worker(self) -> None:
-        if not self._rapidocr_persistent_mode:
-            return
-        if self._ocr_provider_preference != "rapidocr":
-            return
-        rapidocr = self.get_ocr_provider(ProviderType.RAPIDOCR)
-        if rapidocr:
-            rapidocr.set_persistent_mode(True)
-            # Stopping the worker leaves the flag on, so the line above alone would not bring it back.
-            rapidocr.start_worker()
+            if ocr:
+                self.get_ocr_provider(ocr).set_persistent_mode(True)
+            # Asked once more, because the plugin may have been switched off or unloaded while the OCR engine was loading.
+            if self._plugin_on and self._translates_offline():
+                # NLLB is too big to stay for good, its worker leaves by itself some time after the last translation.
+                self.get_translation_provider(ProviderType.CT2).set_persistent_mode(self._ct2_model == "sugoi")
 
-    def set_chromescreenai_persistent_mode(
-        self, enabled: bool, apply_to_provider: bool = True
-    ) -> None:
-        self._chromescreenai_persistent_mode = bool(enabled)
-        if not apply_to_provider:
-            return
-        if self._chromescreenai_persistent_mode and self._ocr_provider_preference == "chromescreenai":
-            provider = self.get_ocr_provider(ProviderType.CHROME_SCREEN_AI)
-        else:
-            provider = self._ocr_providers.get(ProviderType.CHROME_SCREEN_AI)
-        if provider:
-            provider.set_persistent_mode(self._chromescreenai_persistent_mode)
-
-    def stop_chromescreenai_worker(self) -> None:
-        provider = self._ocr_providers.get(ProviderType.CHROME_SCREEN_AI)
-        if provider:
-            provider.stop_worker()
+    def _free_offline_translation(self) -> None:
+        ct2 = self._translation_providers.get(ProviderType.CT2)
+        if ct2:
+            ct2.set_persistent_mode(False)
+            ct2.shutdown()
 
     def set_chromescreenai_light_mode(self, enabled: bool) -> None:
-        # Non-creating lookup: creating here would apply a saved persistent preference and spawn a worker.
-        provider = self._ocr_providers.get(ProviderType.CHROME_SCREEN_AI)
-        if provider and hasattr(provider, 'set_light_mode'):
-            provider.set_light_mode(enabled)
-
-    def resume_chromescreenai_worker(self) -> None:
-        # The persistent flag never dropped, so set_persistent_mode(True) would be a no-op; a translation during the download may also have started a worker on the old files.
-        existing = self._ocr_providers.get(ProviderType.CHROME_SCREEN_AI)
-        if existing:
-            existing.stop_worker()
-        if not self._chromescreenai_persistent_mode:
-            return
-        if self._ocr_provider_preference != "chromescreenai":
-            return
-        provider = self.get_ocr_provider(ProviderType.CHROME_SCREEN_AI)
-        if provider:
-            provider.start_worker()
+        self.get_ocr_provider(ProviderType.CHROME_SCREEN_AI).set_light_mode(enabled)
 
     def set_capture_persistent_mode(
         self, enabled: bool, apply_to_provider: bool = True, appid: int = 0
@@ -389,42 +353,11 @@ class ProviderManager:
         width, height = self._pw_capture.frame_size()
         return (box, width, height) if box and width > 0 and height > 0 else None
 
-    def set_ct2_persistent_mode(
-        self, enabled: bool, apply_to_provider: bool = True
-    ) -> None:
-        self._ct2_persistent_mode = bool(enabled)
-        if not apply_to_provider:
-            logger.debug(
-                f"CT2 persistent_mode preference: {self._ct2_persistent_mode} (not applied)"
-            )
-            return
-        if self._ct2_persistent_mode and self._translation_provider_preference == "ct2":
-            provider = self.get_translation_provider(ProviderType.CT2)
-        else:
-            provider = self._translation_providers.get(ProviderType.CT2)
-        if provider:
-            provider.set_persistent_mode(self._ct2_persistent_mode)
-        logger.debug(f"CT2 persistent_mode set to {self._ct2_persistent_mode}")
-
     def set_ct2_model(self, model: str) -> None:
         self._ct2_model = "sugoi" if model == "sugoi" else "nllb"
         provider = self._translation_providers.get(ProviderType.CT2)
         if provider:
             provider.set_model_type(self._ct2_model)
-
-    def stop_ct2_worker(self) -> None:
-        provider = self._translation_providers.get(ProviderType.CT2)
-        if provider:
-            provider.set_persistent_mode(False)
-
-    def resume_ct2_worker(self) -> None:
-        if not self._ct2_persistent_mode:
-            return
-        if self._translation_provider_preference != "ct2":
-            return
-        provider = self.get_translation_provider(ProviderType.CT2)
-        if provider:
-            provider.set_persistent_mode(True)
 
     def get_ocr_provider(
         self,
@@ -464,9 +397,8 @@ class ProviderManager:
                 )
                 provider.set_box_thresh(self._rapidocr_box_thresh)
                 provider.set_unclip_ratio(self._rapidocr_unclip_ratio)
-                if self._rapidocr_persistent_mode:
-                    provider.set_persistent_mode(True)
-                self._ocr_providers[provider_type] = provider
+                # Two threads may get here at once, and only one engine may come out of it.
+                self._ocr_providers.setdefault(provider_type, provider)
             elif provider_type == ProviderType.OCR_SPACE:
                 self._ocr_providers[provider_type] = OCRSpaceProvider()
             elif provider_type == ProviderType.GOOGLE:
@@ -483,9 +415,7 @@ class ProviderManager:
             elif provider_type == ProviderType.CHROME_SCREEN_AI:
                 model_dir = self._screenai_downloader.get_resources_dir() if self._screenai_downloader else ""
                 provider = ChromeScreenAIProvider(model_dir=model_dir)
-                if self._chromescreenai_persistent_mode:
-                    provider.set_persistent_mode(True)
-                self._ocr_providers[provider_type] = provider
+                self._ocr_providers.setdefault(provider_type, provider)
 
         return self._ocr_providers.get(provider_type)
 
@@ -525,9 +455,7 @@ class ProviderManager:
                         sugoi_manager=self._sugoi_downloader,
                     )
                     provider.set_model_type(self._ct2_model)
-                    if self._ct2_persistent_mode:
-                        provider.set_persistent_mode(True)
-                    self._translation_providers[provider_type] = provider
+                    self._translation_providers.setdefault(provider_type, provider)
 
         return self._translation_providers.get(provider_type)
 
@@ -765,11 +693,10 @@ class ProviderManager:
     def delete_nllb_model(self):
         if not self._model_manager:
             return False
-        ct2 = self._translation_providers.get(ProviderType.CT2)
-        if ct2 and hasattr(ct2, '_loaded_model_dir'):
-            if ct2._loaded_model_dir == self._model_manager.get_model_dir():
-                ct2.unload_current_model()
-        return self._model_manager.delete_model()
+        with self._engines_lock:
+            if self._ct2_model == "nllb":
+                self._free_offline_translation()
+            return self._model_manager.delete_model()
 
     def cancel_nllb_download(self):
         if self._model_manager:
@@ -807,11 +734,10 @@ class ProviderManager:
     def delete_sugoi_model(self):
         if not self._sugoi_downloader:
             return False
-        ct2 = self._translation_providers.get(ProviderType.CT2)
-        if ct2 and hasattr(ct2, '_loaded_model_dir'):
-            if ct2._loaded_model_dir == self._sugoi_downloader.get_model_dir():
-                ct2.unload_current_model()
-        return self._sugoi_downloader.delete_model()
+        with self._engines_lock:
+            if self._ct2_model == "sugoi":
+                self._free_offline_translation()
+            return self._sugoi_downloader.delete_model()
 
     def cancel_sugoi_download(self):
         if self._sugoi_downloader:
@@ -852,9 +778,12 @@ class ProviderManager:
     def update_chromescreenai(self) -> bool:
         if not self._screenai_downloader:
             return False
-        # The worker holds the library open; the caller restarts it once the new files are in place.
-        self.stop_chromescreenai_worker()
-        return self._screenai_downloader.start_download()
+        # The worker holds the library open and comes back once the new files are in place.
+        with self._engines_lock:
+            provider = self._ocr_providers.get(ProviderType.CHROME_SCREEN_AI)
+            if provider:
+                provider.set_persistent_mode(False)
+            return self._screenai_downloader.start_download()
 
     def schedule_chromescreenai_update_check(self) -> None:
         if self._screenai_downloader:
@@ -863,12 +792,12 @@ class ProviderManager:
     def delete_chromescreenai(self) -> bool:
         if not self._screenai_downloader:
             return False
-        provider = self._ocr_providers.get(ProviderType.CHROME_SCREEN_AI)
-        if provider and hasattr(provider, 'stop_worker'):
-            provider.stop_worker()
-        # Drop the cached provider so it re-checks availability after delete.
-        self._ocr_providers.pop(ProviderType.CHROME_SCREEN_AI, None)
-        return self._screenai_downloader.delete()
+        with self._engines_lock:
+            # Drop the cached provider so it re-checks availability after delete.
+            provider = self._ocr_providers.pop(ProviderType.CHROME_SCREEN_AI, None)
+            if provider:
+                provider.set_persistent_mode(False)
+            return self._screenai_downloader.delete()
 
     # -- RapidOCR model download management --
 
@@ -901,22 +830,19 @@ class ProviderManager:
     def delete_rapidocr_models(self) -> bool:
         if not self._rapidocr_downloader:
             return False
-        provider = self._ocr_providers.get(ProviderType.RAPIDOCR)
-        if provider and hasattr(provider, 'stop_worker'):
-            provider.stop_worker()
-        # Drop the cached provider so it re-checks availability after delete.
-        self._ocr_providers.pop(ProviderType.RAPIDOCR, None)
-        return self._rapidocr_downloader.delete()
+        with self._engines_lock:
+            # Drop the cached provider so it re-checks availability after delete.
+            provider = self._ocr_providers.pop(ProviderType.RAPIDOCR, None)
+            if provider:
+                provider.set_persistent_mode(False)
+            return self._rapidocr_downloader.delete()
+
+    def on_download_finished(self, listener) -> None:
+        for downloader in (self._screenai_downloader, self._rapidocr_downloader, self._model_manager, self._sugoi_downloader):
+            downloader.on_finished = listener
 
     def shutdown(self):
-        ct2 = self._translation_providers.get(ProviderType.CT2)
-        if ct2 and hasattr(ct2, 'shutdown'):
-            ct2.shutdown()
-        rapidocr = self._ocr_providers.get(ProviderType.RAPIDOCR)
-        if rapidocr and hasattr(rapidocr, 'stop_worker'):
-            rapidocr.stop_worker()
-        screenai = self._ocr_providers.get(ProviderType.CHROME_SCREEN_AI)
-        if screenai and hasattr(screenai, 'stop_worker'):
-            screenai.stop_worker()
+        self._plugin_on = False
+        self.update_engines()
         self._pw_capture.stop()
         self._capture_provider.stop_worker()

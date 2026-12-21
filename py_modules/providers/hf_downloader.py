@@ -29,6 +29,7 @@ class HFModelDownloader:
         self._download_error = None
         self._download_cancel = False
         self._download_thread = None
+        self.on_finished = None  # called from the download thread, also after a failure
         self._lock = threading.Lock()
 
         os.makedirs(models_dir, exist_ok=True)
@@ -92,10 +93,17 @@ class HFModelDownloader:
             self._download_cancel = False
 
         self._download_thread = threading.Thread(
-            target=self._download_model, daemon=True
+            target=self._run_download, daemon=True
         )
         self._download_thread.start()
         return True
+
+    def _run_download(self):
+        try:
+            self._download_model()
+        finally:
+            if self.on_finished:
+                self.on_finished()
 
     def _download_model(self):
         import requests

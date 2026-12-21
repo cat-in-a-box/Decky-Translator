@@ -26,9 +26,6 @@ export interface Settings {
     rapidocrConfidence: number; // RapidOCR-specific confidence threshold (0.0-1.0)
     rapidocrBoxThresh: number; // RapidOCR box detection threshold (0.0-1.0)
     rapidocrUnclipRatio: number; // RapidOCR box expansion ratio (1.0-3.0)
-    rapidocrPersistentMode: boolean; // Keep RapidOCR worker alive between requests
-    chromeScreenAiPersistentMode: boolean; // Keep Chrome Screen AI worker alive between requests
-    ct2PersistentMode: boolean; // Keep CT2/NLLB worker alive between requests
     ct2Model: 'nllb' | 'sugoi';
     pauseGameOnOverlay: boolean; // Setting to control pausing game when overlay is shown
     quickToggleEnabled: boolean; // Quick toggle overlay with right button in combo modes
@@ -86,9 +83,6 @@ const initialSettings: Settings = {
     rapidocrConfidence: 0.5, // Default RapidOCR confidence threshold (0.0-1.0)
     rapidocrBoxThresh: 0.5, // Default RapidOCR box detection threshold (0.0-1.0)
     rapidocrUnclipRatio: 1.6, // Default RapidOCR box expansion ratio (1.0-3.0)
-    rapidocrPersistentMode: true,
-    chromeScreenAiPersistentMode: true,
-    ct2PersistentMode: true,
     ct2Model: "nllb",
     pauseGameOnOverlay: false, // Default to not pausing game
     quickToggleEnabled: false, // Default to disabled
@@ -203,9 +197,6 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                     rapidocrConfidence: serverSettings.rapidocr_confidence ?? 0.5, // RapidOCR confidence (0.0-1.0)
                     rapidocrBoxThresh: serverSettings.rapidocr_box_thresh ?? 0.5, // RapidOCR box threshold (0.0-1.0)
                     rapidocrUnclipRatio: serverSettings.rapidocr_unclip_ratio ?? 1.6, // RapidOCR unclip ratio (1.0-3.0)
-                    rapidocrPersistentMode: serverSettings.rapidocr_persistent_mode ?? true,
-                    chromeScreenAiPersistentMode: serverSettings.chromescreenai_persistent_mode ?? true,
-                    ct2PersistentMode: serverSettings.ct2_persistent_mode ?? true,
                     ct2Model: serverSettings.ct2_model ?? "nllb",
                     pauseGameOnOverlay: serverSettings.pause_game_on_overlay || false, // Add default if not present
                     quickToggleEnabled: serverSettings.quick_toggle_enabled || false, // Add default if not present
@@ -319,9 +310,6 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                 rapidocrConfidence: 'rapidocr_confidence',
                 rapidocrBoxThresh: 'rapidocr_box_thresh',
                 rapidocrUnclipRatio: 'rapidocr_unclip_ratio',
-                rapidocrPersistentMode: 'rapidocr_persistent_mode',
-                chromeScreenAiPersistentMode: 'chromescreenai_persistent_mode',
-                ct2PersistentMode: 'ct2_persistent_mode',
                 ct2Model: 'ct2_model',
                 pauseGameOnOverlay: 'pause_game_on_overlay',
                 quickToggleEnabled: 'quick_toggle_enabled',

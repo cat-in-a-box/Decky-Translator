@@ -489,6 +489,7 @@ class CT2TranslateProvider(TranslationProvider):
         self._loaded_model_dir = None
         self._python_path = None
         self._persistent_mode = False
+        self._worker_persistent = False
 
         bin_worker = os.path.join(
             self._plugin_dir, "bin", "py_modules", "providers", "ct2_translate_worker.py"
@@ -538,6 +539,7 @@ class CT2TranslateProvider(TranslationProvider):
                     bufsize=0,
                 )
                 self._loaded_model_dir = None
+                self._worker_persistent = 'CT2_PERSISTENT' in env
                 logger.info("CT2 translation worker started")
                 return True
             except Exception as e:
@@ -586,8 +588,6 @@ class CT2TranslateProvider(TranslationProvider):
         self._model_type = model_type
         logger.info(f"CT2 model: {model_type}")
         self.unload_current_model()
-        if self._persistent_mode:
-            threading.Thread(target=self._warmup_worker, daemon=True).start()
 
     def _load_model(self) -> dict:
         """Load the active model in the worker. Skips if already loaded."""
@@ -960,27 +960,28 @@ class CT2TranslateProvider(TranslationProvider):
                 self._loaded_model_dir = None
 
     def set_persistent_mode(self, enabled: bool) -> None:
+        """Returns once the model is loaded or the worker is gone, so it belongs in a thread."""
         enabled = bool(enabled)
-        if enabled == self._persistent_mode:
-            return
-        self._persistent_mode = enabled
-        logger.info(f"CT2 persistent mode: {enabled}")
+        if enabled != self._persistent_mode:
+            logger.info(f"CT2 persistent mode: {enabled}")
+            self._persistent_mode = enabled
+            if not enabled:
+                self.shutdown()
         if enabled:
-            # Warm up so the first translate is faster
-            threading.Thread(target=self._warmup_worker, daemon=True).start()
-        else:
-            self.shutdown()
+            self._warmup_worker()
 
     def _warmup_worker(self) -> None:
-        if not self._persistent_mode:
-            return
         if not self._active_manager().is_model_downloaded():
             return
-        # recycle existing worker so the env var takes effect.
-        if self._worker_process and self._worker_process.poll() is None:
+        # The worker only learns at its start that it has to stay.
+        if self._is_worker_alive() and not self._worker_persistent:
             self._kill_worker()
         if self._ensure_worker():
             self._load_model()
+
+    def _is_worker_alive(self) -> bool:
+        proc = self._worker_process
+        return proc is not None and proc.poll() is None
 
     def shutdown(self):
         with self._worker_lock:
