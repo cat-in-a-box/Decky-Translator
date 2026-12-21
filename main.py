@@ -93,7 +93,7 @@ import urllib3
 import requests
 
 # Import provider system
-from providers import ProviderManager, TextRegion, NetworkError, ApiKeyError, RateLimitError, ModelGoneError
+from providers import ProviderManager, TextRegion, NetworkError, ApiKeyError, RateLimitError, ModelGoneError, EngineHungError
 from providers.capture_provider import GAMESCOPE_SOURCE, find_runtime_dir, system_binary_env
 from providers.gemini_vision import DEFAULT_MODEL as GEMINI_DEFAULT_MODEL, REPLACED_MODELS as GEMINI_REPLACED_MODELS, model_after as gemini_model_after
 from providers.translation_cache import TranslationCache, PROVIDER_TIERS, normalize
@@ -3108,6 +3108,9 @@ class Plugin:
             logger.warning(f"{e} was shut down, going on with {model}")
             await Plugin.set_setting(self, "gemini_model", model)
             return {"error": "model_not_available", "message": f"{e} was shut down.\nNow using {model}, translate once more"}
+        except EngineHungError as e:
+            logger.error(f"OCR gave no answer: {e}")
+            return {"error": "model_not_available", "message": f"{e}.\nTry again"}
         except Exception as e:
             logger.error(f"Text recognition error: {e}")
             logger.error(traceback.format_exc())

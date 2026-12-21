@@ -13,7 +13,7 @@ import threading
 import time
 from typing import List, Optional
 
-from .base import OCRProvider, ProviderType, TextRegion
+from .base import OCRProvider, ProviderType, TextRegion, EngineHungError, read_worker_answer
 from . import python_runtime
 
 logger = logging.getLogger(__name__)
@@ -277,7 +277,10 @@ class RapidOCRProvider(OCRProvider):
                 self.stop_worker()
         # A worker that died, had no files yet or runs on old settings gets its next chance here.
         if enabled:
-            self.start_worker()
+            try:
+                self.start_worker()
+            except EngineHungError as e:
+                logger.error(f"{e} while loading")
 
     def get_init_error(self) -> Optional[str]:
         """Return any initialization error message."""
@@ -416,7 +419,7 @@ class RapidOCRProvider(OCRProvider):
             try:
                 self._worker_proc.stdin.write((json.dumps(init_msg) + "\n").encode())
                 self._worker_proc.stdin.flush()
-                ready_line = self._worker_proc.stdout.readline()
+                ready_line = read_worker_answer(self._worker_proc, "RapidOCR")
                 if not ready_line:
                     logger.error("RapidOCR worker died before ready response")
                     self._kill_worker_unlocked()
@@ -426,6 +429,9 @@ class RapidOCRProvider(OCRProvider):
                     logger.error(f"RapidOCR worker init error: {ready['error']}")
                     self._kill_worker_unlocked()
                     return False
+            except EngineHungError:
+                self._kill_worker_unlocked()
+                raise
             except Exception as e:
                 logger.error(f"RapidOCR worker init failed: {e}")
                 self._kill_worker_unlocked()
@@ -518,7 +524,10 @@ class RapidOCRProvider(OCRProvider):
                 try:
                     self._worker_proc.stdin.write((json.dumps(request) + "\n").encode())
                     self._worker_proc.stdin.flush()
-                    response_line = self._worker_proc.stdout.readline()
+                    response_line = read_worker_answer(self._worker_proc, "RapidOCR")
+                except EngineHungError:
+                    self._kill_worker_unlocked()
+                    raise
                 except Exception as e:
                     logger.error(f"RapidOCR worker I/O error: {e}")
                     self._kill_worker_unlocked()
@@ -656,7 +665,7 @@ class RapidOCRProvider(OCRProvider):
 
         except subprocess.TimeoutExpired:
             logger.error(f"RapidOCR: Subprocess timed out after {OCR_TIMEOUT_SECONDS}s")
-            return []
+            raise EngineHungError("RapidOCR")
         except Exception as e:
             logger.error(f"RapidOCR OCR error: {e}", exc_info=True)
             return []

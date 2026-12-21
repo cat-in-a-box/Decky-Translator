@@ -11,7 +11,7 @@ import threading
 import time
 from typing import List, Optional
 
-from .base import OCRProvider, ProviderType, TextRegion
+from .base import OCRProvider, ProviderType, TextRegion, EngineHungError, read_worker_answer
 from .ocr_text_filter import language_scripts
 from . import python_runtime
 
@@ -164,7 +164,10 @@ class ChromeScreenAIProvider(OCRProvider):
                 self.stop_worker()
         # A worker that died or had no files yet gets its next chance here.
         if enabled:
-            self.start_worker()
+            try:
+                self.start_worker()
+            except EngineHungError as e:
+                logger.error(f"{e} while loading")
 
     def _warmup_worker(self) -> None:
         if self._persistent_mode:
@@ -240,7 +243,7 @@ class ChromeScreenAIProvider(OCRProvider):
             try:
                 self._worker_proc.stdin.write((json.dumps(init_msg) + "\n").encode())
                 self._worker_proc.stdin.flush()
-                ready_line = self._worker_proc.stdout.readline()
+                ready_line = read_worker_answer(self._worker_proc, "Chrome Screen AI")
                 if not ready_line:
                     logger.error("Chrome Screen AI worker died before ready response")
                     self._kill_worker_unlocked()
@@ -250,6 +253,9 @@ class ChromeScreenAIProvider(OCRProvider):
                     logger.error(f"Chrome Screen AI worker init error: {ready['error']}")
                     self._kill_worker_unlocked()
                     return False
+            except EngineHungError:
+                self._kill_worker_unlocked()
+                raise
             except Exception as e:
                 logger.error(f"Chrome Screen AI worker init failed: {e}")
                 self._kill_worker_unlocked()
@@ -319,7 +325,7 @@ class ChromeScreenAIProvider(OCRProvider):
                 self._worker_proc.stdin.write(
                     (json.dumps({"type": "set_light", "light": enabled}) + "\n").encode())
                 self._worker_proc.stdin.flush()
-                response_line = self._worker_proc.stdout.readline()
+                response_line = read_worker_answer(self._worker_proc, "Chrome Screen AI")
                 if not response_line or json.loads(response_line.decode().strip()).get("error"):
                     logger.warning("set_light failed, restarting worker on next request")
                     self._kill_worker_unlocked()
@@ -368,7 +374,10 @@ class ChromeScreenAIProvider(OCRProvider):
                 try:
                     self._worker_proc.stdin.write((json.dumps(request) + "\n").encode())
                     self._worker_proc.stdin.flush()
-                    response_line = self._worker_proc.stdout.readline()
+                    response_line = read_worker_answer(self._worker_proc, "Chrome Screen AI")
+                except EngineHungError:
+                    self._kill_worker_unlocked()
+                    raise
                 except Exception as e:
                     logger.error(f"Chrome Screen AI worker I/O error: {e}")
                     self._kill_worker_unlocked()
@@ -481,7 +490,7 @@ class ChromeScreenAIProvider(OCRProvider):
 
         except subprocess.TimeoutExpired:
             logger.error(f"Chrome Screen AI: timed out after {OCR_TIMEOUT_SECONDS}s")
-            return []
+            raise EngineHungError("Chrome Screen AI")
         except Exception as e:
             logger.error(f"Chrome Screen AI error: {e}", exc_info=True)
             return []

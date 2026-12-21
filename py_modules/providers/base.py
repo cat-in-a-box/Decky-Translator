@@ -1,6 +1,7 @@
 # providers/base.py
 # Abstract base classes for OCR and Translation providers
 
+import select
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import List, Dict, Tuple, Optional
@@ -27,6 +28,26 @@ class RateLimitError(Exception):
 class ModelGoneError(Exception):
     """Raised when the chosen online model was shut down."""
     pass
+
+
+class EngineHungError(Exception):
+    """Raised when a local engine does not answer in time."""
+
+    def __init__(self, engine: str):
+        super().__init__(f"{engine} stopped responding")
+
+
+# Far above any normal load or read, so a slow engine is not taken for a hung one.
+WORKER_ANSWER_LIMIT_S = 30
+
+
+def read_worker_answer(proc, engine: str) -> bytes:
+    """Kills the worker and raises EngineHungError when no answer comes in time."""
+    ready, _, _ = select.select([proc.stdout], [], [], WORKER_ANSWER_LIMIT_S)
+    if not ready:
+        proc.kill()
+        raise EngineHungError(engine)
+    return proc.stdout.readline()
 
 
 # One shared session keeps the TLS connection open, because live mode calls Google several times a second.
