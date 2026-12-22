@@ -712,10 +712,12 @@ export class GameTranslatorLogic {
             logger.warn('Translator', 'reset_live_motion_state failed', err);
         }
 
-        // A quick hold-release can cancel us mid-setup; undo the session flags dismiss raced with.
+        // A quick hold-release can cancel us mid-setup, so undo the session flags dismiss raced with unless a newer session needs them.
         if (runId !== this.liveLoopRunId || !this.liveLoopActive) {
-            call('set_session_light_ocr', false).catch(() => {});
-            call('set_session_persistent_capture', false).catch(() => {});
+            if (!this.liveLoopActive) {
+                call('set_session_light_ocr', false).catch(() => {});
+                call('set_session_persistent_capture', false).catch(() => {});
+            }
             return;
         }
 
