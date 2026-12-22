@@ -1194,7 +1194,7 @@ export const TranslatedTextOverlay: VFC<{
                         ? { width: `${liveBox.width}px`, height: `${liveBox.height}px` }
                         : { maxHeight: `${screenHeight}px`, maxWidth: `${screenWidth}px` }),
                 }}>
-                    {framed && <StatusFrame status={tabStatus} area={pictureArea} dpr={dpr} />}
+                    {framed && <StatusFrame status={tabStatus} area={pictureArea} dpr={dpr} subscribeProgress={subscribeProgress} unsubscribeProgress={unsubscribeProgress} />}
                     {imageData && (
                     <img
                         ref={imgRef}

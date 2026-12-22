@@ -1,7 +1,7 @@
 // StatusTab.tsx - The tab on the top edge that shows what the plugin is doing, and the buttons for it at the bottom
 
 import { Fragment, ReactNode, VFC, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { BsExclamationTriangleFill, BsEyeSlashFill, BsPauseFill, BsTranslate, BsXLg } from "react-icons/bs";
+import { BsExclamationTriangleFill, BsEyeSlashFill, BsTranslate, BsXLg } from "react-icons/bs";
 import { CompositionRequest, UIComposition } from "./UIComposition";
 import type { ProgressInfo } from "./Input";
 
@@ -39,27 +39,48 @@ const LOOK_OF: Record<TabStatus['kind'], keyof typeof LOOKS> = {
     'live-original': 'amber',
 };
 
+const isLive = (status: TabStatus | null): boolean =>
+    status?.kind === 'picking' ? status.live : status?.kind.startsWith('live') ?? false;
+const holdLook = (status: TabStatus | null): keyof typeof LOOKS => isLive(status) ? 'green' : 'blue';
 // The line around the screenshot and the buttons carries the colour of the tab.
-const lineColor = (status: TabStatus | null): string => LOOKS[LOOK_OF[status?.kind ?? 'busy']].back;
+const lineColor = (status: TabStatus | null, held: boolean): string =>
+    LOOKS[held ? holdLook(status) : LOOK_OF[status?.kind ?? 'busy']].back;
 // A whole number of the display's own pixels, or some sides of the line would come out thicker than others.
 const lineWidth = (dpr: number): number => Math.max(1, Math.round(1.33 * dpr)) / dpr;
 
 // The corners of the frame are filled, so that the tab and the buttons look grown out of it.
-export const StatusFrame: VFC<{ status: TabStatus | null; area: ScreenRect; dpr: number }> = ({ status, area, dpr }) => (
-    <div
-        style={{
-            position: 'fixed',
-            left: `${area.left}px`,
-            top: `${area.top}px`,
-            width: `${area.right - area.left}px`,
-            height: `${area.bottom - area.top}px`,
-            overflow: 'hidden',
-            pointerEvents: 'none',
-        }}
-    >
-        <div style={{ position: 'absolute', inset: `${lineWidth(dpr)}px`, borderRadius: '12px', boxShadow: `0 0 0 20px ${lineColor(status)}` }} />
-    </div>
-);
+export const StatusFrame: VFC<{
+    status: TabStatus | null,
+    area: ScreenRect,
+    dpr: number,
+    subscribeProgress?: (cb: (info: ProgressInfo) => void) => void,
+    unsubscribeProgress?: (cb: (info: ProgressInfo) => void) => void,
+}> = ({ status, area, dpr, subscribeProgress, unsubscribeProgress }) => {
+    const [held, setHeld] = useState(false);
+
+    useEffect(() => {
+        if (!subscribeProgress || !unsubscribeProgress) return;
+        const cb = (info: ProgressInfo) => setHeld(info.active);
+        subscribeProgress(cb);
+        return () => unsubscribeProgress(cb);
+    }, [subscribeProgress, unsubscribeProgress]);
+
+    return (
+        <div
+            style={{
+                position: 'fixed',
+                left: `${area.left}px`,
+                top: `${area.top}px`,
+                width: `${area.right - area.left}px`,
+                height: `${area.bottom - area.top}px`,
+                overflow: 'hidden',
+                pointerEvents: 'none',
+            }}
+        >
+            <div style={{ position: 'absolute', inset: `${lineWidth(dpr)}px`, borderRadius: '12px', boxShadow: `0 0 0 20px ${lineColor(status, held)}` }} />
+        </div>
+    );
+};
 
 const MORPH_MS = 230;
 const LEAVE_MS = 160;
@@ -273,7 +294,7 @@ const LogoMark: VFC<Logo & { className: string }> = ({ sign, motion, check, clas
                 d="M5.74 8.32L7.36 10.04L10.47 6.28" pathLength="1"
                 stroke="currentColor" strokeWidth="1.67" strokeLinecap="round" strokeLinejoin="round"
             />
-            <path className={`dt-tab-bars ${on(shown === 'pause')}`} d="M4.92 4.8V11.2M10.67 4.8V11.2" stroke="currentColor" strokeWidth="3.28" strokeLinecap="round" />
+            <path className={`dt-tab-bars ${on(shown === 'pause')}`} d="M4.92 4.6V11M10.67 4.6V11" stroke="currentColor" strokeWidth="3.28" strokeLinecap="round" />
         </svg>
     );
 };
@@ -288,6 +309,8 @@ const logoOf = (status: TabStatus): Logo | undefined => {
             return { sign: 'globe', motion: 'spin' };
         case 'translated':
             return { sign: status.frozen ? 'pause' : 'globe', check: !status.failed };
+        case 'original':
+            return status.frozen ? { sign: 'pause' } : undefined;
         case 'picking':
             return { sign: status.frozen ? 'pause' : 'globe' };
         case 'live':
@@ -313,7 +336,7 @@ const tabContent = (status: TabStatus): ReactNode => {
         case 'translated':
             return <>{logoRoom}Translated</>;
         case 'original':
-            return <><BsEyeSlashFill size={13} />{status.frozen && <BsPauseFill size={14} />}Original</>;
+            return <>{status.frozen ? logoRoom : <BsEyeSlashFill size={13} />}Original</>;
         case 'live-starting':
             return <>{logoRoom}Starting Live</>;
         case 'live':
@@ -366,7 +389,7 @@ const TAB_CSS = `
     .dt-tab-sign.dt-tab-on { opacity: 1; transition: opacity 270ms ${SMOOTH} 70ms; }
     .dt-tab-check { stroke-dasharray: 1; stroke-dashoffset: 1; transition: opacity 120ms linear, stroke-dashoffset 0s 120ms; }
     .dt-tab-check.dt-tab-on { stroke-dashoffset: 0; transition: opacity 0s 70ms, stroke-dashoffset 270ms ${SMOOTH} 70ms; }
-    .dt-tab-bars { transform: scaleY(0.35); transform-origin: 8px 8px; }
+    .dt-tab-bars { transform: scaleY(0.35); transform-origin: 8px 7.8px; }
     .dt-tab-bars.dt-tab-on { transform: none; transition: opacity 270ms ${SMOOTH} 70ms, transform 270ms ${SMOOTH} 70ms; }
     .dt-tab-row { flex: none; display: flex; align-items: center; gap: 6px; box-sizing: border-box; height: 100%; padding: 1px 10px 0; }
     .dt-tab-fresh { animation: dtTabFresh ${MORPH_MS}ms linear; }
@@ -554,13 +577,13 @@ export const StatusTab: VFC<{
     const starting = statusKind === 'live-starting';
     // The hold that starts Live fills the tab of its own state, or shows nothing when Live could not start.
     const holding = hold !== null && !(hold.forLive && (starting || !status));
-    const inLive = statusKind?.startsWith('live') ?? false;
+    const inLive = isLive(status);
     const view = ((): TabView | null => {
         if (holding && !inLive && !hold.forDismiss) {
             return { kind: 'translate-hold', key: 'translate-hold', look: 'blue', content: <><BsTranslate size={12} />Hold to translate</> };
         }
         if (holding) {
-            return { kind: 'close-hold', key: 'close-hold', look: 'grey', content: <><BsXLg size={9} />{inLive ? 'Hold to stop' : 'Hold to close'}</> };
+            return { kind: 'close-hold', key: 'close-hold', look: holdLook(status), content: <><BsXLg size={9} />{inLive ? 'Hold to stop' : 'Hold to close'}</> };
         }
         if (!status) return null;
         return {
@@ -658,7 +681,7 @@ export const StatusTab: VFC<{
                 keys={keys}
                 held={view?.kind === 'close-hold' ? 'close' : toggleHeld ? 'toggle' : null}
                 look={look}
-                line={framed ? lineColor(status) : null}
+                line={framed ? lineColor(status, holding) : null}
                 obstacles={obstacles}
                 area={area}
                 dpr={dpr}
