@@ -118,7 +118,7 @@ export class ImageState {
     private liveStatus: 'starting' | 'on' | null = null;
     private liveHint: LiveHint | null = null;
     private userHidden: boolean = false;
-    private gameFrozen: boolean = false;
+    private gameFrozen: boolean | null = false;
     private dictionaryEnabled: boolean = false;
     private controlKeys: ControlKeys = { toggle: [], retry: [], close: [], closeNeedsHold: false };
     private onStateChangedListeners: Array<(visible: boolean, imageData: string, regions: TranslatedRegion[], loading: boolean, processingStep: string, processingIsError: boolean, translationsVisible: boolean, fontScale: number, allowLabelGrowth: boolean, translatedTextAlignment: HorizontalTextAlignment, translatedTextFontFamily: string, translatedTextFontStyle: FontStyleOption, liveMode: boolean, liveFrameDims: { width: number; height: number } | null, labelsStale: boolean, liveStatus: 'starting' | 'on' | null, userHidden: boolean, dictionaryEnabled: boolean, controlKeys: ControlKeys, processingCountdownMs: number, liveHint: LiveHint | null) => void> = [];
@@ -252,13 +252,13 @@ export class ImageState {
     }
 
     // Silent while the overlay is closed: listeners take a hidden overlay as the sign to let the game go.
-    setGameFrozen(frozen: boolean): void {
+    setGameFrozen(frozen: boolean | null): void {
         if (this.gameFrozen === frozen) return;
         this.gameFrozen = frozen;
         if (this.visible) this.notifyListeners();
     }
 
-    isGameFrozen(): boolean {
+    isGameFrozen(): boolean | null {
         return this.gameFrozen;
     }
 
@@ -577,7 +577,7 @@ export const TranslatedTextOverlay: VFC<{
     liveStatus: 'starting' | 'on' | null,
     liveHint: LiveHint | null,
     userHidden: boolean,
-    gameFrozen: boolean,
+    gameFrozen: boolean | null,
     controlKeys: ControlKeys,
     onAddToDictionary?: (region: TranslatedRegion, pick?: WordPick) => Promise<boolean> | void,
     onRemoveFromDictionary?: (region: TranslatedRegion, word?: string) => Promise<boolean>,
@@ -1078,20 +1078,22 @@ export const TranslatedTextOverlay: VFC<{
         }));
     })();
 
+    // The answer comes a moment later and is nearly always yes, so the tab does not wait for it.
+    const frozenForPicking = gameFrozen !== false;
     const tabStatus = ((): TabStatus | null => {
         if (visible && loading && processingStep) {
             return processingIsError ? { kind: 'error', text: processingStep } : { kind: 'busy', text: processingStep, fillMs: processingCountdownMs };
         }
-        if (selectionActive) return { kind: 'paused', text: liveStatus ? 'Paused' : 'Pick words' };
+        if (selectionActive) return { kind: 'picking', live: liveStatus !== null, frozen: frozenForPicking };
         if (liveStatus === 'starting') return { kind: 'live-starting' };
         if (liveStatus === 'on') {
             return userHidden ? { kind: 'live-original' } : { kind: 'live', working: regions.some(r => r.carried || (r.pending && !r.translatedText)) };
         }
         if (!visible || !imageData) return null;
-        return translationsVisible ? { kind: 'translated', frozen: gameFrozen, failed: processingIsError } : { kind: 'original', frozen: gameFrozen };
+        return translationsVisible ? { kind: 'translated', frozen: gameFrozen === true, failed: processingIsError } : { kind: 'original', frozen: gameFrozen === true };
     })();
     // Live has no frame of its own, except to tell that the game is frozen for selection.
-    const framed = statusBorder && (!liveMode || selectionActive);
+    const framed = statusBorder && (!liveMode || (selectionActive && frozenForPicking));
     // The part of the screen the picture fills, in whole pixels of the display.
     const pictureArea = ((): ScreenRect => {
         const gap = (screen: number, picture: number): number => {
@@ -1696,7 +1698,7 @@ export const ImageOverlay: VFC<{ state: ImageState, onDismiss: () => void, onAdd
     const [liveStatus, setLiveStatus] = useState<'starting' | 'on' | null>(null);
     const [liveHint, setLiveHint] = useState<LiveHint | null>(null);
     const [userHidden, setUserHidden] = useState<boolean>(false);
-    const [gameFrozen, setGameFrozen] = useState<boolean>(false);
+    const [gameFrozen, setGameFrozen] = useState<boolean | null>(false);
     const [dictionaryEnabled, setDictionaryEnabled] = useState<boolean>(false);
     const [controlKeys, setControlKeys] = useState<ControlKeys>({ toggle: [], retry: [], close: [], closeNeedsHold: false });
     const [processingCountdownMs, setProcessingCountdownMs] = useState<number>(0);

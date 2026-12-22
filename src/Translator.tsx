@@ -403,14 +403,15 @@ export class GameTranslatorLogic {
             logger.debug('Translator', 'No game running to pause');
             return;
         }
+        this.imageState.setGameFrozen(null);
         call<[number], boolean>('pause_game', appid).then(paused => {
-            if (!paused) {
-                logger.error('Translator', `Failed to pause game, appid ${appid}`);
-                return;
-            }
-            logger.info('Translator', `Game paused, appid ${appid}`);
-            if (this.gameHolds.size > 0) this.imageState.setGameFrozen(true);
-        }).catch(err => logger.error('Translator', 'Error pausing game', err));
+            if (paused) logger.info('Translator', `Game paused, appid ${appid}`);
+            else logger.error('Translator', `Failed to pause game, appid ${appid}`);
+            if (this.gameHolds.size > 0) this.imageState.setGameFrozen(paused);
+        }).catch(err => {
+            logger.error('Translator', 'Error pausing game', err);
+            this.imageState.setGameFrozen(false);
+        });
     }
 
     private releaseGame = (by: GameHold): void => {
@@ -480,8 +481,8 @@ export class GameTranslatorLogic {
     dismiss = (): void => {
         if (this.selectionModeActive) {
             this.selectionModeActive = false;
-            this.releaseGame('selection');
             this.notifySelectionModeListeners();
+            this.releaseGame('selection');
         }
         if (this.liveLoopActive) {
             this.liveLoopActive = false;
@@ -575,8 +576,8 @@ export class GameTranslatorLogic {
     exitSelectionMode = (): void => {
         if (!this.selectionModeActive) return;
         this.selectionModeActive = false;
-        this.releaseGame('selection');
         this.notifySelectionModeListeners();
+        this.releaseGame('selection');
     }
 
     setPauseButton = (name: string): void => {

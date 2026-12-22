@@ -10,8 +10,9 @@ export type ControlKeys = { toggle: string[]; retry: string[]; close: string[]; 
 
 export type TabStatus =
     | { kind: 'busy'; text: string; fillMs: number }
-    | { kind: 'error' | 'paused'; text: string }
+    | { kind: 'error'; text: string }
     // frozen: the game stands still under the overlay. failed: a retry brought nothing, these are the old labels.
+    | { kind: 'picking'; live: boolean; frozen: boolean }
     | { kind: 'translated'; frozen: boolean; failed: boolean }
     | { kind: 'original'; frozen: boolean }
     | { kind: 'live'; working: boolean }
@@ -30,7 +31,7 @@ const LOOKS = {
 const LOOK_OF: Record<TabStatus['kind'], keyof typeof LOOKS> = {
     'busy': 'blue',
     'error': 'red',
-    'paused': 'grey',
+    'picking': 'grey',
     'translated': 'blue',
     'original': 'amber',
     'live-starting': 'green',
@@ -287,8 +288,8 @@ const logoOf = (status: TabStatus): Logo | undefined => {
             return { sign: 'globe', motion: 'spin' };
         case 'translated':
             return { sign: status.frozen ? 'pause' : 'globe', check: !status.failed };
-        case 'paused':
-            return { sign: 'pause' };
+        case 'picking':
+            return { sign: status.frozen ? 'pause' : 'globe' };
         case 'live':
             return { sign: 'globe', motion: status.working ? 'lap' : 'turn' };
         case 'live-original':
@@ -304,8 +305,9 @@ const darkPart = (status: TabStatus | null): number =>
 const tabContent = (status: TabStatus): ReactNode => {
     switch (status.kind) {
         case 'busy':
-        case 'paused':
             return <>{logoRoom}{status.text}</>;
+        case 'picking':
+            return <>{logoRoom}{status.live && status.frozen ? 'Paused' : 'Pick words'}</>;
         case 'error':
             return <><BsExclamationTriangleFill size={11} /><span className="dt-tab-text">{status.text}</span></>;
         case 'translated':
@@ -563,7 +565,7 @@ export const StatusTab: VFC<{
         if (!status) return null;
         return {
             kind: status.kind,
-            key: [status.kind, 'text' in status && status.text, status.kind === 'original' && status.frozen].join(' '),
+            key: [status.kind, 'text' in status && status.text, (status.kind === 'original' || status.kind === 'picking') && status.frozen].join(' '),
             look: LOOK_OF[status.kind],
             content: tabContent(status),
             logo: logoOf(status),
