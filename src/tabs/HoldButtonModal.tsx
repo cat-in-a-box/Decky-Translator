@@ -47,6 +47,7 @@ export const HoldButtonModal: VFC<{
     const closeTimer = useRef<ReturnType<typeof setTimeout>>();
     const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
     const doneRef = useRef(false);
+    const closedRef = useRef(false);
 
     const stopPolling = () => {
         if (pollRef.current) {
@@ -94,11 +95,14 @@ export const HoldButtonModal: VFC<{
         setPhase('WAITING');
         try {
             if (pluginOff) await call('start_hidraw_monitor');
+            // The window can be closed during a wait, and nothing would stop the listening after that.
+            if (closedRef.current) return;
             await call('start_calibration');
         } catch {
             setPhase('ERROR');
             return;
         }
+        if (closedRef.current) return;
         doneRef.current = false;
         beginPolling();
     };
@@ -106,6 +110,7 @@ export const HoldButtonModal: VFC<{
     useEffect(() => {
         begin();
         return () => {
+            closedRef.current = true;
             stopPolling();
             clearTimeout(closeTimer.current);
             call('cancel_calibration').catch(() => {});
