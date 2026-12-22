@@ -241,12 +241,15 @@ def _bare(text: str) -> str:
     return re.sub(r"[^\w+%$/]", "", unicodedata.normalize("NFKC", text)).casefold()
 
 
-_FIRST_NUMBER = re.compile(r"^[\[(]?(\d[\d.,/:]*)[%\])）]*")
-_LAST_NUMBER = re.compile(r"(?<![\d.,])[\[(（<]?[+x×]?(\d[\d.,/:]*)[%\])）>]*$")
+_FIRST_NUMBER = re.compile(r"^[\[(]?(\d[\d.,/:]*)[%x×\])）]*")
+_LAST_NUMBER = re.compile(r"(?<![\d.,])[\[(（<]?[+x×%]?(\d[\d.,/:]*)[%\])）>]*$")
+# The rest of a word like "1st", "24h" or "5-star". A longer rest is a word of its own that the translator glued on.
+_NUMBER_TAIL = re.compile(r"[-\u2010\u2011\u2013'\u2019]|[a-z\u00aa\u00ba\u00c0-\u04ff]{1,3}(?![a-z\u00c0-\u04ff])", re.I)
+_LONE_SIGN = re.compile(r"[%$€£¥](?!\d)")
 
 
 def _without_count(translation: str, count: str, side: str) -> Optional[str]:
-    """The translation without the count, None when the count is no longer at that edge."""
+    """The translation without the count, None when it is no longer at that edge or cannot be cut out cleanly."""
     first = side == "before"
     rows = translation.split("\n")
     words = rows[0 if first else -1].split(" ")
@@ -258,9 +261,12 @@ def _without_count(translation: str, count: str, side: str) -> Optional[str]:
         if not number or _bare(number[1]) != _bare(re.sub(r"[^\d/.,:]", "", count)):
             return None
         rest = word[number.end():] if first else word[:number.start()]
+        if _NUMBER_TAIL.match(rest) if first else rest.endswith(("-", "\u2010", "\u2011", "\u2013")):
+            return None
     words = [rest, *words[1:]] if first else [*words[:-1], rest]
     rows[0 if first else -1] = " ".join(w for w in words if w)
-    return "\n".join(row for row in rows if row.strip()).strip() or None
+    caption = "\n".join(row for row in rows if row.strip()).strip()
+    return None if first and _LONE_SIGN.match(caption) else caption or None
 
 
 def settle(region: Dict, translation: str) -> Dict:
