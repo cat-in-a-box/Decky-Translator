@@ -6,6 +6,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import List, Dict, Tuple, Optional
 from enum import Enum
+from urllib.parse import quote
 
 import requests
 
@@ -54,14 +55,20 @@ def read_worker_answer(proc, engine: str) -> bytes:
 _google_session = requests.Session()
 
 
-def google_post(url: str, payload: dict):
+def google_key_header(api_key: str) -> dict:
+    # A stray character from a bad paste would break the header, quoted it just makes the key invalid.
+    return {"x-goog-api-key": quote(api_key)}
+
+
+def google_post(url: str, payload: dict, api_key: str):
+    headers = google_key_header(api_key)
     try:
-        return _google_session.post(url, json=payload, timeout=(4.0, 10.0))
+        return _google_session.post(url, json=payload, headers=headers, timeout=(4.0, 10.0))
     except requests.exceptions.ConnectionError as e:
         if isinstance(e, requests.exceptions.Timeout):
             raise
         # The server may have closed the idle connection, so a second try opens a new one.
-        return _google_session.post(url, json=payload, timeout=(4.0, 10.0))
+        return _google_session.post(url, json=payload, headers=headers, timeout=(4.0, 10.0))
 
 
 def classify_google_error(status_code: int, body: str) -> str:

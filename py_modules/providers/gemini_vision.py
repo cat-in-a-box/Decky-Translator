@@ -7,7 +7,6 @@ import logging
 import re
 import struct
 from typing import List, Optional
-from urllib.parse import quote
 
 import requests
 
@@ -20,6 +19,7 @@ from .base import (
     RateLimitError,
     ModelGoneError,
     classify_google_error,
+    google_key_header,
 )
 
 logger = logging.getLogger(__name__)
@@ -252,10 +252,6 @@ class GeminiVisionProvider(OCRProvider):
         steps = self._thinking_steps()
         return steps[min(self._thinking_step, len(steps) - 1)]
 
-    def _key_header(self) -> dict:
-        # A stray character from a bad paste would break the header, quoted it just makes the key invalid.
-        return {"x-goog-api-key": quote(self._api_key)}
-
     def _call_api(self, image_data: bytes, prompt: str) -> str:
         url = f"{GEMINI_API_URL}/{self._model}:generateContent"
 
@@ -305,7 +301,7 @@ class GeminiVisionProvider(OCRProvider):
                 url,
                 json=payload,
                 timeout=REQUEST_TIMEOUT,
-                headers=self._key_header()
+                headers=google_key_header(self._api_key)
             )
         except requests.ConnectionError as e:
             raise NetworkError(f"Cannot reach Gemini API: {e}")
@@ -431,7 +427,7 @@ class GeminiVisionProvider(OCRProvider):
 
         try:
             # Without a size Google sends 50 models and leaves the rest for a second page.
-            resp = requests.get(f"{GEMINI_API_URL}?pageSize=1000", headers=self._key_header(), timeout=10)
+            resp = requests.get(f"{GEMINI_API_URL}?pageSize=1000", headers=google_key_header(self._api_key), timeout=10)
         except (requests.ConnectionError, requests.Timeout):
             raise NetworkError("No connection to Google")
         if resp.status_code != 200:
@@ -455,7 +451,7 @@ class GeminiVisionProvider(OCRProvider):
                 "generationConfig": {"maxOutputTokens": 10}
             }
             try:
-                resp = requests.post(url, json=payload, headers=self._key_header(), timeout=10)
+                resp = requests.post(url, json=payload, headers=google_key_header(self._api_key), timeout=10)
                 if resp.status_code == 200:
                     return True, ""
                 return False, classify_google_error(resp.status_code, resp.text)
@@ -473,7 +469,7 @@ class GeminiVisionProvider(OCRProvider):
         def _probe():
             url = f"{GEMINI_API_URL}?pageSize=1"
             try:
-                resp = requests.get(url, headers=self._key_header(), timeout=4)
+                resp = requests.get(url, headers=google_key_header(self._api_key), timeout=4)
             except (requests.ConnectionError, requests.Timeout):
                 return False, "Network unreachable"
             except Exception as e:

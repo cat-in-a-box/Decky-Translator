@@ -142,35 +142,27 @@ def _clean_api_key(value):
     return _API_KEY_JUNK_RE.sub("", value)
 
 
-_URL_KEY_RE = re.compile(r"\bkey=([A-Za-z0-9_\-]{16,})")
+# Google also names the key in some of its error answers, so keys are found by their look and not only after "key=".
+_LOGGED_KEY_RE = re.compile(r"(?<=\bkey=)[\w.\-]{16,}|AIza[\w\-]{16,}|AQ\.[\w.\-]{16,}")
 
 
-def _redact_url_keys(text):
-    return _URL_KEY_RE.sub(lambda m: f"key={_mask_secret(m.group(1))}", text)
+def _redact_keys(text):
+    return _LOGGED_KEY_RE.sub(lambda m: _mask_secret(m.group()), text)
 
 
-class UrlKeyRedactFilter(logging.Filter):
+class KeyRedactFilter(logging.Filter):
     def filter(self, record):
         try:
-            if isinstance(record.msg, str) and "key=" in record.msg:
-                record.msg = _redact_url_keys(record.msg)
-            if record.args:
-                if isinstance(record.args, dict):
-                    record.args = {
-                        k: _redact_url_keys(v) if isinstance(v, str) and "key=" in v else v
-                        for k, v in record.args.items()
-                    }
-                else:
-                    record.args = tuple(
-                        _redact_url_keys(a) if isinstance(a, str) and "key=" in a else a
-                        for a in record.args
-                    )
+            message = record.getMessage()
+            redacted = _redact_keys(message)
+            if redacted != message:
+                record.msg, record.args = redacted, None
         except Exception:
             pass
         return True
 
 
-_url_redact_filter = UrlKeyRedactFilter()
+_key_redact_filter = KeyRedactFilter()
 
 
 # Get environment variable
@@ -212,11 +204,11 @@ from logging.handlers import TimedRotatingFileHandler
 log_file = Path(DECKY_PLUGIN_LOG_DIR) / "decky-translator.log"
 log_file_handler = TimedRotatingFileHandler(log_file, when="midnight", backupCount=2)
 log_file_handler.setFormatter(logging.Formatter("%(asctime)s - %(levelname)s - %(message)s"))
-log_file_handler.addFilter(_url_redact_filter)
+log_file_handler.addFilter(_key_redact_filter)
 logger.handlers.clear()
 logger.addHandler(log_file_handler)
 logger.setLevel(logging.INFO)
-logging.getLogger("urllib3").addFilter(_url_redact_filter)
+logging.getLogger("urllib3").addFilter(_key_redact_filter)
 logger.info(f"Configured rotating log file: {log_file}")
 
 try:

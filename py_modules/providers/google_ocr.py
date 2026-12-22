@@ -10,7 +10,7 @@ from typing import List, Optional, Tuple
 
 import requests
 
-from .base import OCRProvider, ProviderType, TextRegion, NetworkError, ApiKeyError, RateLimitError, classify_google_error, google_post
+from .base import OCRProvider, ProviderType, TextRegion, NetworkError, ApiKeyError, RateLimitError, classify_google_error, google_key_header, google_post
 from .line_tilt import ends_apart, may_be_tilted, turned_box, upright_rect
 
 logger = logging.getLogger(__name__)
@@ -89,7 +89,6 @@ class GoogleVisionProvider(OCRProvider):
             logger.debug(f"Image dimensions: {img_width}x{img_height}")
 
             # Prepare request
-            url = f"{self._endpoint}?key={self._api_key}"
             request_data = {
                 "requests": [{
                     "image": {"content": image_base64},
@@ -102,7 +101,7 @@ class GoogleVisionProvider(OCRProvider):
 
             # Make API call in thread pool
             def do_request():
-                return google_post(url, request_data)
+                return google_post(self._endpoint, request_data, self._api_key)
 
             logger.debug("Sending request to Google Cloud Vision API")
             response = await asyncio.to_thread(do_request)
@@ -142,9 +141,8 @@ class GoogleVisionProvider(OCRProvider):
             return False, "API key required"
 
         def _probe():
-            url = f"{self._endpoint}?key={self._api_key}"
             try:
-                resp = requests.post(url, json={"requests": []}, timeout=4)
+                resp = requests.post(self._endpoint, json={"requests": []}, headers=google_key_header(self._api_key), timeout=4)
             except (requests.ConnectionError, requests.Timeout):
                 return False, "Network unreachable"
             except Exception as e:
