@@ -876,7 +876,8 @@ const STEM_SHARE = 0.6;
 export function inkRows(lines: string[], texts: string[], rowCount: number, accents: Accent[], words: Record<string, string[]> = {}): InkPart[][] {
     const chars: { row: number; at: number; c: string }[] = [];
     lines.forEach((line, row) => [...line].reduce((at, c) => {
-        if (!SPACE.test(c)) chars.push({ row, at, c });
+        // An emoji or a rare Han character counts as two in the string positions used below.
+        if (!SPACE.test(c)) for (let i = 0; i < c.length; i++) chars.push({ row, at: at + i, c });
         return at + c.length;
     }, 0));
     const flat = squashed(lines.join(' ')), owner = new Map<number, number>();
@@ -884,7 +885,7 @@ export function inkRows(lines: string[], texts: string[], rowCount: number, acce
     chars.forEach(({ row, at }, i) => place.set(`${row},${at}`, i));
     // The next character in the row, none across a space.
     const beside = (i: number, step: -1 | 1): string => {
-        const { row, at, c } = chars[i], k = place.get(`${row},${at + (step < 0 ? -1 : c.length)}`);
+        const { row, at } = chars[i], k = place.get(`${row},${at + step}`);
         return k === undefined ? '' : chars[k].c;
     };
     const wordEdge = (i: number, step: -1 | 1) => {
