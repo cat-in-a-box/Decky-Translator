@@ -501,12 +501,9 @@ class RapidOCRProvider(OCRProvider):
             if not self.start_worker():
                 return None
 
-        temp_path = os.path.join(
-            tempfile.gettempdir(),
-            f"rapidocr_input_{os.getpid()}.png"
-        )
+        fd, temp_path = tempfile.mkstemp(prefix="rapidocr_input_", suffix=".png")
         try:
-            with open(temp_path, 'wb') as f:
+            with os.fdopen(fd, 'wb') as f:
                 f.write(image_data)
 
             lang_family = self.LANGUAGE_MAP.get(language, 'ch')
@@ -575,11 +572,8 @@ class RapidOCRProvider(OCRProvider):
             logger.debug("RapidOCR: Starting oneshot subprocess OCR...")
 
             # Save image to temp file
-            temp_image_path = os.path.join(
-                tempfile.gettempdir(),
-                f"rapidocr_input_{os.getpid()}.png"
-            )
-            with open(temp_image_path, 'wb') as f:
+            fd, temp_image_path = tempfile.mkstemp(prefix="rapidocr_input_", suffix=".png")
+            with os.fdopen(fd, 'wb') as f:
                 f.write(image_data)
 
             # Build environment with py_modules as ONLY Python path

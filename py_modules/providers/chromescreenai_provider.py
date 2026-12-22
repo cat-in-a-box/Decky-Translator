@@ -357,13 +357,11 @@ class ChromeScreenAIProvider(OCRProvider):
                 return None
 
         use_source = bool(source_path) and os.path.exists(source_path)
-        temp_path = source_path if use_source else os.path.join(
-            tempfile.gettempdir(),
-            f"chromescreenai_input_{os.getpid()}.png",
-        )
+        temp_path = source_path if use_source else None
         try:
             if not use_source:
-                with open(temp_path, 'wb') as f:
+                fd, temp_path = tempfile.mkstemp(prefix="chromescreenai_input_", suffix=".png")
+                with os.fdopen(fd, 'wb') as f:
                     f.write(image_data)
 
             request = {"type": "recognize", "image_path": temp_path, "language": language}
@@ -416,7 +414,7 @@ class ChromeScreenAIProvider(OCRProvider):
             return regions
         finally:
             try:
-                if not use_source and os.path.exists(temp_path):
+                if not use_source and temp_path and os.path.exists(temp_path):
                     os.remove(temp_path)
             except Exception:
                 pass
@@ -425,11 +423,8 @@ class ChromeScreenAIProvider(OCRProvider):
         temp_path = None
         try:
             start = time.time()
-            temp_path = os.path.join(
-                tempfile.gettempdir(),
-                f"chromescreenai_input_{os.getpid()}.png",
-            )
-            with open(temp_path, 'wb') as f:
+            fd, temp_path = tempfile.mkstemp(prefix="chromescreenai_input_", suffix=".png")
+            with os.fdopen(fd, 'wb') as f:
                 f.write(image_data)
 
             env = os.environ.copy()
