@@ -1352,7 +1352,11 @@ export class GameTranslatorLogic {
         const text = first.length > ERROR_TEXT_MAX ? `${first.slice(0, ERROR_TEXT_MAX - 1)}…` : first;
         this.imageState.updateProcessingStep(text, true);
         if (message.length > text.length + 1) this.notify('Translation failed', 5000, message);
-        setTimeout(() => this.imageState.hideImage(), ms);
+        // Closed by hand, the overlay may already belong to a newer translation when the timer ends.
+        const runId = this.currentRunId;
+        setTimeout(() => {
+            if (runId === this.currentRunId) this.imageState.hideImage();
+        }, ms);
     }
 
     // Redoes the shown translation on the same frame; the overlay stays up, so a paused game stays paused.
