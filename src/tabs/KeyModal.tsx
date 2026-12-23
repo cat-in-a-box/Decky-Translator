@@ -51,9 +51,13 @@ const MARKS = { wait: BsArrowRepeat, good: BsCheckLg, warn: BsExclamationLg };
 const askGoogle = async (engine: string): Promise<Verdict> => {
     try {
         const reach = await call<[], any>('check_web_reachability');
-        const part = [reach?.ocr, reach?.translation].find(r => r?.provider === engine);
-        if (part?.ok) return { tone: 'good', text: '' };
-        if (part) return { tone: 'warn', text: part.reason || 'No answer from Google' };
+        const parts = [{ name: 'Recognition', ...reach?.ocr }, { name: 'Translation', ...reach?.translation }].filter(p => p.provider === engine);
+        const failed = parts.filter(p => !p.ok);
+        if (failed.length) {
+            const reason = failed[0].reason || 'No answer from Google';
+            return { tone: 'warn', text: failed.length < parts.length ? `${failed[0].name}: ${reason}` : reason };
+        }
+        if (parts.length) return { tone: 'good', text: '' };
     } catch {
         // said below
     }
