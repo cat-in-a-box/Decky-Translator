@@ -81,6 +81,9 @@ interface ShotLook {
 }
 const NO_SHOT: ShotLook = { looks: [], backdrop: null };
 
+// holding: Live already loads, but the button that starts it is still held.
+export type LiveStatus = 'holding' | 'starting' | 'on';
+
 // Frame-pixel box of text the capture helper saw before OCR has read it.
 export type LiveHint = TranslatedRegion['rect'];
 
@@ -110,24 +113,25 @@ export class ImageState {
     private shotLabelStyle: LabelStyle = 'none';
     private liveLabelStyle: LabelStyle = 'glass';
     private backdrop: Backdrop | null = null;
-    private statusBorder = true;
+    private shotStatusBorder = true;
+    private liveStatusBorder = true;
     private translatedTextFontStyle: FontStyleOption = 'normal';
     private liveMode: boolean = false;
     private liveFrameDims: { width: number; height: number } | null = null;
     private labelsStale: boolean = false;
-    private liveStatus: 'starting' | 'on' | null = null;
+    private liveStatus: LiveStatus | null = null;
     private liveHint: LiveHint | null = null;
     private userHidden: boolean = false;
     private gameFrozen: boolean | null = false;
     private dictionaryEnabled: boolean = false;
     private controlKeys: ControlKeys = { toggle: [], retry: [], close: [], closeNeedsHold: false };
-    private onStateChangedListeners: Array<(visible: boolean, imageData: string, regions: TranslatedRegion[], loading: boolean, processingStep: string, processingIsError: boolean, translationsVisible: boolean, fontScale: number, allowLabelGrowth: boolean, translatedTextAlignment: HorizontalTextAlignment, translatedTextFontFamily: string, translatedTextFontStyle: FontStyleOption, liveMode: boolean, liveFrameDims: { width: number; height: number } | null, labelsStale: boolean, liveStatus: 'starting' | 'on' | null, userHidden: boolean, dictionaryEnabled: boolean, controlKeys: ControlKeys, processingCountdownMs: number, liveHint: LiveHint | null) => void> = [];
+    private onStateChangedListeners: Array<(visible: boolean, imageData: string, regions: TranslatedRegion[], loading: boolean, processingStep: string, processingIsError: boolean, translationsVisible: boolean, fontScale: number, allowLabelGrowth: boolean, translatedTextAlignment: HorizontalTextAlignment, translatedTextFontFamily: string, translatedTextFontStyle: FontStyleOption, liveMode: boolean, liveFrameDims: { width: number; height: number } | null, labelsStale: boolean, liveStatus: LiveStatus | null, userHidden: boolean, dictionaryEnabled: boolean, controlKeys: ControlKeys, processingCountdownMs: number, liveHint: LiveHint | null) => void> = [];
 
-    onStateChanged(callback: (visible: boolean, imageData: string, regions: TranslatedRegion[], loading: boolean, processingStep: string, processingIsError: boolean, translationsVisible: boolean, fontScale: number, allowLabelGrowth: boolean, translatedTextAlignment: HorizontalTextAlignment, translatedTextFontFamily: string, translatedTextFontStyle: FontStyleOption, liveMode: boolean, liveFrameDims: { width: number; height: number } | null, labelsStale: boolean, liveStatus: 'starting' | 'on' | null, userHidden: boolean, dictionaryEnabled: boolean, controlKeys: ControlKeys, processingCountdownMs: number, liveHint: LiveHint | null) => void): void {
+    onStateChanged(callback: (visible: boolean, imageData: string, regions: TranslatedRegion[], loading: boolean, processingStep: string, processingIsError: boolean, translationsVisible: boolean, fontScale: number, allowLabelGrowth: boolean, translatedTextAlignment: HorizontalTextAlignment, translatedTextFontFamily: string, translatedTextFontStyle: FontStyleOption, liveMode: boolean, liveFrameDims: { width: number; height: number } | null, labelsStale: boolean, liveStatus: LiveStatus | null, userHidden: boolean, dictionaryEnabled: boolean, controlKeys: ControlKeys, processingCountdownMs: number, liveHint: LiveHint | null) => void): void {
         this.onStateChangedListeners.push(callback);
     }
 
-    offStateChanged(callback: (visible: boolean, imageData: string, regions: TranslatedRegion[], loading: boolean, processingStep: string, processingIsError: boolean, translationsVisible: boolean, fontScale: number, allowLabelGrowth: boolean, translatedTextAlignment: HorizontalTextAlignment, translatedTextFontFamily: string, translatedTextFontStyle: FontStyleOption, liveMode: boolean, liveFrameDims: { width: number; height: number } | null, labelsStale: boolean, liveStatus: 'starting' | 'on' | null, userHidden: boolean, dictionaryEnabled: boolean, controlKeys: ControlKeys, processingCountdownMs: number, liveHint: LiveHint | null) => void): void {
+    offStateChanged(callback: (visible: boolean, imageData: string, regions: TranslatedRegion[], loading: boolean, processingStep: string, processingIsError: boolean, translationsVisible: boolean, fontScale: number, allowLabelGrowth: boolean, translatedTextAlignment: HorizontalTextAlignment, translatedTextFontFamily: string, translatedTextFontStyle: FontStyleOption, liveMode: boolean, liveFrameDims: { width: number; height: number } | null, labelsStale: boolean, liveStatus: LiveStatus | null, userHidden: boolean, dictionaryEnabled: boolean, controlKeys: ControlKeys, processingCountdownMs: number, liveHint: LiveHint | null) => void): void {
         const index = this.onStateChangedListeners.indexOf(callback);
         if (index !== -1) {
             this.onStateChangedListeners.splice(index, 1);
@@ -197,13 +201,13 @@ export class ImageState {
         this.notifyListeners();
     }
 
-    setLiveStatus(status: 'starting' | 'on' | null): void {
+    setLiveStatus(status: LiveStatus | null): void {
         if (this.liveStatus === status) return;
         this.liveStatus = status;
         this.notifyListeners();
     }
 
-    getLiveStatus(): 'starting' | 'on' | null {
+    getLiveStatus(): LiveStatus | null {
         return this.liveStatus;
     }
 
@@ -365,13 +369,14 @@ export class ImageState {
         return moved;
     }
 
-    setStatusBorder(shown: boolean): void {
-        this.statusBorder = shown;
+    setStatusBorder(mode: 'screenshot' | 'live', shown: boolean): void {
+        if (mode === 'live') this.liveStatusBorder = shown;
+        else this.shotStatusBorder = shown;
         this.notifyListeners();
     }
 
     hasStatusBorder(): boolean {
-        return this.statusBorder;
+        return this.liveMode ? this.liveStatusBorder : this.shotStatusBorder;
     }
 
     setTranslatedTextFontStyle(style: FontStyleOption): void {
@@ -574,7 +579,7 @@ export const TranslatedTextOverlay: VFC<{
     liveMode: boolean,
     liveFrameDims: { width: number; height: number } | null,
     labelsStale: boolean,
-    liveStatus: 'starting' | 'on' | null,
+    liveStatus: LiveStatus | null,
     liveHint: LiveHint | null,
     userHidden: boolean,
     gameFrozen: boolean | null,
@@ -1085,15 +1090,15 @@ export const TranslatedTextOverlay: VFC<{
             return processingIsError ? { kind: 'error', text: processingStep } : { kind: 'busy', text: processingStep, fillMs: processingCountdownMs };
         }
         if (selectionActive) return { kind: 'picking', live: liveStatus !== null, frozen: frozenForPicking };
-        if (liveStatus === 'starting') return { kind: 'live-starting' };
+        if (liveStatus === 'holding' || liveStatus === 'starting') return { kind: 'live-starting' };
         if (liveStatus === 'on') {
             return userHidden ? { kind: 'live-original' } : { kind: 'live', working: regions.some(r => r.carried || (r.pending && !r.translatedText)) };
         }
         if (!visible || !imageData) return null;
         return translationsVisible ? { kind: 'translated', frozen: gameFrozen === true, failed: processingIsError } : { kind: 'original', frozen: gameFrozen === true };
     })();
-    // Live has no frame of its own, except to tell that the game is frozen for selection.
-    const framed = statusBorder && (!liveMode || (selectionActive && frozenForPicking));
+    // A press that is let go too early would flash the frame around the whole screen.
+    const framed = statusBorder && liveStatus !== 'holding';
     // The part of the screen the picture fills, in whole pixels of the display.
     const pictureArea = ((): ScreenRect => {
         const gap = (screen: number, picture: number): number => {
@@ -1187,7 +1192,7 @@ export const TranslatedTextOverlay: VFC<{
             })()}
 
             {/* Screenshot with Translations. Live mode has no image: the container is sized from the frame dimensions instead. */}
-            {(imageData || liveBox) && (
+            {(imageData || liveBox || liveStatus !== null) && (
                 <div style={{
                     position: "relative",
                     ...(liveBox
@@ -1695,7 +1700,7 @@ export const ImageOverlay: VFC<{ state: ImageState, onDismiss: () => void, onAdd
     const [liveMode, setLiveMode] = useState<boolean>(false);
     const [liveFrameDims, setLiveFrameDims] = useState<{ width: number; height: number } | null>(null);
     const [labelsStale, setLabelsStale] = useState<boolean>(false);
-    const [liveStatus, setLiveStatus] = useState<'starting' | 'on' | null>(null);
+    const [liveStatus, setLiveStatus] = useState<LiveStatus | null>(null);
     const [liveHint, setLiveHint] = useState<LiveHint | null>(null);
     const [userHidden, setUserHidden] = useState<boolean>(false);
     const [gameFrozen, setGameFrozen] = useState<boolean | null>(false);
@@ -1722,7 +1727,7 @@ export const ImageOverlay: VFC<{ state: ImageState, onDismiss: () => void, onAdd
             currentLiveMode: boolean,
             currentLiveFrameDims: { width: number; height: number } | null,
             currentLabelsStale: boolean,
-            currentLiveStatus: 'starting' | 'on' | null,
+            currentLiveStatus: LiveStatus | null,
             currentUserHidden: boolean,
             currentDictionaryEnabled: boolean,
             currentControlKeys: ControlKeys,

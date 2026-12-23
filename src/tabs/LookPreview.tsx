@@ -148,12 +148,12 @@ export const LookPreview: VFC<{ settings: Settings; live: boolean; spot: Preview
                                 labelOpacity={Math.max(MIN_LABEL_OPACITY, settings.labelOpacity) / 100}
                                 labelStyle={live ? settings.liveLabelStyle : settings.labelStyle}
                                 liveBackdrop={null}
-                                statusBorder={!both && settings.showStatusBorder}
+                                statusBorder={!both && (live ? settings.showLiveStatusBorder : settings.showStatusBorder)}
                                 translatedTextFontStyle={settings.translatedTextFontStyle}
                                 liveMode={false}
                                 liveFrameDims={null}
                                 labelsStale={false}
-                                liveStatus={null}
+                                liveStatus={live ? 'on' : null}
                                 liveHint={null}
                                 userHidden={false}
                                 gameFrozen={false}

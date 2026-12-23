@@ -692,7 +692,7 @@ export class GameTranslatorLogic {
         this.liveVerifyAt = null;
         this.liveWasUserHidden = false;
         this.imageState.setLiveMode(true);
-        this.imageState.setLiveStatus('starting');
+        this.imageState.setLiveStatus(prewarm ? 'holding' : 'starting');
         this.notifyLiveModeListeners();
 
         try {
@@ -766,9 +766,7 @@ export class GameTranslatorLogic {
             this.livePendingRender = null;
             this.imageState.showTranslatedImage("", regions, true, frameDims);
         }
-        if (this.liveHasBootstrapped && this.imageState.getLiveStatus() === 'starting') {
-            this.imageState.setLiveStatus('on');
-        }
+        this.imageState.setLiveStatus(this.liveHasBootstrapped ? 'on' : 'starting');
     }
 
     private withInkWords(regions: TranslatedRegion[]): TranslatedRegion[] {
@@ -1505,8 +1503,8 @@ export class GameTranslatorLogic {
         this.imageState.setFontScale(scale);
     }
 
-    setStatusBorder = (shown: boolean): void => {
-        this.imageState.setStatusBorder(shown);
+    setStatusBorder = (mode: 'screenshot' | 'live', shown: boolean): void => {
+        this.imageState.setStatusBorder(mode, shown);
     }
 
     setLabelOpacity = (percent: number): void => {

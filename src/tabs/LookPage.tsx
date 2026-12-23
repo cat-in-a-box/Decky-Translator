@@ -68,6 +68,7 @@ export const LookPage: VFC<{ onLook: (spot: PreviewSpot, live?: boolean) => void
                     onChange={(value) => { onLook('quest', true); updateSetting('liveLabelStyle', value, 'Live label background'); }}
                     onFocus={at('quest', true)}
                 />
+                <ToggleRow label="Colored border" hint="Shown while Live is on" checked={settings.showLiveStatusBorder} onChange={(value) => updateSetting('showLiveStatusBorder', value, 'Live colored border')} onFocus={at('border', true)} />
             </ModePart>
             <Group title="Label">
                 <StepRow label="Opacity" hint="Lower lets the game show through" value={settings.labelOpacity} min={MIN_LABEL_OPACITY} max={100} step={10} show={v => `${v}%`} onChange={(value) => updateSetting('labelOpacity', value, 'Label opacity')} onFocus={at('quest')} />

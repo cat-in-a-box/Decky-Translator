@@ -44,6 +44,7 @@ export interface Settings {
     debugMode: boolean; // Debug mode for verbose console logging
     fontScale: number; // Overlay font scale multiplier for external monitors
     showStatusBorder: boolean; // Line around the screen in the colour of the current state
+    showLiveStatusBorder: boolean; // The same in live mode
     showButtonHints: boolean; // List the buttons that work at the moment at the bottom of the screen
     labelOpacity: number; // How solid the background of a label is, in percent
     labelStyle: LabelStyle; // What is behind a label in screenshot mode
@@ -101,6 +102,7 @@ const initialSettings: Settings = {
     debugMode: false, // Debug mode off by default
     fontScale: 1.0,
     showStatusBorder: true,
+    showLiveStatusBorder: true,
     showButtonHints: true,
     labelOpacity: 100,
     labelStyle: 'none',
@@ -215,6 +217,7 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                     debugMode: serverSettings.debug_mode || false,
                     fontScale: serverSettings.font_scale ?? 1.0,
                     showStatusBorder: serverSettings.show_status_border ?? true,
+                    showLiveStatusBorder: serverSettings.show_live_status_border ?? true,
                     showButtonHints: serverSettings.show_button_hints ?? true,
                     labelOpacity: Math.max(MIN_LABEL_OPACITY, serverSettings.label_opacity ?? 100),
                     labelStyle: shotStyle(serverSettings.label_style),
@@ -266,7 +269,8 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                 logic.setLabelOpacity(serverSettings.label_opacity ?? 100);
                 logic.setLabelStyle('screenshot', shotStyle(serverSettings.label_style));
                 logic.setLabelStyle('live', liveStyle(serverSettings.live_label_style));
-                logic.setStatusBorder(serverSettings.show_status_border ?? true);
+                logic.setStatusBorder('screenshot', serverSettings.show_status_border ?? true);
+                logic.setStatusBorder('live', serverSettings.show_live_status_border ?? true);
                 logic.setGroupingPower(serverSettings.grouping_power ?? 0.25);
                 logic.setTranslatedTextAlignment(serverSettings.translated_text_alignment ?? 'auto');
                 logic.setTranslatedTextFontFamily(serverSettings.translated_text_font_family ?? '');
@@ -328,6 +332,7 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                 debugMode: 'debug_mode',
                 fontScale: 'font_scale',
                 showStatusBorder: 'show_status_border',
+                showLiveStatusBorder: 'show_live_status_border',
                 showButtonHints: 'show_button_hints',
                 labelOpacity: 'label_opacity',
                 labelStyle: 'label_style',
@@ -410,7 +415,10 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                     logic.setLabelStyle('live', value);
                     break;
                 case 'showStatusBorder':
-                    logic.setStatusBorder(value);
+                    logic.setStatusBorder('screenshot', value);
+                    break;
+                case 'showLiveStatusBorder':
+                    logic.setStatusBorder('live', value);
                     break;
                 case 'groupingPower':
                     logic.setGroupingPower(value);
