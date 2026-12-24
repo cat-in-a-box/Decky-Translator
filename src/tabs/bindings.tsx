@@ -55,6 +55,9 @@ export const useBindings = () => {
     const tokensOf = (slot: Slot): string[] => (slot === 'pause' && !settings.dictionaryEnabled) || (slot === 'toggle' && gated) ? []
         : slotTokens(settings[SLOTS[slot].buttonKey], settings[SLOTS[slot].customKey]);
 
+    // A hidden Original button must not come back on a button that went to another action meanwhile.
+    const originalTaken = (translate: string[]) => [translate, tokensOf('pause'), tokensOf('retry')].some(other => sharesButton(originalTokens, other));
+
     const clearSlot = async (slot: Slot) => {
         await updateSetting(SLOTS[slot].buttonKey, 'none', SLOTS[slot].name);
         if (settings[SLOTS[slot].customKey]) await updateSetting(SLOTS[slot].customKey, null, 'Custom binding');
@@ -81,8 +84,7 @@ export const useBindings = () => {
         const tokens = matchedMode !== null ? inputModeButtons(matchedMode) : bindingTokens(descriptor);
         const save = () => {
             store('customBinding', matchedMode === null ? descriptor : null, 'inputMode', matchedMode ?? InputMode.CUSTOM);
-            // A hidden Original button must not come back on a button Translate now uses.
-            if (sharesButton(tokens, originalTokens)) clearSlot('toggle');
+            if (originalTaken(tokens)) clearSlot('toggle');
         };
         const clashes = ALL_SLOTS.filter(slot => sharesButton(tokens, tokensOf(slot)));
         if (clashes.length > 0) return takeOver(tokens, clashes, save);
@@ -125,8 +127,7 @@ export const useBindings = () => {
         gated,
         setQuick: async (on: boolean) => {
             await updateSetting('quickToggleEnabled', on, 'Quick toggle');
-            // The Original button comes back, unless its button went to another action meanwhile.
-            if (!on && [mainTokens, tokensOf('pause'), tokensOf('retry')].some(other => sharesButton(originalTokens, other))) await clearSlot('toggle');
+            if (!on && originalTaken(mainTokens)) await clearSlot('toggle');
         },
     };
 };
