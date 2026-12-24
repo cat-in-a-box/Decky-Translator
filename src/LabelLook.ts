@@ -15,11 +15,42 @@ export interface LabelLook {
     flat: boolean;
     accents?: Accent[];     // parts of the text that have a colour of their own
     erased?: boolean;       // the letters are gone from the screenshot, so even a flat label needs no plate
+    filled?: Rgb | null;    // what is there now in their place
     reach?: Reach | null;   // frame px of that background beside and under the text, null where it is not even
 }
 
 // Width of a string in em for the label font.
 export type Measure = (text: string) => number;
+
+// How far the letters of a string reach in the label font, in em: over and under the baseline, and from the pen to the first and the last one.
+export interface GlyphReach {
+    up: number;
+    down: number;
+    left: number;
+    right: number;
+}
+export type Glyphs = (text: string) => GlyphReach;
+
+// The label font at one weight.
+export interface FontCut {
+    weight: number;
+    measure: Measure;
+    glyphs: Glyphs;
+    ink: (text: string) => number;      // how much its letters cover, in square em
+    stroke: (text: string) => number;   // how thick their lines are, in em
+}
+
+// Where the letters of one source row stood, in overlay px.
+export interface SourceRow {
+    text: string;
+    left: number;
+    top: number;
+    right: number;
+    foot: number;           // the baseline, or the lowest ink in scripts without one
+    ink?: number;           // how much the letters cover, in squares of their height
+    stroke?: number;        // how thick their lines are, in heights
+    free?: number;          // empty ground above and below them, in heights
+}
 
 export interface LabelBox {
     left: number;
@@ -37,12 +68,15 @@ export interface LabelInput {
     beside?: 'left' | 'right';  // the side where the game's own key or count stands
     spare?: number;         // width that key or count takes in the source row
     plain?: Partial<LabelInput>;  // the label set over the things beside it, for a text that has no room next to them
+    past?: Pick<LabelInput, 'room' | 'reach'>;  // the same free space when what may be scenery is no neighbour
     lineHeight: number;     // height of one source line in overlay px
     room: { left: number; right: number; down: number };  // free space up to the neighbours and the screen edge
     reach?: Reach | null;   // the text's own background around the box, in overlay px
     shorter?: string[];     // other translations, tried when the text does not fit its background
     fixed?: boolean;        // keeps the source box, e.g. while the translation is on its way
     key?: string;           // the same label over several layouts
+    letters?: SourceRow[];  // measured rows of the source text, missing where the pixels did not show them
+    slanted?: SourceRow[];  // the same of tilted text, which tells its weight and not its place
     hidden?: boolean;       // not drawn, so it sets nobody's size
 }
 
@@ -64,6 +98,18 @@ export interface LabelLayout {
     cut?: boolean;          // the end of the text is missing
     tooLong?: boolean;      // the text does not fit its background at a readable size
     plain?: boolean;        // set over the things beside it
+    set?: TextPlace;        // the text stands on the baselines of the source
+    weight?: number;        // of the letters, as heavy as those of the source
+}
+
+export interface TextPlace {
+    x: number;              // left edge of the widest row
+    baseline: number;       // of the first row
+    step: number;           // from one baseline to the next
+    rows?: number[];        // baselines of all rows where each stands on one of the source
+    width: number;          // of the widest row as it is drawn
+    narrow: number;
+    spacing: number;        // extra room after each letter in em, for the wide fonts of the source
 }
 
 // How a text is set into a background that has no room for it.
@@ -78,19 +124,27 @@ export interface Squeeze {
 export interface LayoutMemo {
     size: number;
     made: string;
+    own: string;            // the part of it that is not measured on the picture
     layout: LabelLayout;
+    plate?: LabelLayout;    // the layout as it was drawn, with the plate evened out
+    crossed?: boolean;      // it runs over what may be scenery
+    source: string;         // the text and its letters as the game had them
+    align?: LabelAlign;     // as it was worked out, unset when the user set it
 }
 
 export type LayoutMemory = Map<string, LayoutMemo>;
 
 export interface LayoutOptions {
     measure: Measure;
+    glyphs?: Glyphs;
+    cuts?: FontCut[];       // from light to heavy, to take the one closest to the source
     fontScale: number;
     align: LabelAlign | 'auto';
     grow: boolean;          // the user lets labels take all the free room
     bounds: { width: number; height: number };
     minFont: number;
     maxFont: number;
+    pageScale?: number;     // how much bigger the page is than on the Deck's own screen
     memory?: LayoutMemory;
 }
 
@@ -128,7 +182,8 @@ const ROW_STEP_MAX = 2;
 const UNSPACED = /[฀-໿က-႟ក-៿⺀-鿿豈-﫿＀-￯]/;
 const NO_LINE_START = /^[、。，．！？）」』】〉》…ー,.!?:;)\]]$/;
 const SENTENCE_END = /[.!?。！？…"'”」』:;]$/;
-const LIST_ITEM = /^(?:\d{1,2}[.)]|[•●▪■◆▶►➤·*–—-])\s/;
+// Small round marks are often read as a full stop, or without the space after them.
+const LIST_ITEM = /^(?:(?:\d{1,2}[.)]|[·*–—-])\s|[•●▪■◆▶►➤✓✔]|[.–—-]\s?(?=\p{Lu}))/u;
 
 interface Token {
     text: string;
@@ -264,6 +319,189 @@ export function rowInk(text: string): { top: number; bottom: number; span: numbe
     return { top, bottom, span: 1 - top - bottom };
 }
 
+const median = (v: number[]) => [...v].sort((a, b) => a - b)[v.length >> 1];
+// A row of dots and dashes says nothing about the size of its font.
+const measurable = (r: SourceRow) => /[\p{L}\p{N}]/u.test(r.text);
+const standsOnLine = (text: string) => X_HEIGHT_SCRIPTS.test(text);
+
+function measuredSize(r: SourceRow, glyphs: Glyphs): number {
+    const g = glyphs(r.text);
+    return (r.foot - r.top) / Math.max(0.2, g.up + (standsOnLine(r.text) ? 0 : g.down));
+}
+
+const baselineOf = (r: SourceRow, glyphs: Glyphs) => (standsOnLine(r.text) ? r.foot : r.foot - glyphs(r.text).down * measuredSize(r, glyphs));
+
+// The screen's weight counts as much as this many letters, so a short word does not stand out by a chance of a few pixels.
+const SHARED_LETTERS = 12;
+const SHARED_PX = 6;
+const USUAL_WEIGHT = 500;
+
+// Strokes are measured less surely than ink, so they have to be clearly heavier.
+const STROKE_PLAY = 30;
+
+// The weight at which the label font covers as much as the letters of the source did, or has lines as thick when that makes it heavier.
+function sourceWeight(l: LabelInput, cuts: FontCut[]): { weight: number; letters: number } | null {
+    // Dense characters of the East say nothing about how heavy letters are.
+    const rows = l.hidden || l.fixed ? [] : (l.letters ?? l.slanted)?.filter(r => measurable(r) && r.ink && !/[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}]/u.test(r.text)) ?? [];
+    // The weight of small letters is measured with more error.
+    const letters = rows.reduce((n, r) => n + [...r.text.replace(/\s/g, '')].length * ((r.foot - r.top) / SHARED_PX) ** 2, 0);
+    if (!letters) return null;
+    const weightAt = (rows: SourceRow[], wanted: (r: SourceRow) => number, of: (cut: FontCut, r: SourceRow, size: number) => number) => {
+        const drawn = cuts.map(cut => rows.reduce((sum, r) => {
+            const g = cut.glyphs(r.text), size = measuredSize(r, cut.glyphs);
+            const narrow = Math.max(NARROWEST, Math.min(1, (r.right - r.left) / Math.max(0.1, (g.right - g.left) * size)));
+            return sum + of(cut, r, size) * narrow;
+        }, 0));
+        const source = rows.reduce((sum, r) => sum + wanted(r), 0);
+        let k = 1;
+        while (k < cuts.length - 1 && source > drawn[k]) k++;
+        const weight = cuts[k - 1].weight + (cuts[k].weight - cuts[k - 1].weight) * (source - drawn[k - 1]) / Math.max(1e-6, drawn[k] - drawn[k - 1]);
+        return Math.max(cuts[0].weight - 100, Math.min(cuts[cuts.length - 1].weight + 100, weight));
+    };
+    const byInk = weightAt(rows, r => r.ink! * (r.foot - r.top) ** 2, (cut, r, size) => cut.ink(r.text) * size * size);
+    const lined = rows.filter(r => r.stroke);
+    if (!lined.length) return { weight: byInk, letters };
+    const long = (r: SourceRow) => [...r.text].length;
+    const byStroke = weightAt(lined, r => r.stroke! * (r.foot - r.top) * long(r), (cut, r, size) => cut.stroke(r.text) * size * long(r));
+    return { weight: Math.max(byInk, byStroke - STROKE_PLAY), letters };
+}
+
+// A row more or less of pixels is measured on small letters, and a list has one size all the same.
+const SAME_IN_LIST = 1.16;
+const SAME_WEIGHT = 130;
+const CARD_STEP = 16;
+
+// Labels that belong to one list or one strip of the game: same letters, on one edge or one line, next to each other.
+function listsOf(labels: LabelInput[], sizes: (number | undefined)[], down = 2.5, aside = 4): number[][] {
+    const left = new Set(labels.map((_, i) => i).filter(i => sizes[i] && labels[i].letters?.length)), lists: number[][] = [];
+    const ends = (l: LabelInput) => ({ x0: Math.min(...l.letters!.map(r => r.left)), x1: Math.max(...l.letters!.map(r => r.right)), top: l.letters![0].top, foot: l.letters![l.letters!.length - 1].foot });
+    const goesOn = (a: number, b: number) => {
+        const s = ends(labels[a]), t = ends(labels[b]), size = Math.min(sizes[a]!, sizes[b]!);
+        if (Math.max(sizes[a]!, sizes[b]!) > SAME_IN_LIST * size) return false;
+        if (Math.abs(s.foot - t.foot) < 0.25 * size) return Math.max(t.x0 - s.x1, s.x0 - t.x1) < aside * size;
+        const edge = Math.min(Math.abs(s.x0 - t.x0), Math.abs(s.x1 - t.x1), Math.abs(s.x0 + s.x1 - t.x0 - t.x1) / 2);
+        return edge < 0.3 * size && Math.max(t.top - s.foot, s.top - t.foot) < down * size;
+    };
+    for (const i of [...left]) {
+        if (!left.delete(i)) continue;
+        const list = [i];
+        for (const a of list) for (const b of [...left]) if (goesOn(a, b)) { list.push(b); left.delete(b); }
+        if (list.length > 1) lists.push(list);
+    }
+    // Names on cards stand far apart, but in equal steps down one edge.
+    const inStep = labels.map((_, i) => i).filter(i => sizes[i] && labels[i].letters?.length).sort((a, b) => ends(labels[a]).top - ends(labels[b]).top);
+    for (const a of inStep) for (const b of inStep) {
+        const s = ends(labels[a]), t = ends(labels[b]), size = sizes[a]!, step = t.top - s.top;
+        const twin = (o: ReturnType<typeof ends>, i: number) => Math.abs(o.x0 - s.x0) < 0.3 * size && Math.max(size, sizes[i]!) < SAME_IN_LIST * Math.min(size, sizes[i]!);
+        if (step < down * size || step > CARD_STEP * size || !twin(t, b)) continue;
+        const c = inStep.find(i => { const o = ends(labels[i]); return Math.abs(o.top - t.top - step) < 0.25 * size && twin(o, i); });
+        if (c === undefined) continue;
+        const own = lists.filter(list => [a, b, c].some(i => list.includes(i)));
+        for (const list of own) lists.splice(lists.indexOf(list), 1);
+        lists.push([...new Set([a, b, c, ...own.flat()])]);
+    }
+    return lists;
+}
+
+// A label changes its weight once the letters are clearly closer to another one.
+const HOLD_WEIGHT = 100;
+
+function pickCuts(labels: LabelInput[], cuts: FontCut[], lists: number[][], held: (number | undefined)[], still: boolean[]): FontCut[] {
+    const own = labels.map(l => sourceWeight(l, cuts)), seen = own.filter(o => o !== null);
+    const usual = seen.length ? median(seen.map(o => o!.weight)) : USUAL_WEIGHT;
+    const settled = (rows: typeof own) => {
+        const letters = rows.reduce((n, o) => n + (o?.letters ?? 0), 0);
+        return (rows.reduce((sum, o) => sum + (o ? o.weight * o.letters : 0), 0) + usual * SHARED_LETTERS) / (letters + SHARED_LETTERS);
+    };
+    const weights = own.map(o => settled([o]));
+    const kept = held.map((w, i) => (still[i] ? w : undefined));
+    for (const list of lists) {
+        const shared = settled(list.map(i => own[i]));
+        const apart = (i: number) => Math.abs(weights[i] - shared), odd = list.filter(i => apart(i) >= SAME_WEIGHT);
+        // One row out of three or more that differs by itself is more often a mistake of the measuring.
+        const far = odd.length === 1 && list.length > 2 ? 1.4 * SAME_WEIGHT : SAME_WEIGHT;
+        const same = list.filter(i => apart(i) < far), was = same.map(i => held[i]).filter(w => w !== undefined);
+        const stay = same.map(i => (still[i] ? held[i] : undefined)).filter(w => w !== undefined);
+        for (const i of same) {
+            weights[i] = shared;
+            held[i] = was.length ? lower(was) : undefined;
+            if (stay.length) kept[i] ??= lower(stay);
+        }
+    }
+    return weights.map((weight, i) => {
+        const same = cuts.find(cut => cut.weight === kept[i]);
+        if (same) return same;
+        const off = (cut: FontCut) => Math.abs(cut.weight - weight) - (cut.weight === held[i] ? HOLD_WEIGHT : 0);
+        return cuts.reduce((a, b) => (off(b) < off(a) ? b : a));
+    });
+}
+
+// Of two sizes the smaller one stays inside the bounds.
+const lower = (v: number[]) => [...v].sort((a, b) => a - b)[(v.length - 1) >> 1];
+// A row this much taller than the others has run into the one next to it.
+const TOO_TALL = 1.25;
+
+function measuredFont(l: LabelInput, glyphs: Glyphs | undefined): { size: number; narrow: number; sure: boolean } | null {
+    const all = glyphs && !l.fixed ? l.letters?.filter(measurable) : undefined;
+    if (!all?.length) return null;
+    // Rows without ink are only an estimate from their box.
+    const seen = all.filter(r => r.ink), rows = seen.length ? seen : all;
+    // Text that runs down the screen has no rows of its own.
+    if (rows.some(r => [...r.text.replace(/\s/g, '')].length > 2 && r.foot - r.top > 1.2 * (r.right - r.left))) return null;
+    const fonts = rows.map(r => {
+        const g = glyphs!(r.text), size = measuredSize(r, glyphs!);
+        return { size, narrow: (r.right - r.left) / Math.max(0.1, (g.right - g.left) * size) };
+    });
+    return { size: lower(fonts.map(f => f.size)), narrow: median(fonts.map(f => f.narrow)), sure: seen.length > 0 };
+}
+
+const SAME_FONT = 1.35;
+
+// Rows in equal steps down one edge are one list, so a few that were measured apart take the size of the others.
+function stepSizes(labels: LabelInput[], sizes: (number | undefined)[]): (number | undefined)[] {
+    const rows = labels.flatMap((l, i) => (sizes[i] && l.letters?.length === 1 ? [{ i, size: sizes[i]!, x: l.letters[0].left, foot: l.letters[0].foot }] : []))
+        .sort((a, b) => a.foot - b.foot);
+    const out = [...sizes], used = new Set<number>();
+    for (const a of rows) for (const b of rows) {
+        const step = b.foot - a.foot;
+        const twin = (o: typeof a) => !used.has(o.i) && Math.abs(o.x - a.x) < 0.3 * a.size && Math.max(o.size, a.size) < TOO_TALL * SAME_IN_LIST * Math.min(o.size, a.size);
+        if (used.has(a.i)) break;
+        if (step < 0.8 * a.size || step > 3 * a.size || !twin(b)) continue;
+        const list = [a, b];
+        for (let next: typeof a | undefined = b; next; ) {
+            const last: typeof a = next;
+            next = rows.find(o => Math.abs(o.foot - last.foot - step) < 0.25 * a.size && twin(o));
+            if (next) list.push(next);
+        }
+        if (list.length < 3) continue;
+        const usual = median(list.map(o => o.size)), apart = (o: typeof a) => Math.max(o.size, usual) / Math.min(o.size, usual);
+        const odd = list.filter(o => apart(o) >= SAME_IN_LIST);
+        list.forEach(o => used.add(o.i));
+        if (3 * odd.length > list.length) continue;
+        const far = list.length > 3 ? SAME_FONT : TOO_TALL;
+        // A bigger row on top is the heading.
+        for (const o of odd) if (apart(o) < far && !(o === list[0] && o.size > usual)) out[o.i] = usual;
+    }
+    return out;
+}
+
+// Estimated sizes give way to the measured size of a label right above or below in the same column.
+function settleSizes(labels: LabelInput[], fonts: ReturnType<typeof measuredFont>[]): ReturnType<typeof measuredFont>[] {
+    return fonts.map((f, i) => {
+        if (!f || f.sure) return f;
+        const own = labels[i].box, bottom = own.top + own.height;
+        let best: number | null = null, nearest = 2.5 * f.size;
+        fonts.forEach((g, j) => {
+            const box = labels[j].box;
+            if (!g?.sure || Math.max(f.size, g.size) > SAME_FONT * Math.min(f.size, g.size)) return;
+            if (Math.min(own.left + own.width, box.left + box.width) <= Math.max(own.left, box.left)) return;
+            const apart = Math.max(box.top - bottom, own.top - box.top - box.height, 0);
+            if (apart < nearest) [best, nearest] = [g.size, apart];
+        });
+        return best === null ? f : { ...f, size: best, narrow: f.narrow * f.size / best };
+    });
+}
+
 function sourceFontSize(l: LabelInput, measure: Measure): number {
     const lines = l.source.split('\n').map(s => s.trim()).filter(Boolean);
     const letters = lines.reduce((n, s) => n + s.replace(/\s/g, '').length, 0);
@@ -322,21 +560,33 @@ interface Fit {
 // A line of talk starts where the eye expects it, a short caption sits in the middle of its place.
 const isPhrase = (s: string) => (UNSPACED.test(s) ? s.replace(/\s/g, '').length >= 8 : s.trim().split(/\s+/).length >= 3);
 
+// The edge or the middle that measured rows share, when only one of them does.
+function edgeOfRows(rows: SourceRow[]): LabelAlign | undefined {
+    const spread = (at: (r: SourceRow) => number) => Math.max(...rows.map(at)) - Math.min(...rows.map(at));
+    const height = median(rows.map(r => r.foot - r.top));
+    const found = ([['left', spread(r => r.left)], ['center', spread(r => (r.left + r.right) / 2)], ['right', spread(r => r.right)]] as [LabelAlign, number][])
+        .sort((a, b) => a[1] - b[1]);
+    return found[0][1] <= 0.3 * height + 0.7 && found[1][1] >= Math.max(3 * found[0][1], 0.8 * height) ? found[0][0] : undefined;
+}
+
 // Labels follow the layout they replace: a column that shares an edge keeps it, a paragraph starts at its left.
-function sourceAlign(i: number, labels: LabelInput[], bounds: { width: number }): LabelAlign {
-    const { rowsAlign: own, beside } = labels[i];
+function sourceAlign(i: number, labels: LabelInput[], bounds: { width: number }, pageScale = 1): LabelAlign {
+    const { rowsAlign: own, beside, letters } = labels[i];
     if (beside === 'left') return 'left';
+    const seen = letters && letters.length > 1 ? edgeOfRows(letters) : undefined;
+    if (seen) return seen;
+    if (labels[i].source.split('\n').some((row, n) => n && LIST_ITEM.test(row.trim()))) return 'left';
     if (own) return own;
-    const b = labels[i].box;
+    const b = labels[i].box, edge = COLUMN_EDGE_PX * pageScale;
     let left = 0, centre = 0, right = 0, both = 0, leftOff = 0, centreOff = 0, listed = false;
     for (let j = 0; j < labels.length; j++) {
         if (j === i) continue;
         const o = labels[j].box;
         const atLeft = Math.abs(o.left - b.left), atCentre = Math.abs(o.left + o.width / 2 - b.left - b.width / 2);
-        if (atLeft <= COLUMN_EDGE_PX) left++;
-        if (Math.abs(o.left + o.width - b.left - b.width) <= COLUMN_EDGE_PX) right++;
-        if (atCentre <= COLUMN_EDGE_PX) centre++;
-        if (atLeft <= COLUMN_EDGE_PX && atCentre <= COLUMN_EDGE_PX) {
+        if (atLeft <= edge) left++;
+        if (Math.abs(o.left + o.width - b.left - b.width) <= edge) right++;
+        if (atCentre <= edge) centre++;
+        if (atLeft <= edge && atCentre <= edge) {
             both++;
             leftOff += atLeft;
             centreOff += atCentre;
@@ -349,6 +599,12 @@ function sourceAlign(i: number, labels: LabelInput[], bounds: { width: number })
     const leftFitsBetter = listed && left === both && centre === both && centreOff - leftOff >= both;
     if ((left > centre || leftFitsBetter) && left >= right) return 'left';
     if (right > centre) return 'right';
+    // A caption alone at one end of its ground was not centred there.
+    const { reach } = labels[i], row = b.height / labels[i].lineCount;
+    if (!centre && reach && letters) {
+        if (reach.right > 2 * row + 2 * reach.left) return 'left';
+        if (reach.left > 2 * row + 2 * reach.right) return 'right';
+    }
     if (centre > 0 || (labels[i].lineCount < 2 && !isPhrase(labels[i].source))) return 'center';
     return Math.abs(b.left + b.width / 2 - bounds.width / 2) <= bounds.width * 0.04 ? 'center' : 'left';
 }
@@ -358,7 +614,7 @@ const roomInside = ({ room, reach }: LabelInput) => ({
 });
 
 // blocks: source boxes and plates of other labels that this one must not cover.
-function layoutOne(l: LabelInput, base: number, align: LabelAlign, opts: LayoutOptions, blocks: LabelBox[]): LabelLayout {
+function layoutOne(l: LabelInput, base: number, align: LabelAlign, opts: LayoutOptions, blocks: LabelBlock[]): LabelLayout {
     const r = opts.grow ? null : l.reach;
     // Text that its own background cannot hold at any size is set as if the background went on.
     const inside = r && setLabel({ ...l, room: roomInside(l) }, base, align, opts, false, blocks);
@@ -371,7 +627,7 @@ const standsOutside = (o: LabelBox, { box, reach }: LabelInput): boolean => Math
     o.top + o.height - box.top - box.height - reach!.down) > OUTSIDE_PX;
 
 // Takes a label that left its background back inside: all the room there first, then tighter text, then a shorter one, and a tiny font last.
-function setInside(l: LabelInput, now: LabelLayout, base: number, align: LabelAlign, opts: LayoutOptions, blocks: LabelBox[]): LabelLayout {
+function setInside(l: LabelInput, now: LabelLayout, base: number, align: LabelAlign, opts: LayoutOptions, blocks: LabelBlock[]): LabelLayout {
     const room = roomInside(l);
     const first = (text: string, ways: Squeeze[], fits: (o: LabelLayout) => boolean = () => true): LabelLayout | null => {
         for (const way of ways) {
@@ -398,12 +654,274 @@ function setInside(l: LabelInput, now: LabelLayout, base: number, align: LabelAl
     return { ...now, tooLong: true };
 }
 
+const NARROWEST = 0.76;
+const WIDEST = 1.35;
+// Letters under the first size are taken only when nothing else helps, and under the second one nobody can read them.
+const NATIVE_FLOORS = [6.2, 5.2];
+const DECK_MIN_FONT = 8;
+// A page drawn with fewer screen pixels needs a bigger font for the same letters.
+const nativeFloors = (opts: LayoutOptions) => NATIVE_FLOORS.map(v => v * opts.minFont / DECK_MIN_FONT);
+const SMALLEST_WAY = 0.55;
+const LEAST_OF_BIG = 0.35;
+const TIGHT_LEADING = 1.06;
+const ROOM_KEPT = 0.35;
+const ALL_ROOM = 2;
+const LIST_BROKEN = 0.3;
+const HARDLY_FITS = 0.36;
+const TWO_ROWS_WORTH = 1.2;
+const TWO_ROWS_EDGE = 0.12;
+const LETTERS_HIGH = 0.92;  // capitals and tails, in em
+const OVER_EDGE = 1.5;
+const EVEN = 0.95;
+// From this share of its size on, a whole list gives way to its smallest row unnoticed.
+const HARDLY_SMALLER = 0.85;
+// Room between letters, in em. Capitals bear more of it.
+const SPACED = 0.06;
+const SPACED_CAPITALS = 0.12;
+// Where nobody knows how far the ground goes: a second row, and every width of the source a text spreads by.
+const BREAKS_OUT = 0.3;
+const EDGE_PLAY = 0.25;
+const OVER_FRAME = 0.25;
+const SPREADS_OUT = 0.4;
+// Narrow letters of the same height break a list less than small ones.
+const EVEN_AT_MOST = 0.75;
+// Text crosses what may be scenery only when it gets this much bigger by that.
+const WORTH_CROSSING = 1.15;
+
+interface NativeWay {
+    size: number;
+    narrow: number;
+    widen: number;      // share of the room beside the text, ALL_ROOM for both sides up to the neighbours
+    down: number;
+    cost: number;
+}
+
+// Every way to make room by what it costs the eye. On an even panel text may run on, as it would in a translated game, and big letters can shrink more.
+const nativeWays = (panel: boolean, shrinking: number, tiny: number, stay = false): NativeWay[] => {
+    const made: NativeWay[] = [];
+    const wide = (w: number) => (!w ? 0 : stay ? (w === ALL_ROOM ? 0.6 : 0.33 + 0.12 * w) : w === ALL_ROOM ? 0.48 : panel ? 0.11 + 0.08 * w : 0.24 + 0.14 * w);
+    for (let size = 1; size > SMALLEST_WAY; size -= 0.04) for (const narrow of [1, 0.94, 0.88, 0.82, 0.76]) for (const widen of [0, 0.25, 0.5, 0.75, 1, ALL_ROOM]) for (const down of [0, 1, 2]) {
+        made.push({ size, narrow, widen, down, cost: shrinking * (1 - size) + tiny * Math.max(0, 0.8 - size) + 0.6 * (1 - narrow) + 2.5 * Math.max(0, 0.85 - narrow) + wide(widen) + (stay ? 0.55 : 0.3) * down });
+    }
+    return made.sort((a, b) => a.cost - b.cost);
+};
+const WAYS = [[1, 0, 2, SPREADS_OUT], [0.75, 9, 2, SPREADS_OUT], [0.55, 14, 2, SPREADS_OUT], [0.55, 26, 1.1, 2 * SPREADS_OUT]].map(([shrinking, from, tiny, spread]) => ({ from, spread, panel: nativeWays(true, shrinking, tiny), scene: nativeWays(false, shrinking, tiny), stay: nativeWays(true, shrinking, tiny, true) }));
+
+// Games put the rows of a paragraph at one distance, so what is off by a little was measured wrong.
+function evenSteps(rows: number[], sure: boolean[], size: number): number[] {
+    const seen = rows.map((_, i) => i).filter(i => sure[i]), n = seen.length;
+    if (rows.length < 3 || n < 2) return rows;
+    const mid = seen.reduce((a, i) => a + i, 0) / n, mean = seen.reduce((a, i) => a + rows[i], 0) / n;
+    const step = seen.reduce((sum, i) => sum + (i - mid) * (rows[i] - mean), 0) / seen.reduce((sum, i) => sum + (i - mid) ** 2, 0);
+    const even = rows.map((_, i) => mean + (i - mid) * step);
+    return even.every((y, i) => Math.abs(y - rows[i]) < (sure[i] ? 0.22 : 0.8) * size) ? even : rows;
+}
+
+// The place of another label.
+interface LabelBlock extends LabelBox {
+    touching?: boolean;     // only the padding of the two source boxes meets
+}
+
+// What the other rows of its list ask of a label.
+interface ListLimits {
+    least?: number;     // font size
+    most?: number;
+    rows?: number;
+}
+
+/** Sets a text whose source was measured: on its baselines, in its size, and inside its bounds for as long as that reads well. */
+function setNative(l: LabelInput, base: number, wide: number, align: LabelAlign, opts: LayoutOptions, blocks: LabelBlock[], { least = 0, most: largest = Infinity, rows: mostRows = Infinity }: ListLimits = {}): LabelLayout | null {
+    const source = l.letters!, { glyphs, measure, bounds } = opts;
+    const own = { left: Math.min(...source.map(r => r.left)), right: Math.max(...source.map(r => r.right)) };
+    const floors = nativeFloors(opts);
+    const heights = source.map(r => r.foot - r.top), usual = lower(heights);
+    const baselines = evenSteps(source.map(r => baselineOf(r, glyphs!)), heights.map(h => h < TOO_TALL * usual), base);
+    const count = source.length, sourceStep = count > 1 ? (baselines[count - 1] - baselines[0]) / (count - 1) : 0;
+    if (count > 1 && sourceStep < 0.8 * base) return null;
+    const prose = isWrappedProse(l.source);
+    const natural = Math.max(NARROWEST, Math.min(WIDEST, wide));
+    // A wider font of the game becomes room between the letters.
+    const perLetter = natural > 1.04 ? measure(l.source.replace(/\n/g, ' ')) / Math.max(1, [...l.source].length) : 0;
+    const mostSpacing = l.text === l.text.toUpperCase() ? SPACED_CAPITALS : SPACED;
+    const space = measure('a a') - measure('aa');
+    const width0 = own.right - own.left + 1.5, span = sourceStep * (count - 1);
+    const others = blocks.filter(o => !o.touching && !hit(o, shrunk(l.box))), touching = blocks.filter(o => o.touching);
+
+    const rowsOf = (text: string) => {
+        const lines = text.split('\n').map(s => s.trim()).filter(Boolean), joiner = UNSPACED.test(text) ? '' : ' ';
+        const flow = prose ? lines.reduce<string[]>((out, s) => (out.length && !LIST_ITEM.test(s) ? [...out.slice(0, -1), out[out.length - 1] + joiner + s] : [...out, s]), []) : lines;
+        return flow.map(tokenize).filter(t => t.length).map(tokens => {
+            const widths = tokens.map(t => measure(t.text)), letters = tokens.map(t => [...t.text].length);
+            return { tokens, widths, letters, whole: widths.reduce((sum, w, i) => sum + w + (i && tokens[i].gap ? space : 0), 0), longest: Math.max(...widths) };
+        });
+    };
+    type Rows = ReturnType<typeof rowsOf>;
+
+    const place = (set: string[], widest: number, size: number, narrow: number, spacing: number, lean: boolean, edge = align): LabelLayout | null => {
+        const step = set.length <= count ? sourceStep || size * LABEL_LINE_HEIGHT
+            : Math.max(size * TIGHT_LEADING, Math.min(sourceStep || size * LABEL_LINE_HEIGHT, span / Math.max(1, set.length - 1)));
+        const over = Math.max(0, step * (set.length - 1) - span), drawn = widest * size * narrow;
+        const centred = align === 'center' || count === 1;
+        // A smaller letter keeps the middle of the one it stands for.
+        const baseline = baselines[0] - (count === 1 ? (base / opts.fontScale - size) * 0.35 : 0) + (centred ? (span - step * (set.length - 1)) / 2 : 0);
+        if (over && ((centred ? over / 2 : over) > room.down + 1 || (centred && baseline - size < 0))) return null;
+        let x = edge === 'left' ? own.left - glyphs!(set[0]).left * size * narrow : edge === 'right' ? own.right - drawn : (own.left + own.right - drawn) / 2;
+        if (lean) {
+            const from = l.box.left - Math.max(0, room.left) + BOX_PAD_X, to = l.box.left + l.box.width + Math.max(0, room.right) - BOX_PAD_X;
+            x = drawn > to - from ? (from + to - drawn) / 2 : Math.max(from, Math.min(x, to - drawn));
+        }
+        x = Math.max(1, Math.min(x, bounds.width - drawn - 1));
+        const left = Math.max(0, Math.min(l.box.left, x - BOX_PAD_X)), right = Math.min(bounds.width, Math.max(l.box.left + l.box.width, x + drawn + BOX_PAD_X));
+        const box = { left, top: l.box.top - (centred ? over / 2 : 0), width: right - left, height: l.box.height + over };
+        // Text no wider than the game's own is in nobody's way, however near the next card stands.
+        if (((box.width > l.box.width + 1 && drawn > width0 + 0.5) || over) && others.some(o => hit(shrunk(box), o))) return null;
+        // Rows of a dense list stand so close that one more would cover the next text.
+        if (over && touching.some(o => hit(shrunk({ ...box, left: x, width: drawn, top: box.top + rowPad(l), height: box.height - 2 * rowPad(l) }), o))) return null;
+        return { ...box, fontSize: size, lines: set, align: edge, set: { x, baseline, step, width: drawn, narrow, spacing, ...(count > 1 && set.length === count && size > 0.9 * base ? { rows: baselines } : {}) } };
+    };
+
+    let room = l.room, side = 0, quiet = 0;
+    const useRoom = (next: LabelInput['room']) => {
+        room = next;
+        side = Math.max(0, align === 'left' ? room.right : align === 'right' ? room.left : Math.min(room.left, room.right));
+        quiet = opts.grow ? side : Math.min(side, l.box.width * QUIET_GROW_SHARE + QUIET_GROW_PX * (opts.pageScale ?? 1));
+    };
+    const roomFor = (widen: number, size: number) => width0 + (!widen ? 0 : widen === ALL_ROOM ? Math.max(0, Math.max(0, room.left) + Math.max(0, room.right) - ROOM_KEPT * size)
+        : Math.max(0, quiet - ROOM_KEPT * size) * widen * (align === 'center' ? 2 : 1));
+    // On an even panel the second row goes over its edge where the ground above and below the text ends too soon.
+    const overEdge = (rows: number, size: number) => count === 1 && source[0].free !== undefined && ((rows - 1) * size * TIGHT_LEADING) / 2 > (source[0].free + EDGE_PLAY) * heights[0];
+    const ways = WAYS.filter(w => base >= w.from * (opts.pageScale ?? 1)).pop()!;
+    const fitIn = (rows: Rows, floor: number, most: number, panel: boolean): { made: LabelLayout; cost: number } | null => {
+        let broken: { made: LabelLayout; cost: number } | null = null;
+        for (const way of ways[least ? (panel ? 'panel' : 'scene') : 'stay']) {
+            if (way.cost > most || (broken && way.cost >= broken.cost)) break;
+            const size = base * way.size, wanted = way.narrow === 1 ? natural : Math.max(0.95 * NARROWEST, Math.min(1, natural) * way.narrow), narrow = Math.min(1, wanted);
+            // Evenness is no reason to spread over whatever lies beside the text.
+            if (least && !panel && way.widen === ALL_ROOM) continue;
+            if (size > largest || size < Math.min(floor, 0.96 * base) || (way.widen && side + (way.widen === ALL_ROOM ? Math.max(0, room.left) + Math.max(0, room.right) : 0) < 1)) continue;
+            const spacing = wanted > 1.04 ? Math.min(mostSpacing, (wanted - 1) * perLetter) : 0;
+            let maxEm = roomFor(way.widen, size) / size / narrow;
+            const inside = Math.max(count, 1 + Math.floor((span + 0.2 * size) / (size * TIGHT_LEADING))), allowed = Math.min(mostRows, inside + way.down);
+            if (rows.reduce((n, r) => n + Math.max(1, Math.ceil(r.whole / maxEm - 0.001)), 0) > allowed || rows.some(r => r.longest > maxEm + 0.01)) continue;
+            // All the room there is counts only as far as the text needs it in as many rows as it may have.
+            if (way.widen === ALL_ROOM) maxEm = Math.min(maxEm, Math.max(...rows.map(r => Math.max(r.longest, rows.length < allowed ? 1.25 * r.whole / (allowed - rows.length + 1) : r.whole))) + 0.02);
+            const set: string[] = [];
+            let widest = 0;
+            for (const r of rows) {
+                const spaced = spacing ? r.widths.map((w, k) => w + spacing * r.letters[k]) : r.widths;
+                // Games break a paragraph where the row is full, a caption that never had two rows looks best with even ones.
+                const w = (count > 1 ? wrapTokens : wrapBalanced)(r.tokens, spaced, space + spacing, maxEm);
+                set.push(...w.lines);
+                widest = Math.max(widest, w.widest);
+            }
+            if (widest > maxEm + 0.01 || set.length > allowed || (way.down && set.length <= inside) || (spacing && set.length > count)) continue;
+            const cost = way.cost + (!prose && rows.length > 1 && set.length > rows.length ? LIST_BROKEN : 0)
+                + (way.down ? (panel ? 0 : BREAKS_OUT) + (overEdge(set.length, size) ? (panel ? BREAKS_OUT : OVER_FRAME) : 0) : 0)
+                + (panel ? 0 : (way.widen === ALL_ROOM ? ways.spread * Math.max(0, widest * size * narrow / width0 - 1) : 0));
+            if (broken && cost >= broken.cost) continue;
+            const made = place(set, widest, size, narrow, spacing, way.widen === ALL_ROOM);
+            if (!made) continue;
+            if (cost === way.cost) return { made, cost };
+            broken = { made, cost };
+        }
+        return broken;
+    };
+
+    // Where its own ground has no room for a text, it is set up to the neighbours.
+    const fit = (rows: Rows, floor: number, most: number) => {
+        const even = l.reach && !opts.grow;
+        useRoom(even ? roomInside(l) : l.room);
+        const inside = fitIn(rows, floor, most, !!even || opts.grow);
+        if (inside || !even || least) return inside;
+        useRoom(l.room);
+        return fitIn(rows, floor, most, false);
+    };
+    // A button higher than its text holds two rows of it.
+    const inTwoRows = ({ tokens, widths }: Rows[number], one: LabelLayout): LabelLayout | null => {
+        const most = (heights[0] * (2 * ((source[0].free ?? 0) - TWO_ROWS_EDGE) + 1)) / (TIGHT_LEADING + LETTERS_HIGH);
+        let best: LabelLayout | null = null;
+        // A piece of a phrase stays in one row with the rest of it.
+        if (/^\p{Ll}/u.test(l.source) || others.some(o => o.top < l.box.top + l.box.height && o.top + o.height > l.box.top && Math.max(o.left - own.right, own.left - o.left - o.width) < 1.2 * base)) return null;
+        useRoom(l.reach && !opts.grow ? roomInside(l) : l.room);
+        // Shorter rows stay beside the icon the text stood at.
+        const edge = align === 'right' && l.room.left < 0.5 * base && l.room.right > base ? 'left' : align;
+        for (let size = Math.min(base, most); size > Math.max(floors[0], one.fontSize); size -= 0.04 * base) for (const squeezed of [1, 0.94, 0.88, 0.82, 0.76]) {
+            const narrow = Math.max(0.95 * NARROWEST, Math.min(1, natural) * squeezed), maxEm = roomFor(1, size) / size / narrow;
+            const { lines, widest } = wrapBalanced(tokens, widths, space, maxEm);
+            const made = lines.length === 2 && widest <= maxEm + 0.01 && lines.every(row => /\p{L}{2}/u.test(row)) ? place(lines, widest, size, narrow, 0, false, edge) : null;
+            if (made && (!best || drawnSize(made) > drawnSize(best))) best = made;
+        }
+        return best && drawnSize(best) > TWO_ROWS_WORTH * drawnSize(one) ? best : null;
+    };
+    const rows = rowsOf(l.text);
+    if (!rows.length) return null;
+    if (least) return fit(rows, least, EVEN_AT_MOST)?.made ?? null;
+    const first = fit(rows, floors[0], Infinity);
+    if (first && first.cost <= HARDLY_FITS) return first.made;
+    for (const text of l.shorter ?? []) {
+        const other = fit(rowsOf(text), floors[0], HARDLY_FITS);
+        if (other) return { ...other.made, tooLong: true };
+    }
+    const tall = first && count === 1 && rows.length === 1 && first.made.lines.length === 1 ? inTwoRows(rows[0], first.made) : null;
+    if (tall) return { ...tall, tooLong: true };
+    const last = first ?? fit(rows, floors[1], Infinity);
+    if (last) return { ...last.made, tooLong: true };
+    const size = Math.min(base, Math.max(floors[0], 0.8 * base)), narrow = Math.min(1, 0.85 * natural);
+    // A word a little over the edge of its ground still reads, a cut one does not.
+    const longest = Math.max(...rows.map(r => r.longest)), most = OVER_EDGE * roomFor(ALL_ROOM, size) / size / narrow;
+    if (longest <= most) {
+        const whole = rows.map(r => wrapTokens(r.tokens, r.widths, space, Math.max(longest, most / OVER_EDGE) + 0.01)), set = whole.flatMap(w => w.lines);
+        const made = set.length <= count && place(set, Math.max(...whole.map(w => w.widest)), size, narrow, 0, true);
+        if (made) return { ...made, tooLong: true };
+    }
+    // Big letters can get much smaller before they are hard to read, while a cut title says nothing.
+    for (let size = SMALLEST_WAY * base; size >= Math.max(floors[0], LEAST_OF_BIG * base); size *= 0.95) {
+        const maxEm = roomFor(ALL_ROOM, size) / size / narrow;
+        const whole = rows.map(r => wrapTokens(r.tokens, r.widths, space, maxEm)), set = whole.flatMap(w => w.lines), widest = Math.max(...whole.map(w => w.widest));
+        const made = set.length <= count && widest <= maxEm + 0.01 && place(set, widest, size, narrow, 0, true);
+        if (made) return { ...made, tooLong: true };
+    }
+    // The same goes for a short word on a button, down to the least size and then a little over the edge.
+    for (let small = size, over = 1; over; small *= 0.94) {
+        if (small < floors[1]) [small, over] = [floors[1], 0];
+        const slim = Math.min(narrow, 0.95 * NARROWEST), room = roomFor(ALL_ROOM, small) / small / slim;
+        if (longest > (over || OVER_EDGE) * room) continue;
+        const whole = rows.map(r => wrapTokens(r.tokens, r.widths, space, Math.max(longest, room) + 0.01)), set = whole.flatMap(w => w.lines);
+        const made = set.length <= count && place(set, Math.max(...whole.map(w => w.widest)), small, slim, 0, true);
+        if (made) return { ...made, tooLong: true };
+    }
+    // Nothing holds the whole text, so its beginning stays.
+    for (const widen of [ALL_ROOM, 1, 0]) {
+        const maxEm = roomFor(widen, size) / size / narrow;
+        const all = rows.flatMap(r => wrapTokens(r.tokens, r.widths, space, maxEm).lines), kept = all.slice(0, count);
+        const set = kept.map((row, i) => {
+            const more = i === kept.length - 1 && all.length > count;
+            if (!more && measure(row) <= maxEm + 0.01) return row;
+            let chars = [...row];
+            while (chars.length > 1 && measure(chars.join('').trimEnd() + ELLIPSIS) > maxEm + 0.01) chars = chars.slice(0, -1);
+            return chars.join('').trimEnd() + ELLIPSIS;
+        });
+        const made = place(set, Math.min(maxEm, Math.max(...set.map(measure))), size, narrow, 0, widen === ALL_ROOM);
+        if (made) return { ...made, tooLong: true, cut: true };
+    }
+    return null;
+}
+
+const drawnSize = (o: LabelLayout) => o.fontSize * Math.sqrt(o.set?.narrow ?? 1);
+
+function worthCrossing(near: LabelLayout | null, far: LabelLayout | null): boolean {
+    if (!far || !near) return !!far;
+    if (!near.cut !== !far.cut) return !far.cut;
+    const bigger = drawnSize(far) / drawnSize(near);
+    return far.lines.length < near.lines.length ? bigger > 0.9 : far.lines.length === near.lines.length && bigger > WORTH_CROSSING;
+}
+
 const ROOMY_SHARE = 0.8;
 const LEAST_SHARE = 0.62;
 const isRoomy = (o: LabelLayout, base: number) => !o.cut && o.fontSize >= ROOMY_SHARE * base;
 
 // A label between things of the game that is cut or small as it stands: narrower letters first, then a shorter wording.
-function squeezeBeside(l: LabelInput, now: LabelLayout, base: number, align: LabelAlign, opts: LayoutOptions, blocks: LabelBox[]): LabelLayout {
+function squeezeBeside(l: LabelInput, now: LabelLayout, base: number, align: LabelAlign, opts: LayoutOptions, blocks: LabelBlock[]): LabelLayout {
     let best = now;
     for (const text of [l.text, ...(l.shorter ?? [])]) {
         for (const way of text === l.text ? SQUEEZES : [AS_IS, ...SQUEEZES]) {
@@ -416,7 +934,7 @@ function squeezeBeside(l: LabelInput, now: LabelLayout, base: number, align: Lab
 }
 
 // The last resort: over the things beside it, as if nothing stood there. null when that is no better.
-function setOver(i: number, labels: LabelInput[], now: LabelLayout, base: number, opts: LayoutOptions, blocks: LabelBox[]): LabelLayout | null {
+function setOver(i: number, labels: LabelInput[], now: LabelLayout, base: number, opts: LayoutOptions, blocks: LabelBlock[]): LabelLayout | null {
     const l: LabelInput = { ...labels[i], beside: undefined, spare: 0, ...labels[i].plain };
     const align = opts.align === 'auto' ? sourceAlign(i, labels.map((m, j) => (j === i ? l : m)), opts.bounds) : opts.align;
     let o = layoutOne(l, base, align, opts, blocks);
@@ -426,7 +944,7 @@ function setOver(i: number, labels: LabelInput[], now: LabelLayout, base: number
     return better ? { ...o, plain: true, tooLong: true } : null;
 }
 
-function setLabel(l: LabelInput, base: number, align: LabelAlign, opts: LayoutOptions, force: boolean, blocks: LabelBox[], way: Squeeze = AS_IS): LabelLayout | null {
+function setLabel(l: LabelInput, base: number, align: LabelAlign, opts: LayoutOptions, force: boolean, blocks: LabelBlock[], way: Squeeze = AS_IS): LabelLayout | null {
     const { bounds } = opts, { pad, narrow, leading } = way;
     const measure: Measure = narrow === 1 ? opts.measure : text => opts.measure(text) * narrow;
     const W0 = l.box.width;
@@ -444,7 +962,7 @@ function setLabel(l: LabelInput, base: number, align: LabelAlign, opts: LayoutOp
         return { left, top, width, height };
     };
     // A plate that already lies over this label's own source box is for its owner to take back.
-    blocks = blocks.filter(o => !hit(o, shrunk(l.box)));
+    blocks = blocks.filter(o => !o.touching && !hit(o, shrunk(l.box)));
     const free = (width: number, height: number) => !blocks.some(o => hit(shrunk(place(width, height)), o));
     if (l.fixed || !l.text.trim()) {
         return { left: l.box.left, top: l.box.top, width: W0, height: H0, fontSize: base, lines: [l.text], align };
@@ -490,7 +1008,7 @@ function setLabel(l: LabelInput, base: number, align: LabelAlign, opts: LayoutOp
     // Text that runs down the screen is one letter wide, which says nothing about the room a row of words needs.
     const upright = H0 > 2.5 * W0 && (l.lineCount <= 1 || l.lineCount * l.lineHeight * 1.35 < 0.6 * H0);
     // A key beside the text takes away room that the label would have with it inside.
-    const quietGrow = W0 * (QUIET_GROW_SHARE + (l.spare ? SPARE_GROW_SHARE : 0)) + QUIET_GROW_PX + (l.spare ?? 0);
+    const quietGrow = W0 * (QUIET_GROW_SHARE + (l.spare ? SPARE_GROW_SHARE : 0)) + QUIET_GROW_PX * (opts.pageScale ?? 1) + (l.spare ?? 0);
     const extraW = Math.max(0, opts.grow || upright ? sideRoom : Math.min(sideRoom, quietGrow));
     const lineStep = base * leading;
     const extraH = Math.max(0, Math.min(l.room.down, lineStep * (opts.grow ? 3 : 1.2)));
@@ -598,6 +1116,10 @@ function repeats(a: string, b: string): boolean {
 
 const TWIN_SHARE = 0.25;
 
+const rowPad = (l: LabelInput) => Math.max(1, Math.min(4, Math.round(l.lineHeight * 0.15)));
+// The box without its padding, which the rows of a tight list share.
+const unpadded = (l: LabelInput): LabelBox => ({ left: l.box.left + BOX_PAD_X, top: l.box.top + rowPad(l), width: Math.max(1, l.box.width - 2 * BOX_PAD_X), height: Math.max(1, l.box.height - 2 * rowPad(l)) });
+
 // Labels that repeat the text of a bigger label they lie under: OCR read one text twice, and one label is enough.
 function twinLabels(labels: LabelInput[]): Set<number> {
     const twins = new Set<number>();
@@ -608,7 +1130,8 @@ function twinLabels(labels: LabelInput[]): Set<number> {
             const big = labels[order[x]], small = labels[order[y]];
             // A placeholder gives way to a finished label, never the other way round.
             if (big.fixed && !small.fixed) continue;
-            if (sharedArea(big.box, small.box) >= TWIN_SHARE * Math.max(1, area(small.box)) && repeats(big.source, small.source)) twins.add(order[y]);
+            const inner = unpadded(small);
+            if (sharedArea(unpadded(big), inner) >= TWIN_SHARE * Math.max(1, area(inner)) && repeats(big.source, small.source)) twins.add(order[y]);
         }
     }
     return twins;
@@ -616,9 +1139,8 @@ function twinLabels(labels: LabelInput[]): Set<number> {
 
 // Where only the padding of two source boxes meets, each gives way to the middle.
 function trimPads(labels: LabelInput[]): LabelBox[] {
-    const padY = (l: LabelInput) => Math.max(1, Math.min(4, Math.round(l.lineHeight * 0.15)));
     const edges = labels.map(l => ({ l: l.box.left, t: l.box.top, r: l.box.left + l.box.width, b: l.box.top + l.box.height }));
-    const raw = labels.map((l, i) => ({ l: edges[i].l + BOX_PAD_X, t: edges[i].t + padY(l), r: edges[i].r - BOX_PAD_X, b: edges[i].b - padY(l) }));
+    const raw = labels.map((l, i) => ({ l: edges[i].l + BOX_PAD_X, t: edges[i].t + rowPad(l), r: edges[i].r - BOX_PAD_X, b: edges[i].b - rowPad(l) }));
     for (let i = 0; i < labels.length; i++) {
         for (let j = 0; j < labels.length; j++) {
             if (i === j || labels[i].hidden || labels[j].hidden || !hit(labels[i].box, labels[j].box)) continue;
@@ -645,34 +1167,116 @@ function inRoom(o: LabelLayout, l: LabelInput): boolean {
         && o.top + o.height <= l.box.top + l.box.height + l.room.down + 0.5;
 }
 
+function sameLayout(a: LabelLayout, b: LabelLayout): boolean {
+    return hardlyMoved(a, b) && Math.abs(a.left - b.left) < 0.5 && Math.abs(a.width - b.width) < 0.5
+        && Math.abs(a.fontSize - b.fontSize) < 0.05 && a.lines.join('\n') === b.lines.join('\n');
+}
+
+// Letters are measured a little differently at each read, and that alone is no reason to set a label anew.
+function hardlyMoved(was: LabelLayout, now: LabelLayout): boolean {
+    const near = (a: number, b: number) => Math.abs(a - b) <= 2;
+    return !was.set === !now.set && !was.cut === !now.cut && !was.tooLong === !now.tooLong && was.lines.length === now.lines.length && was.align === now.align
+        && Math.max(was.fontSize, now.fontSize) < 1.2 * Math.min(was.fontSize, now.fontSize)
+        && near(was.top, now.top) && near(was.top + was.height, now.top + now.height)
+        && (near(was.left, now.left) || near(was.left + was.width, now.left + now.width) || near(was.left + was.width / 2, now.left + now.width / 2));
+}
+
+// Rows this far apart, in letter heights, are no longer one list.
+const LIST_STEP = 2.2;
+
+/** Gives the plates of a list one left edge and one width, as far as the panel under each row goes. A plate keeps the width it had. */
+export function evenPlates(layouts: LabelLayout[], inList: (i: number) => boolean, panelRight: (i: number) => number, wallRight: (i: number) => number, pad: number,
+                           held: (i: number) => LabelLayout | undefined = () => undefined): LabelLayout[] {
+    const out = layouts.slice(), right = (o: LabelLayout) => o.left + o.width;
+    const goesOn = (a: LabelLayout, b: LabelLayout) => {
+        const size = Math.min(a.fontSize, b.fontSize);
+        return Math.abs(a.left - b.left) <= 3 && Math.max(a.fontSize, b.fontSize) < 1.2 * size
+            && Math.max(b.top - a.top - a.height, a.top - b.top - b.height) < LIST_STEP * size;
+    };
+    const left = new Set(layouts.map((_, i) => i).filter(i => inList(i) && (layouts[i].align === 'left' || layouts[i].align === 'justify')));
+    for (const first of [...left]) {
+        if (!left.delete(first)) continue;
+        const list = [first];
+        for (const i of list) for (const j of [...left]) if (goesOn(layouts[i], layouts[j])) { list.push(j); left.delete(j); }
+        const was = list.map(held).filter((o): o is LabelLayout => !!o);
+        if (list.length < 2 && !was.length) continue;
+        const from = Math.round(Math.min(...list.map(i => layouts[i].left), ...was.map(o => o.left)));
+        const end = Math.max(...list.map(i => right(layouts[i]) + Math.min(pad, panelRight(i))), ...was.map(o => right(o) + pad));
+        // Where most rows get to the end, a stripe or a shade under one of them is no edge.
+        const free = 3 * list.filter(i => right(layouts[i]) + panelRight(i) >= end - 1).length >= 2 * list.length ? wallRight : panelRight;
+        for (const i of list) {
+            const own = layouts[i];
+            const beside = layouts.filter((o, j) => j !== i && inList(j) && o.left >= right(own) - 2 && o.top < own.top + own.height && o.top + o.height > own.top);
+            const to = Math.min(end - pad, right(own) + free(i) - pad, ...beside.map(o => o.left - 2 * pad - 2));
+            // Only text with a place of its own stays where it is when its plate moves.
+            const start = own.set ? from : own.left;
+            out[i] = { ...own, left: start, width: Math.max(right(own), Math.round(to)) - start };
+        }
+    }
+    return out;
+}
+
 export function layoutLabels(labels: LabelInput[], opts: LayoutOptions): LabelLayout[] {
     const clamp = (v: number) => Math.max(opts.minFont, Math.min(v, opts.maxFont));
     const memory = opts.memory;
     const twins = twinLabels(labels);
     if (twins.size) labels = labels.map((l, i) => (twins.has(i) ? { ...l, hidden: true } : l));
     const seen = labels.map((l, i) => (l.hidden ? -1 : i)).filter(i => i >= 0);
+    // While the game's own text stays as it was, neighbours that come and go do not change how it is written.
+    const sources = labels.map(l => JSON.stringify([l.text, l.source, l.box, l.letters ?? l.slanted ?? null, !!l.fixed]));
+    const stays = labels.map((l, i) => memory?.get(l.key ?? '')?.source === sources[i]);
+    const high = stepSizes(labels, labels.map(l => (l.hidden ? undefined : measuredFont(l, opts.glyphs)?.size))), lists = listsOf(labels, high);
+    // Names in a list may have a row of other text between them, and still they are equally heavy.
+    const cuts = opts.cuts && pickCuts(labels, opts.cuts, listsOf(labels, high, 5, 8), labels.map(l => memory?.get(l.key ?? '')?.layout.weight), stays);
+    const optsOf = cuts ? cuts.map(({ measure, glyphs }) => ({ ...opts, measure, glyphs })) : labels.map(() => opts);
+    const measured = settleSizes(labels, labels.map((l, i) => (l.hidden ? null : measuredFont(l, optsOf[i].glyphs))));
+    stepSizes(labels, measured.map(f => f?.size)).forEach((size, i) => {
+        const f = measured[i];
+        if (f && size) measured[i] = { ...f, size, narrow: f.narrow * f.size / size };
+    });
+    for (const list of lists) {
+        const usual = median(list.map(i => measured[i]?.size ?? 0));
+        for (const i of list) {
+            const f = measured[i];
+            if (f && Math.max(f.size, usual) < SAME_IN_LIST * Math.min(f.size, usual)) measured[i] = { ...f, size: usual, narrow: f.narrow * f.size / usual };
+        }
+    }
     const sizes = shareSizes(
-        seen.map(i => sourceFontSize(labels[i], opts.measure)),
+        seen.map(i => measured[i]?.size ?? sourceFontSize(labels[i], optsOf[i].measure)),
         seen.map(i => memory?.get(labels[i].key ?? '')?.size));
+    seen.forEach((i, k) => { if (stays[i]) sizes[k] = memory!.get(labels[i].key!)!.size; });
     const shared = labels.map(() => opts.minFont);
-    seen.forEach((i, k) => { shared[i] = clamp(sizes[k] * opts.fontScale); });
-    const aligns = labels.map((_, i) => opts.align === 'auto' ? sourceAlign(i, labels, opts.bounds) : opts.align);
-    const made = labels.map((l, i) => JSON.stringify([l.text, l.source, l.box, l.lineCount, l.lineHeight, !!l.fixed,
-        shared[i], aligns[i], opts.grow, opts.bounds, l.reach ?? null, l.shorter ?? null, l.beside, l.spare, l.plain]));
+    seen.forEach((i, k) => { shared[i] = measured[i] ? Math.max(4, sizes[k] * opts.fontScale) : clamp(sizes[k] * opts.fontScale); });
+    const aligns = labels.map((l, i) => opts.align === 'auto' ? (stays[i] ? memory!.get(l.key!)!.align : undefined) ?? sourceAlign(i, labels, opts.bounds, opts.pageScale) : opts.align);
     const tight = trimPads(labels);
     // A grown label must stay off every other label's place, not only off those beside it or under it.
-    const blocksFor = (i: number, plates?: LabelLayout[]): LabelBox[] => {
-        const out: LabelBox[] = [];
+    const blocksFor = (i: number, plates?: LabelLayout[]): LabelBlock[] => {
+        const out: LabelBlock[] = [];
         labels.forEach((m, j) => {
-            if (j === i || m.hidden || hit(labels[i].box, m.box)) return;
-            out.push(tight[j]);
-            if (plates) out.push(plates[j]);
+            if (j === i || m.hidden) return;
+            const touching = hit(labels[i].box, m.box);
+            if (touching && hit(shrunk(tight[i]), tight[j])) return;
+            out.push(touching ? { ...tight[j], touching } : tight[j]);
+            if (plates && !touching) out.push(plates[j]);
         });
         return out;
     };
+    const crossed = new Set<number>();
+    labels = labels.map((l, i) => {
+        if (!l.past || l.hidden || l.fixed || !measured[i]) return l;
+        const over = { ...l, ...l.past };
+        const [near, far] = [l, over].map(v => setNative(v, shared[i], measured[i]!.narrow, aligns[i], optsOf[i], blocksFor(i)));
+        if (!worthCrossing(near, far) && !(far && memory?.get(l.key ?? '')?.crossed)) return l;
+        crossed.add(i);
+        return over;
+    });
+    const own = labels.map((l, i) => JSON.stringify([l.text, l.source, l.lineCount, !!l.fixed, cuts?.[i].weight, opts.grow, opts.bounds, l.shorter ?? null, l.beside]));
+    const made = labels.map((l, i) => own[i] + JSON.stringify([l.box, l.lineHeight, shared[i], aligns[i], l.letters ?? null, l.reach ?? null, l.spare, l.plain]));
     // The trimmed box is taken only where the text sits in it just as it sits in the full one.
     const setOne = (i: number, l: LabelInput, plates?: LabelLayout[]): LabelLayout => {
-        const blocks = blocksFor(i, plates);
+        const blocks = blocksFor(i, plates), opts = optsOf[i];
+        const native = measured[i] && setNative(l, shared[i], measured[i]!.narrow, aligns[i], opts, blocks);
+        if (native) return native;
         const t = tight[i];
         if (t.width === l.box.width && t.height === l.box.height) return layoutOne(l, shared[i], aligns[i], opts, blocks);
         if (l.fixed) return layoutOne({ ...l, box: t }, shared[i], aligns[i], opts, blocks);
@@ -681,12 +1285,17 @@ export function layoutLabels(labels: LabelInput[], opts: LayoutOptions): LabelLa
         return small.width <= t.width + 0.5 && small.height <= t.height + 0.5 && small.fontSize >= full.fontSize - 0.01
             && small.lines.length === full.lines.length ? small : full;
     };
+    const held = new Set<number>();
     let out = labels.map((l, i): LabelLayout => {
         if (l.hidden) return { ...l.box, fontSize: shared[i], lines: [], align: aligns[i] };
         const was = memory?.get(l.key ?? '');
+        if (!was || was.own !== own[i]) return setOne(i, l);
+        const fits = inRoom(was.layout, l);
         // A neighbour that came or went changes the free room, and that alone is no reason to set the label anew.
-        if (was && was.made === made[i] && inRoom(was.layout, l)) return was.layout;
-        return setOne(i, l);
+        const now = fits && was.made === made[i] ? was.layout : setOne(i, l);
+        if (now !== was.layout && !(fits ? hardlyMoved : sameLayout)(was.layout, now)) return now;
+        held.add(i);
+        return was.layout;
     });
     if (opts.align === 'auto') {
         const first = out;
@@ -705,25 +1314,51 @@ export function layoutLabels(labels: LabelInput[], opts: LayoutOptions): LabelLa
         out = out.slice();
         out[i] = setOne(i, l, out);
     }
+    const share = (i: number) => out[i].fontSize / shared[i];
+    const setAgain = (i: number, limits: ListLimits) => {
+        if (held.has(i) && stays[i]) return;
+        const l = labels[i], even = setNative(l, shared[i], measured[i]!.narrow, aligns[i], optsOf[i], blocksFor(i, out), limits);
+        if (!even || even.cut || labels.some((m, j) => j !== i && !m.hidden && !hit(l.box, m.box) && hit(shrunk(even), out[j]))) return;
+        out = out.slice();
+        out[i] = even;
+    };
+    for (const rows of lists) {
+        const list = rows.filter(i => out[i].set && !out[i].cut);
+        // A row that went away leaves the others as they are.
+        if (list.length < 2 || list.every(i => held.has(i))) continue;
+        const broken = list.filter(i => out[i].lines.length > labels[i].letters!.length), whole = list.filter(i => !broken.includes(i));
+        // One row on two lines among single ones stands out more than smaller letters do.
+        if (whole.length >= broken.length) {
+            const smallest = Math.min(...whole.map(share));
+            for (const i of broken) setAgain(i, { rows: labels[i].letters!.length, least: HARDLY_SMALLER * smallest * shared[i] });
+        }
+        // A longer word takes the empty place beside it before its letters get smaller than those of its neighbours.
+        const usual = Math.max(median(list.map(share)), 0.9 * Math.max(...list.map(share)));
+        for (const i of list) if (share(i) < EVEN * usual) setAgain(i, { least: EVEN * usual * shared[i] });
+        // The others come down to a row that stays small, as far as that evens the list out and they still read well.
+        const smallest = Math.min(...list.map(share)), largest = Math.max(HARDLY_SMALLER, smallest / EVEN);
+        if (smallest >= HARDLY_SMALLER ** 2) for (const i of list) if (share(i) > largest) setAgain(i, { most: Math.max(nativeFloors(opts)[0], largest * shared[i]) });
+    }
     // When every plate has its place, so that nobody else moves. What was settled before stays.
     if (!opts.grow) labels.forEach((l, i) => {
-        if (l.hidden || l.fixed || !l.reach || out[i].tooLong || !standsOutside(out[i], l)) return;
-        const inside = setInside(l, out[i], shared[i], aligns[i], opts, blocksFor(i, out));
+        if (l.hidden || l.fixed || !l.reach || out[i].set || out[i].tooLong || !standsOutside(out[i], l)) return;
+        const inside = setInside(l, out[i], shared[i], aligns[i], optsOf[i], blocksFor(i, out));
         out = out.slice();
         out[i] = inside;
     });
     labels.forEach((l, i) => {
-        if (!l.plain || l.hidden || l.fixed || isRoomy(out[i], shared[i])) return;
-        const set = squeezeBeside(l, out[i], shared[i], aligns[i], opts, blocksFor(i, out));
+        if (!l.plain || l.hidden || l.fixed || out[i].set || isRoomy(out[i], shared[i])) return;
+        const set = squeezeBeside(l, out[i], shared[i], aligns[i], optsOf[i], blocksFor(i, out));
         const tight = set.cut || set.fontSize < LEAST_SHARE * shared[i];
         out = out.slice();
-        out[i] = (tight && setOver(i, labels, set, shared[i], opts, blocksFor(i, out))) || set;
+        out[i] = (tight && setOver(i, labels, set, shared[i], optsOf[i], blocksFor(i, out))) || set;
     });
+    if (cuts) out = out.map((o, i) => (o.weight === cuts[i].weight ? o : { ...o, weight: cuts[i].weight }));
     if (memory) {
         const next: LayoutMemory = new Map();
         seen.forEach((i, k) => {
             const key = labels[i].key;
-            if (key !== undefined) next.set(key, { size: sizes[k], made: made[i], layout: out[i] });
+            if (key !== undefined) next.set(key, { size: sizes[k], made: made[i], own: own[i], source: sources[i], align: opts.align === 'auto' ? aligns[i] : undefined, layout: out[i], crossed: crossed.has(i), plate: memory.get(key)?.layout === out[i] ? memory.get(key)!.plate : undefined });
         });
         // A label that is hidden for a moment comes back the way it was.
         for (const l of labels) {
@@ -842,7 +1477,7 @@ export function wordsToMark(rows: Ink[][], source: string): string[] {
 const SEEN_AS = 13;
 
 // The look with the colours the OCR worker found in the words. readAs: the colour the look gave when that text was read.
-export function inkedLook(look: LabelLook, rows: Ink[][] | undefined, source: string, readAs: Rgb | null = look.fg): LabelLook {
+export function inkedLook(look: LabelLook, rows: Ink[][] | undefined, source: string, readAs: Rgb | null = look.fg, letters?: SourceRow[]): LabelLook {
     const inks = look.fg && rows?.length ? sortInks(rows, source) : null;
     if (!inks || !look.fg) return look;
     const { main } = inks, isLight = (c: Rgb) => lum(c) >= lum(look.bg);
@@ -851,10 +1486,14 @@ export function inkedLook(look: LabelLook, rows: Ink[][] | undefined, source: st
     const accents = inks.accents.filter(a => isLight(a.colour) === isLight(main));
     const near = (c: Rgb) => inkDistance(look.fg!, c) < SEEN_AS;
     if (!near(main) && !(readAs && near(readAs)) && !accents.some(a => near(a.colour))) return look;
-    // A paler reading of the same hue is only blur.
-    if (!accents.length) return near(main) || hueDistance(main, look.fg) < OWN_HUE ? look : { ...look, fg: main };
+    // A paler reading of the same hue is only blur, except where wide lines show more colour that way.
+    const wide = !!letters?.length && letters.every(r => (r.stroke ?? 0) * (r.foot - r.top) >= WIDE_LINE) && colourfulness(main) > colourfulness(look.fg) + MORE_COLOUR;
+    if (!accents.length) return !wide && (near(main) || hueDistance(main, look.fg) < OWN_HUE) ? look : { ...look, fg: main };
     return { ...look, fg: main, accents };
 }
+
+const WIDE_LINE = 2;
+const MORE_COLOUR = 2;
 
 // A piece of a drawn row, where accent is the index of the one it belongs to.
 export interface InkPart {
@@ -1141,6 +1780,11 @@ const PANEL_SPREAD = 1.4;
 const SCENE_SPREAD = 2;
 const PASSES = 3;
 const LOST = 2.5;
+// Text the game itself made faint stays that way, but not under this.
+const FAINT_READS = 2.5;
+const DARK_READS = 1.8;
+const PLATE_GROUND = 0.25;
+const SAME_GROUND = 1.6;
 const SMALL_ROWS = 2.5;
 const LEAK = 52;
 const SMALL_PLAY = 8;
@@ -1221,8 +1865,15 @@ export interface LabelSpot {
     glass: string;   // the picture behind it, blurred, or empty without a plate
 }
 
+// A plate goes on with the ground of the text, so there has to be some of that ground under it.
+function standsOnGround(rgb: ArrayLike<number>, bg: Rgb): boolean {
+    let cells = 0;
+    for (let i = 0; i < rgb.length; i += 3) if ([0, 1, 2].every(c => Math.abs(rgb[i + c] - bg[c]) <= REACH_SAME)) cells++;
+    return cells * 3 >= PLATE_GROUND * rgb.length;
+}
+
 // Grey text gives way before the glass, under light coloured text the glass goes first. null where dark text runs off its panel and only a plate helps.
-export function labelSpot(look: LabelLook, backdrop: Backdrop, box: LabelBox, style: LabelStyle, angle = 0): LabelSpot | null {
+export function labelSpot(look: LabelLook, backdrop: Backdrop, box: LabelBox, style: LabelStyle, angle = 0, inPlace = false): LabelSpot | null {
     const { w, h, rgb } = cutBackdrop(backdrop, box, angle);
     const bare = style === 'none';
     let light = textIsLight(look);
@@ -1243,17 +1894,24 @@ export function labelSpot(look: LabelLook, backdrop: Backdrop, box: LabelBox, st
     const { plate, text: onPlate } = solidPaint(look);
     let text: Rgb = calm && look.fg ? [...look.fg] : onPlate;
     const ownColours = light;
+    // On an even ground bare text may stay as faint as the game made it, down to the least that still reads.
+    const own = bare && calm && look.fg ? contrast(lightness(...look.fg), lightness(...look.bg)) : READS;
+    const reads = Math.min(READS, Math.max(FAINT_READS, own));
+    // What lies around a small plate does not matter to letters that stand where the game had its own.
+    const under = lightness(...(look.filled ?? look.bg));
+    const staysDark = bare && (calm || inPlace) && !!look.fg && contrast(0, under) >= DARK_READS && contrast(under, lightness(...look.bg)) < SAME_GROUND;
     // Dark letters get no glow, so where the ground is too dark for them they turn white and take the shadow.
-    if (bare && !light && (look.flat || look.reach) && contrast(0, low) < LOST && contrast(0, lightness(...look.bg)) >= READS) return null;
-    if (bare && !light && (contrast(0, low) < LOST || (contrast(0, low) < PASSES && contrast(1, high) > contrast(0, low)))) {
+    if (bare && !light && !staysDark && (look.flat || look.reach) && contrast(0, low) < LOST && contrast(0, lightness(...look.bg)) >= READS && standsOnGround(rgb, look.bg)) return null;
+    if (bare && !light && !staysDark && (contrast(0, low) < LOST || (contrast(0, low) < PASSES && contrast(1, high) > contrast(0, low)))) {
         light = true;
         text = [255, 255, 255];
     }
-    const worst = light ? high : low;
+    // The rest of the label's box may be darker than the plate its letters stand on.
+    const worst = light ? high : staysDark && inPlace ? Math.max(low, under) : low;
     // Where the letters had to change sides, colours made for the other side would not read.
     const isColoured = (c: Rgb) => light === ownColours && colourfulness(c) >= COLOURED;
     // A colour need not stand out more than the game lets it.
-    const enough = (c: Rgb) => (light && isColoured(c) ? Math.max(COLOUR_READS, Math.min(READS, contrast(lightness(...c), lightness(...look.bg)))) : READS);
+    const enough = (c: Rgb) => (light && isColoured(c) ? Math.max(Math.min(COLOUR_READS, reads), Math.min(READS, contrast(lightness(...c), lightness(...look.bg)))) : reads);
     if (light && !bare && look.fg) {
         const colours = [look.fg, ...(look.accents ?? []).map(a => a.colour)].filter(isColoured).map(c => ({ ink: lightness(...c), enough: enough(c) }));
         for (let i = 0; colours.length && i < rgb.length; i += 3) {
@@ -1262,14 +1920,14 @@ export function labelSpot(look: LabelLook, backdrop: Backdrop, box: LabelBox, st
             for (let c = 0; c < 3; c++) rgb[i + c] *= tone;
         }
     }
-    const ground = groundRange(rgb)[light ? 1 : 0];
+    const ground = light ? groundRange(rgb)[1] : staysDark && inPlace ? worst : groundRange(rgb)[0];
     const against = calm ? ground : light ? Math.min(ground, MIDDLE_GROUND) : Math.max(ground, MIDDLE_GROUND);
     const floor = calm && !bare ? against : against * GROUND_FLOOR;
     // Passing on this ground means BARE_READS on the real one.
     const darkest = bare ? Math.max(floor, BARE_READS * (against + 0.05) / PASSES - 0.05) : floor;
     const readable = (c: Rgb): Rgb => {
         if (isColoured(c)) return readableHue(c, light, against, darkest, enough(c), bare ? COLOUR_LIFT_BARE : COLOUR_LIFT);
-        for (let n = 0; n < (calm ? 20 : 4) && contrast(lightness(...c), worst) < READS; n++) c = c.map(v => (light ? v + (255 - v) * 0.1 : v * 0.9)) as Rgb;
+        for (let n = 0; n < (calm ? 20 : 4) && contrast(lightness(...c), worst) < reads; n++) c = c.map(v => (light ? v + (255 - v) * 0.1 : v * 0.9)) as Rgb;
         return c;
     };
     const inkEnough = look.fg ? enough(look.fg) : READS;
@@ -1394,15 +2052,55 @@ const ERASE_STEP = 34;
 const ERASE_CONTEXT = 8;
 const GROUND_WEIGHT = 0.5;
 const TIGHT_SHARE = 0.3;
+const PLATE_SHARE = 0.15;
+const SAME_AS_TEXT = 1.6;
+const LARGE_ROW = 48;
+const BESIDE_WEIGHT = 0.1;
+const RULE_SHARE = 0.6;
+const RULE_PLAY = 35;
+const OUTLINE_PAST = 4;
+const OUTLINE_SHARE = 0.1;
+const OUTLINE_STEP = 10;
+// From this share on, what lies next to the letters is one even ground.
+const GOES_ON = 0.8;
 
-// Paints over the letters in a rect with what is around them. Only those pixels are written to `out`, a frame of the same size.
+// The colour along the edge of a rect. What was measured for the ground of thick or outlined letters is mixed with theirs.
+function edgeGround(rgba: Uint8ClampedArray | Uint8Array, frameWidth: number, x0: number, y0: number, x1: number, y1: number, { bg, fg }: LabelLook): Rgb {
+    if (!fg) return bg;
+    // Outlined letters filled with the colour of their plate have none of their own to leave out.
+    const sameAsText = contrast(lightness(...fg), lightness(...bg)) < SAME_AS_TEXT;
+    const bins = new Map<number, number[]>();
+    for (let y = y0; y < y1; y++) {
+        for (let x = x0, i = (y * frameWidth + x0) * 4; x < x1; x++, i += 4) {
+            if (y >= y0 + 2 && y < y1 - 2 && x >= x0 + 2 && x < x1 - 2) continue;
+            const r = rgba[i], g = rgba[i + 1], b = rgba[i + 2];
+            if (!sameAsText && (r - fg[0]) ** 2 + (g - fg[1]) ** 2 + (b - fg[2]) ** 2 < (r - bg[0]) ** 2 + (g - bg[1]) ** 2 + (b - bg[2]) ** 2) continue;
+            const key = (r >> 4 << 8) | (g >> 4 << 4) | (b >> 4), bin = bins.get(key);
+            if (!bin) bins.set(key, [1, r, g, b]);
+            else [1, r, g, b].forEach((v, c) => { bin[c] += v; });
+        }
+    }
+    const most = [...bins.values()].reduce((a, b) => (b[0] > a[0] ? b : a), [0, 0, 0, 0]);
+    const edge: Rgb = [most[1] / most[0], most[2] / most[0], most[3] / most[0]];
+    // An outline is far from any ground.
+    return most[0] && Math.max(...edge.map((v, c) => Math.abs(v - bg[c]))) < FAR ? edge : bg;
+}
+
+// The pixels a wiped text takes, by their place in the frame, and what is painted there instead.
+export interface Wiped {
+    at: number[];
+    rgba: Uint8ClampedArray;
+    mean: Rgb | null;  // of the paint inside the text's own rect
+}
+
+// Finds the letters in a rect and paints them over with what is around them. The frame itself stays as it is.
 export function eraseText(rgba: Uint8ClampedArray | Uint8Array, frameWidth: number, frameHeight: number,
                           rect: { left: number; top: number; right: number; bottom: number }, lineCount: number, look: LabelLook,
-                          out: Uint8ClampedArray, angle = 0): void {
+                          angle = 0, rows?: { top: number; foot: number }[]): Wiped {
     const scale = Math.max(1, frameWidth / 1280);
     const line = Math.min((rect.bottom - rect.top) / Math.max(1, lineCount), rect.right - rect.left, 72 * scale);
     const clamp = (v: number, low: number, high: number) => Math.round(Math.max(low * scale, Math.min(high * scale, v)));
-    const sideways = clamp(line * 0.35, 6, 16) + ERASE_CONTEXT, upright = clamp(line * 0.15, 4, 8) + ERASE_CONTEXT;
+    const sideways = clamp(line * 0.35, 6, 16) + ERASE_CONTEXT, upright = clamp(line * 0.15, Math.min(4, Math.max(2, 0.25 * line / scale)), 8) + ERASE_CONTEXT;
     const around = turnedRect({ left: rect.left - sideways, top: rect.top - upright, right: rect.right + sideways, bottom: rect.bottom + upright }, angle);
     const left = Math.max(0, Math.floor(around.left)), right = Math.min(frameWidth, Math.ceil(around.right));
     const top = Math.max(0, Math.floor(around.top)), bottom = Math.min(frameHeight, Math.ceil(around.bottom));
@@ -1439,6 +2137,25 @@ export function eraseText(rgba: Uint8ClampedArray | Uint8Array, frameWidth: numb
     for (let y = 0; y < h; y++) {
         for (let x = 0; x < w; x++) if (beyond(x, y, sideways - ERASE_CONTEXT, upright - ERASE_CONTEXT)) drop(x, y);
     }
+    // Letters as big as a title reach the edge of their rect themselves.
+    const large = line > LARGE_ROW * scale;
+    // A long line above or under the letters is the edge of a button or a rule, and it stays.
+    const x0 = Math.max(0, Math.floor(rect.left)), x1 = Math.min(frameWidth, Math.ceil(rect.right));
+    const y0 = Math.max(0, Math.floor(rect.top)), y1 = Math.min(frameHeight, Math.ceil(rect.bottom));
+    const kept = new Uint8Array(w * h);
+    if (rows?.length && !large && x1 - x0 > 2 * line) for (let y = 0; y < h; y++) {
+        if (rows.some(r => y + top > r.top - 1.5 && y + top < r.foot + 0.5)) continue;
+        const inked: number[] = [];
+        for (let k = y * w + x0 - left; k < y * w + x1 - left; k++) if (ink[k]) inked.push(k);
+        const mean = inked.reduce((sum, k) => sum + grey[k], 0) / Math.max(1, inked.length), isRule = (k: number) => !!ink[k] && Math.abs(grey[k] - mean) < RULE_PLAY;
+        const goesOn = isRule(y * w + Math.max(0, x0 - left - 3)) && isRule(y * w + Math.min(w - 1, x1 - left + 2));
+        if (!goesOn || inked.filter(isRule).length < RULE_SHARE * (x1 - x0)) continue;
+        for (let k = y * w; k < y * w + w; k++) if (isRule(k)) kept[k] = 1;
+    }
+    for (let k = 0; k < kept.length; k++) if (kept[k]) {
+        ink[k] = 0;
+        scenery.push(k);
+    }
     for (let n = 0; n < scenery.length; n++) {
         const k = scenery[n], x = k % w, y = (k - x) / w;
         drop(x - 1, y);
@@ -1452,59 +2169,82 @@ export function eraseText(rgba: Uint8ClampedArray | Uint8Array, frameWidth: numb
     for (const k of scenery) edges[k] = 1;
     const apart = grow(edges, w, h, clamp(line / 11, 2, 5));
     // Between tight letters on a small panel hardly a free pixel is left, so those of its colour count as well.
-    const isGround = (i: number) => Math.max(Math.abs(rgba[i] - bg[0]), Math.abs(rgba[i + 1] - bg[1]), Math.abs(rgba[i + 2] - bg[2])) <= TIGHT;
-    let free = 0, ground = 0, all = 0;
+    const plate = large ? bg : edgeGround(rgba, frameWidth, x0, y0, x1, y1, look);
+    const isLike = (i: number, c: Rgb) => Math.max(Math.abs(rgba[i] - c[0]), Math.abs(rgba[i + 1] - c[1]), Math.abs(rgba[i + 2] - c[2])) <= TIGHT;
+    const isGround = (i: number) => isLike(i, plate);
+    let free = 0, ground = 0, all = 0, past = 0, goesOn = 0;
+    const beyondIt: Rgb = [0, 0, 0];
     for (let y = 0; y < h; y++) {
         for (let x = 0, i = ((y + top) * frameWidth + left) * 4; x < w; x++, i += 4) {
+            if (!letters[y * w + x] && !apart[y * w + x] && !beyond(x, y, OUTLINE_PAST * scale, OUTLINE_PAST * scale)) {
+                past++;
+                if (isGround(i)) goesOn++;
+                for (let c = 0; c < 3; c++) beyondIt[c] += rgba[i + c];
+            }
             if (outside(x, y)) continue;
             all++;
             if (!letters[y * w + x]) free++;
             if (isGround(i)) ground++;
         }
     }
-    const tight = free < all * TIGHT_SHARE && ground > all * TIGHT_SHARE;
+    // Light letters keep a dark outline off their ground, and it ends with them.
+    const real = beyondIt.map(v => v / Math.max(1, past)) as Rgb;
+    const outline = goesOn < past * OUTLINE_SHARE && !!fg && lum(real) + OUTLINE_STEP < lum(fg)
+        && (lum(plate) + OUTLINE_STEP < lum(real) || Math.max(...real.map((v, c) => Math.abs(v - bg[c]))) <= TIGHT);
+    const tight = !outline && free < all * TIGHT_SHARE && ground > all * (large ? TIGHT_SHARE : PLATE_SHARE);
+    // What lies past the edge of a narrow panel must not run into the hole.
+    const known = outline ? real : tight || goesOn > past * GOES_ON ? plate : null;
     const rgb = new Float32Array(w * h * 3), weight = new Float32Array(w * h);
     for (let y = 0; y < h; y++) {
         for (let x = 0, i = ((y + top) * frameWidth + left) * 4; x < w; x++, i += 4) {
             const k = y * w + x;
-            weight[k] = tight && letters[k] && isGround(i) ? GROUND_WEIGHT : letters[k] || apart[k] ? 0 : 1;
+            weight[k] = tight && letters[k] && isGround(i) ? GROUND_WEIGHT : letters[k] ? 0 : known && isLike(i, known) ? 1 : apart[k] ? 0 : known ? BESIDE_WEIGHT : 1;
             rgb[k * 3] = rgba[i];
             rgb[k * 3 + 1] = rgba[i + 1];
             rgb[k * 3 + 2] = rgba[i + 2];
         }
     }
     fillHoles(rgb, weight, w, h);
+    const sum: Rgb = [0, 0, 0], at: number[] = [], paint: number[] = [];
+    let painted = 0;
     for (let y = 0; y < h; y++) {
-        for (let x = 0, i = ((y + top) * frameWidth + left) * 4; x < w; x++, i += 4) {
+        for (let x = 0; x < w; x++) {
             const k = y * w + x;
-            if (!letters[k]) continue;
-            for (let c = 0; c < 3; c++) out[i + c] = rgb[k * 3 + c];
-            out[i + 3] = 255;
+            if (!letters[k] || kept[k]) continue;
+            at.push((y + top) * frameWidth + left + x);
+            paint.push(rgb[k * 3], rgb[k * 3 + 1], rgb[k * 3 + 2], 255);
+            if (outside(x, y)) continue;
+            painted++;
+            for (let c = 0; c < 3; c++) sum[c] += rgb[k * 3 + c];
         }
     }
+    return { at, rgba: Uint8ClampedArray.from(paint), mean: painted ? sum.map(v => v / painted) as Rgb : null };
+}
+
+export function paintWiped(rgba: Uint8ClampedArray, { at, rgba: paint }: Wiped): void {
+    const to = new Uint32Array(rgba.buffer), from = new Uint32Array(paint.buffer);
+    at.forEach((k, n) => { to[k] = from[n]; });
 }
 
 const DARK_GROUND = 130;
 const STROKE_STEP = 60;
 
 // The colour of strokes that stand out light from a dark ground: no dark text has those, however much of it lies on a bright one.
-export function lightStrokes(rgba: Uint8ClampedArray | Uint8Array, clean: Uint8ClampedArray, frameWidth: number, frameHeight: number,
+export function lightStrokes(rgba: Uint8ClampedArray | Uint8Array, wiped: Wiped, frameWidth: number,
                              rect: { left: number; top: number; right: number; bottom: number }, bg: Rgb): Rgb | null {
     if (lum(bg) >= DARK_GROUND) return null;
     const strokes: { step: number; at: number }[] = [];
     let erased = 0, onDark = 0;
-    for (let y = Math.max(0, Math.floor(rect.top)); y < Math.min(frameHeight, rect.bottom); y++) {
-        for (let x = Math.max(0, Math.floor(rect.left)); x < Math.min(frameWidth, rect.right); x++) {
-            const at = (y * frameWidth + x) * 4;
-            if (!clean[at + 3]) continue;
-            erased++;
-            const ground = lum([clean[at], clean[at + 1], clean[at + 2]]);
-            if (ground >= DARK_GROUND) continue;
-            onDark++;
-            const step = lum([rgba[at], rgba[at + 1], rgba[at + 2]]) - ground;
-            if (step > STROKE_STEP) strokes.push({ step, at });
-        }
-    }
+    wiped.at.forEach((k, n) => {
+        const x = k % frameWidth, y = (k - x) / frameWidth, at = k * 4;
+        if (x < Math.floor(rect.left) || x >= rect.right || y < Math.floor(rect.top) || y >= rect.bottom) return;
+        erased++;
+        const ground = lum([wiped.rgba[n * 4], wiped.rgba[n * 4 + 1], wiped.rgba[n * 4 + 2]]);
+        if (ground >= DARK_GROUND) return;
+        onDark++;
+        const step = lum([rgba[at], rgba[at + 1], rgba[at + 2]]) - ground;
+        if (step > STROKE_STEP) strokes.push({ step, at });
+    });
     if (erased < 60 || onDark < erased * 0.15 || strokes.length < onDark * 0.11) return null;
     // The middle of a stroke, not its blurred rim.
     const core = strokes.sort((a, b) => b.step - a.step).slice(0, Math.ceil(strokes.length / 4));
@@ -1535,6 +2275,7 @@ const REACH_NEAR = 60;
 const REACH_SHARE = 0.78;
 const REACH_SKIP_MIN = 6;
 const REACH_SKIP_MAX = 20;
+const REACH_ROWS = 8;
 
 // How far the background of the text in a rect goes on beside and under it. The capture helper does the same for live labels.
 function sampleReach(rgba: Uint8ClampedArray | Uint8Array, frameWidth: number, frameHeight: number,
@@ -1568,9 +2309,11 @@ function sampleReach(rgba: Uint8ClampedArray | Uint8Array, frameWidth: number, f
         return wall >= 0 ? wall : limit;
     };
     const skip = Math.max(REACH_SKIP_MIN, Math.min(REACH_SKIP_MAX, Math.floor(h / 2)));
+    // A short word in a list looks as far as the long ones do.
+    const most = Math.max(w + 32, REACH_ROWS * h);
     return {
-        left: run(x0 - 1, y0, -1, 0, 0, 1, h, Math.min(w + 32, x0), skip),
-        right: run(x1, y0, 1, 0, 0, 1, h, Math.min(w + 32, frameWidth - x1), skip),
+        left: run(x0 - 1, y0, -1, 0, 0, 1, h, Math.min(most, x0), skip),
+        right: run(x1, y0, 1, 0, 0, 1, h, Math.min(most, frameWidth - x1), skip),
         down: run(x0, y1, 0, 1, 1, 0, w, Math.min(2 * h, 200, frameHeight - y1), 0),
     };
 }
@@ -1718,6 +2461,30 @@ function textColour(rgba: Uint8ClampedArray | Uint8Array, frameWidth: number, fr
 }
 
 // Background and text colour inside a rect of an RGBA frame.
+// Heavy letters fill half of their box, and then its middle tone is neither letter nor ground. The rim of the box is right when more pixels have its tone.
+function groundOf(rgba: Uint8ClampedArray | Uint8Array, frameWidth: number, x0: number, y0: number, x1: number, y1: number, step: number, middle: Rgb): Rgb {
+    const rim: number[][] = [[], [], []];
+    const each = (visit: (i: number, onRim: boolean) => void) => {
+        for (let y = y0; y < y1; y += step) {
+            const edge = y < y0 + 2 || y >= y1 - 2;
+            for (let x = x0; x < x1; x += step) visit((y * frameWidth + x) * 4, edge || x < x0 + 2 || x >= x1 - 2);
+        }
+    };
+    each((i, onRim) => { if (onRim) for (let c = 0; c < 3; c++) rim[c].push(rgba[i + c]); });
+    const around = rim.map(v => v.sort((a, b) => a - b)[v.length >> 1]) as Rgb;
+    const off = (i: number, c: Rgb) => Math.max(Math.abs(rgba[i] - c[0]), Math.abs(rgba[i + 1] - c[1]), Math.abs(rgba[i + 2] - c[2]));
+    if (Math.max(...around.map((v, c) => Math.abs(v - middle[c]))) <= 12) return middle;
+    let total = 0, even = 0, asRim = 0, asMiddle = 0;
+    each((i, onRim) => {
+        total++;
+        if (off(i, middle) <= 24) asMiddle++;
+        if (off(i, around) > 24) return;
+        asRim++;
+        if (onRim) even++;
+    });
+    return even >= 0.5 * rim[0].length && asRim > Math.max(0.2 * total, asMiddle) ? around : middle;
+}
+
 export function sampleLook(rgba: Uint8ClampedArray | Uint8Array, frameWidth: number, frameHeight: number,
                            rect: { left: number; top: number; right: number; bottom: number }): LabelLook | null {
     const x0 = Math.max(0, Math.floor(rect.left)), y0 = Math.max(0, Math.floor(rect.top));
@@ -1743,7 +2510,7 @@ export function sampleLook(rgba: Uint8ClampedArray | Uint8Array, frameWidth: num
         }
         return 255;
     };
-    const bg: Rgb = [median(hist[0]), median(hist[1]), median(hist[2])];
+    const bg = groundOf(rgba, frameWidth, x0, y0, x1, y1, step, [median(hist[0]), median(hist[1]), median(hist[2])]);
     const bgLum = lum(bg);
 
     const MAXD = LOOK_BINS;

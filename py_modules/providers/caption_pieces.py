@@ -5,7 +5,7 @@ import re
 from statistics import median
 from typing import Dict, List, Optional
 
-from providers.caption_pixels import Caption, Frame, ink_distance, word_inks
+from providers.caption_pixels import Caption, Frame, ink_distance, row_letters, word_inks
 
 BEFORE, AFTER = -1, 1
 _SIDES = ((BEFORE, "before"), (AFTER, "after"))
@@ -212,6 +212,12 @@ class _Look:
     @property
     def is_word(self) -> bool:
         return self.text.strip(":") in _LETTER_WORDS.get(self.language, "")
+
+
+def _is_icon(box, height) -> bool:
+    """Something about as big as a letter and as wide as tall, not the wall of a panel."""
+    wide, high = (box[2] - box[0]) / height, (box[3] - box[1]) / height
+    return .5 <= wide <= 2 and .5 <= high <= 1.9 and .5 < wide / high < 2
 
 
 def _drawn(look: _Look) -> Optional[str]:
@@ -434,6 +440,11 @@ class _Page:
             if not named and (max(to_left, to_right) < .75 * height or max(to_left, to_right) < 1.5 * min(to_left, to_right)):
                 continue
             cuts.append(i if named or to_left >= to_right else i + 1)
+        caption = self._caption(words)
+        for i in range(1, len(words)):
+            left, right = words[i - 1], words[i]
+            if not left.kind and not right.kind and min(_letters(words[:i]), _letters(words[i:])) >= 2 and caption.parted(left.box[2], right.box[0]):
+                cuts.append(i)
         edges = sorted({0, *cuts, len(words)})
         return [words[a:b] for a, b in zip(edges, edges[1:])]
 
@@ -511,8 +522,13 @@ class _Page:
                 if taken or max(y1 - y0, x1 - x0) >= .5 * caption.height:
                     free = thing["gap"] + thing["over"]
             if not taken:
-                if free is not None and free <= 1.1 * caption.height:
+                if free is not None:
                     piece.sides[side] = {"gap": free}
+                    if _is_icon(thing["box"], caption.height):
+                        piece.sides[side]["icon"] = True
+                    past = free if thing["clear"] else caption.clear_beside(side)
+                    if past is None or past > free + 1:
+                        piece.sides[side]["past"] = past
                 continue
             box = _bounds(taken.words)
             room = left - box[2] if side == BEFORE else box[0] - right
@@ -614,7 +630,8 @@ class _Page:
         line = self.lines[index]
         words = [_Word(w["text"], [x, y, x + width, y + height], w["spaced"]) for w in line["words"] for x, y, width, height in (w["box"],)]
         return {"text": line["text"], "box": self._plain_box(index) if words else None, "cut": False,
-                "inks": _inks(self.frame, words) if words and abs(line["angle"]) <= 3 else []}
+                "inks": _inks(self.frame, words) if words and abs(line["angle"]) <= 3 else [],
+                "letters": row_letters(self.frame, [w.box for w in words], line["text"]) if words and abs(line["angle"]) <= 3 else None}
 
     def _plain_words(self, index):
         if index not in self._plain:
@@ -758,5 +775,6 @@ class CaptionReader:
                 out.append([page.whole_line(i)])
             else:
                 out.append([{"text": p.text, "box": p.box, "cut": len(p.words) < p.whole, "inks": _inks(page.frame, p.words),
+                             "letters": row_letters(page.frame, [w.box for w in p.words], p.text),
                              **{name: p.sides[side] for side, name in _SIDES if side in p.sides}} for p in parts])
         return out

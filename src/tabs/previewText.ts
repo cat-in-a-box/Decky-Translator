@@ -146,7 +146,9 @@ const TAKE_ALL: Record<string, [string, string]> = {
 };
 
 type Rect = TextRegion['rect'];
-type Line = { text: string; rect: Rect; said: string; lineCount?: number };
+// Left, top, right and foot of the letters in one row and how much they cover, as the text recognition measures them.
+type Row = [number, number, number, number, number];
+type Line = { text: string; rect: Rect; rows: Row[]; said: string; lineCount?: number };
 const rect = (left: number, top: number, right: number, bottom: number): Rect => ({ left, top, right, bottom });
 
 // A translation split the way the source sat on two rows of the screen: the last word apart, or two halves.
@@ -165,11 +167,11 @@ function linesOf(frame: PreviewFrame, lang: string): Line[] {
     if (frame === 'witcher') {
         const [quest, place, task, line] = WITCHER[lang] ?? WITCHER.en;
         return [
-            { text: 'QUEST AKTUALISIERT!', rect: rect(43, 391, 199, 407), said: quest },
-            { text: 'KAER MORHEN', rect: rect(42, 421, 227, 448), said: place },
-            { text: 'KAER MORHEN', rect: rect(1134, 237, 1200, 247), said: place },
-            { text: 'Lauf mit Ciri die Mauern zum unteren\nBurghof entlang.', rect: rect(1088, 261, 1246, 290), said: task, lineCount: 2 },
-            { text: 'Ciri: Ich bin zuerst unten!', rect: rect(547, 590, 698, 605), said: line },
+            { text: 'QUEST AKTUALISIERT!', rect: rect(43, 391, 199, 407), rows: [[43, 392, 200, 406, 2.96]], said: quest },
+            { text: 'KAER MORHEN', rect: rect(42, 421, 227, 448), rows: [[44, 422, 227, 447, 2.2]], said: place },
+            { text: 'KAER MORHEN', rect: rect(1134, 237, 1200, 247), rows: [[1134, 237, 1201.2, 246, 2.56]], said: place },
+            { text: 'Lauf mit Ciri die Mauern zum unteren\nBurghof entlang.', rect: rect(1088, 261, 1246, 290), rows: [[1088.9, 262, 1246, 272, 5.05], [1132, 277.9, 1202.2, 287, 2.64]], said: task, lineCount: 2 },
+            { text: 'Ciri: Ich bin zuerst unten!', rect: rect(547, 590, 698, 605), rows: [[549, 590.6, 698, 602.6, 0]], said: line },
         ];
     }
     if (frame === 'witcherPl') {
@@ -177,34 +179,39 @@ function linesOf(frame: PreviewFrame, lang: string): Line[] {
         const [title1, title2] = lastApart(title.toLocaleUpperCase(lang));
         const [goal1, goal2] = halves(goal);
         return [
-            { text: 'POSZUKIWANIA: RYNSZTUNEK SZKOŁY', rect: rect(1034, 283, 1254, 293), said: title1 },
-            { text: 'GRYFA', rect: rect(1124, 299, 1166, 309), said: title2 },
-            { text: 'Znajdź wszystkie schematy rynsztunku', rect: rect(1039, 333, 1245, 346), said: goal1 },
-            { text: 'wiedźmińskiej szkoły cechu gryfa. 5/6', rect: rect(1045, 352, 1245, 366), said: goal2 },
-            { text: 'Przeszukaj warownię baroneta.', rect: rect(1059, 378, 1226, 392), said: next },
-            { text: 'Broń stalowa', rect: rect(1096, 601, 1165, 613), said: steel },
-            { text: 'Szybki atak', rect: rect(1085, 624, 1141, 637), said: fast },
-            { text: 'Silny atak', rect: rect(1093, 653, 1141, 665), said: strong },
-            { text: 'Lewy Shift', rect: rect(1177, 654, 1227, 666), said: lang === 'pl' ? 'Lewy Shift' : 'Left Shift' },
-            { text: 'Unik Alt', rect: rect(1120, 681, 1161, 692), said: `${dodge} Alt` },
-            { text: 'Rzuć Znak Q', rect: rect(1093, 707, 1156, 719), said: `${sign} Q` },
-            { text: 'Obrażenia krytyczne 1408', rect: rect(478, 307, 622, 321), said: `${crit} 1408` },
+            { text: 'POSZUKIWANIA: RYNSZTUNEK SZKOŁY', rect: rect(1034, 283, 1254, 293), rows: [[1034.9, 283, 1253, 294, 6.18]], said: title1 },
+            { text: 'GRYFA', rect: rect(1124, 299, 1166, 309), rows: [[1125.7, 299, 1162.2, 310, 1.02]], said: title2 },
+            { text: 'Znajdź wszystkie schematy rynsztunku', rect: rect(1039, 333, 1245, 346), rows: [[1040, 332, 1246, 344, 4.91]], said: goal1 },
+            { text: 'wiedźmińskiej szkoły cechu gryfa. 5/6', rect: rect(1045, 352, 1245, 366), rows: [[1042, 352, 1244, 364, 4.83]], said: goal2 },
+            { text: 'Przeszukaj warownię baroneta.', rect: rect(1059, 378, 1226, 392), rows: [[1059, 376.6, 1222, 388.6, 0]], said: next },
+            { text: 'Broń stalowa', rect: rect(1096, 601, 1165, 613), rows: [[1097, 601.9, 1166, 612.3, 1.88]], said: steel },
+            { text: 'Szybki atak', rect: rect(1085, 624, 1141, 637), rows: [[1087, 625.7, 1141.2, 635, 1.72]], said: fast },
+            { text: 'Silny atak', rect: rect(1093, 653, 1141, 665), rows: [[1095, 653, 1142, 663, 1.49]], said: strong },
+            { text: 'Lewy Shift', rect: rect(1177, 654, 1227, 666), rows: [[1178, 654, 1225, 663.3, 1.49]], said: lang === 'pl' ? 'Lewy Shift' : 'Left Shift' },
+            { text: 'Unik Alt', rect: rect(1120, 681, 1161, 692), rows: [[1121, 680.9, 1161, 690, 0]], said: `${dodge} Alt` },
+            { text: 'Rzuć Znak Q', rect: rect(1093, 707, 1156, 719), rows: [[1093, 708, 1157, 718, 1.83]], said: `${sign} Q` },
+            { text: 'Obrażenia krytyczne 1408', rect: rect(478, 307, 622, 321), rows: [[478.8, 304, 622, 318, 3.17]], said: `${crit} 1408` },
         ];
     }
     if (frame === 'takeAll') {
         const [full, shorter] = TAKE_ALL[lang] ?? TAKE_ALL.en;
         return [
-            { text: 'Взять все', rect: rect(618, 357, 660, 365), said: full },
-            { text: 'Взять все', rect: rect(618, 432, 660, 440), said: shorter },
+            { text: 'Взять все', rect: rect(618, 357, 660, 365), rows: [[619, 357, 664, 364, 2.03]], said: full },
+            { text: 'Взять все', rect: rect(618, 432, 660, 440), rows: [[619.8, 432, 664, 439, 2.05]], said: shorter },
         ];
     }
     const [name, line] = ANIMAL_CROSSING[lang] ?? ANIMAL_CROSSING.en;
     return [
-        { text: '너굴', rect: rect(273, 471, 320, 495), said: name },
-        { text: '이게 기능이 적고 단순해서\n어쩌면 사용하기 더', rect: rect(278, 519, 680, 615), said: line, lineCount: 2 },
+        { text: '너굴', rect: rect(273, 471, 320, 495), rows: [[275, 472.8, 318.3, 496, 0.59]], said: name },
+        { text: '이게 기능이 적고 단순해서\n어쩌면 사용하기 더', rect: rect(278, 519, 680, 615), rows: [[283, 521, 681, 556, 3.63], [283, 578, 568, 614, 2.61]], said: line, lineCount: 2 },
     ];
 }
 
 // The frame's text as OCR hands it over, one region a line, each with its translation.
 export const frameText = (frame: PreviewFrame, lang: string): TextRegion[] =>
-    linesOf(frame, lang).map(({ said, ...line }) => ({ ...line, isDialog: false, translatedText: said }));
+    linesOf(frame, lang).map(({ said, rows, ...line }) => ({
+        ...line, isDialog: false, translatedText: said,
+        letters: rows.map(([left, top, right, foot, ink], i) => ({
+            text: line.text.split('\n')[i], left: left - line.rect.left, top: top - line.rect.top, right: right - line.rect.left, foot: foot - line.rect.top, ink,
+        })),
+    }));

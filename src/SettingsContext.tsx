@@ -6,6 +6,7 @@ import { InputMode, CustomBinding, actionButtons, shortcutButtons, quickToggleBu
 import type { ControlKeys } from './StatusTab';
 import { MIN_LABEL_OPACITY } from './LabelLook';
 import type { LabelStyle } from './LabelLook';
+import type { FontStyleOption } from './fonts';
 import { logger } from './Logger';
 
 // A style this version does not have falls back to the first one.
@@ -52,7 +53,7 @@ export interface Settings {
     groupingPower: number; // Text grouping aggressiveness (0.25 normal - 1.0 huge)
     translatedTextAlignment: 'auto' | 'left' | 'right' | 'center' | 'justify';
     translatedTextFontFamily: string;
-    translatedTextFontStyle: 'normal' | 'bold' | 'italic' | 'bolditalic';
+    translatedTextFontStyle: FontStyleOption;
     hideIdenticalTranslations: boolean;
     allowLabelGrowth: boolean;
     shorterTranslations: boolean; // Ask for another translation when one does not fit its place
@@ -110,7 +111,7 @@ const initialSettings: Settings = {
     groupingPower: 0.25,
     translatedTextAlignment: 'auto',
     translatedTextFontFamily: '',
-    translatedTextFontStyle: 'normal',
+    translatedTextFontStyle: 'auto',
     hideIdenticalTranslations: false,
     allowLabelGrowth: false,
     shorterTranslations: false,
@@ -225,7 +226,7 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                     groupingPower: serverSettings.grouping_power ?? 0.25,
                     translatedTextAlignment: serverSettings.translated_text_alignment ?? 'auto',
                     translatedTextFontFamily: serverSettings.translated_text_font_family ?? '',
-                    translatedTextFontStyle: serverSettings.translated_text_font_style ?? 'normal',
+                    translatedTextFontStyle: serverSettings.translated_text_font_style ?? 'auto',
                     hideIdenticalTranslations: serverSettings.hide_identical_translations ?? false,
                     allowLabelGrowth: serverSettings.allow_label_growth ?? false,
                     shorterTranslations: serverSettings.shorter_translations ?? false,
@@ -274,7 +275,7 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                 logic.setGroupingPower(serverSettings.grouping_power ?? 0.25);
                 logic.setTranslatedTextAlignment(serverSettings.translated_text_alignment ?? 'auto');
                 logic.setTranslatedTextFontFamily(serverSettings.translated_text_font_family ?? '');
-                logic.setTranslatedTextFontStyle(serverSettings.translated_text_font_style ?? 'normal');
+                logic.setTranslatedTextFontStyle(serverSettings.translated_text_font_style ?? 'auto');
                 logic.setHideIdenticalTranslations(serverSettings.hide_identical_translations ?? false);
                 logic.setAllowLabelGrowth(serverSettings.allow_label_growth ?? false);
                 logic.setShorterTranslations(serverSettings.shorter_translations ?? false);

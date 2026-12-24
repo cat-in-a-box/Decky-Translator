@@ -283,6 +283,11 @@ def settle(region: Dict, translation: str) -> Dict:
     rect["left"] = min(rect["left"], counts.get("before", rect)["left"])
     rect["right"] = max(rect["right"], counts.get("after", rect)["right"])
     kept = {k: v for k, v in region.items() if k not in counts}
+    rows = kept.pop("letters", None)
+    if rows and len(rows) == 1:
+        moved = region["rect"]["left"] - rect["left"]
+        kept["letters"] = [{**rows[0], "text": asked_text(region), "left": 0 if "before" in counts else rows[0]["left"] + moved,
+                            "right": rect["right"] - rect["left"] if "after" in counts else rows[0]["right"] + moved}]
     return {**kept, "text": asked_text(region), "rect": rect, "translatedText": translation, "joined": True}
 
 

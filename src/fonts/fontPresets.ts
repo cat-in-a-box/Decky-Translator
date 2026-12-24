@@ -6,9 +6,10 @@ import { getWebFontsForLanguage, isWebFont, loadGoogleFont, preloadWebFontList }
 
 export const DEFAULT_TRANSLATED_FONT_FAMILY = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
 
-export type FontStyleOption = 'normal' | 'bold' | 'italic' | 'bolditalic';
+export type FontStyleOption = 'auto' | 'normal' | 'bold' | 'italic' | 'bolditalic';
 
 const FONT_STYLE_CSS: Record<FontStyleOption, { fontWeight: string; fontStyle: string }> = {
+    auto:       { fontWeight: '400', fontStyle: 'normal' },
     normal:     { fontWeight: '400', fontStyle: 'normal' },
     bold:       { fontWeight: '700', fontStyle: 'normal' },
     italic:     { fontWeight: '400', fontStyle: 'italic' },

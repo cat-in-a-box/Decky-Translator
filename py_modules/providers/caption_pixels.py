@@ -3,6 +3,8 @@
 
 import math
 import os
+import re
+import unicodedata
 
 # One small frame at a time: a pool of BLAS threads would only take memory.
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
@@ -35,6 +37,17 @@ def _median(pixels):
     low = half if len(pixels) % 2 else half - 1
     middle = np.partition(pixels, (low, half), axis=0)
     return ((middle[low] + middle[half]) / 2).astype(np.int16)
+
+
+def _ground(pixels, margin=0, play=12):
+    """What lies behind the letters. Heavy ones fill half of their box, and then its middle tone is neither, so the rim has a say."""
+    middle = _median(pixels[margin:-margin, margin:-margin] if margin and min(pixels.shape[:2]) > 2 * margin else pixels)
+    rim = np.concatenate([part.reshape(-1, 3) for part in (pixels[:2], pixels[-2:], pixels[2:-2, :2], pixels[2:-2, -2:])])
+    around = _median(rim)
+    if np.abs(middle - around).max() <= play or (_distance(rim, around) <= 24).mean() < .5:
+        return middle
+    inside = (_distance(pixels, around) <= 24).mean()
+    return around if inside > max(.2, (_distance(pixels, middle) <= 24).mean()) else middle
 
 
 def _upper_fifth(values):
@@ -121,7 +134,7 @@ def word_inks(frame, boxes):
     if x1 - x0 < 4 or y1 - y0 < 5:
         return [None] * len(boxes)
     pixels = frame.crop(x0, y0, x1, y1)
-    off = (pixels - _median(pixels)).astype(np.float32)
+    off = (pixels - _ground(pixels)).astype(np.float32)
     far = np.sqrt((off * off).sum(axis=-1))
     lighter = off @ _LUMA.astype(np.float32) >= 0
 
@@ -164,6 +177,179 @@ def word_inks(frame, boxes):
     return inks
 
 
+_ROW_REACH = .35
+_HANGING = frozenset("gjpqyруфцщ")
+# In lower rows even the middle of a stroke is mixed with the ground.
+_BIG_ROW = 22
+_FULL = .45
+_BLUR = 3.5
+# Letters here stand on a baseline and only a few hang below it.
+_ON_BASELINE = re.compile("^[\\u0000-\\u052f\\u1e00-\\u1fff\\u2000-\\u22ff]+$")
+_TALL = re.compile("[A-ZА-ЯЁІЇЄҐΑ-Ω0-9bdfhkltßбіїёй!?()\\[\\]{}/|]")
+
+
+def _part_of_next(lines, at, step):
+    """How much of the next line of pixels the ink of this one still covers."""
+    beyond = at + step
+    if not 0 <= beyond < len(lines):
+        return 0.
+    columns = lines[at] >= _FULL
+    part = float(lines[beyond][columns].mean()) if columns.any() else 0.
+    return min(1., part) if part > .12 else 0.
+
+
+def _outermost(lines, first, last, step, hop):
+    """The line of pixels where the ink that runs through first..last ends on one side, None where it runs out of the crop."""
+    count = min(2, lines.shape[1])
+    full = np.partition(lines, -count, axis=1)[:, -count:].mean(axis=1) >= _FULL
+    inside = np.flatnonzero(full[first:last]) + first
+    if not inside.size:
+        return None
+    at = int(inside[0] if step < 0 else inside[-1])
+    while True:
+        ahead = next((k for k in range(1, hop + 1) if 0 <= at + k * step < len(full) and full[at + k * step]), 0)
+        if not ahead:
+            break
+        at += ahead * step
+    return at if 0 < at < len(full) - 1 else None
+
+
+def _above_tails(lines, text, first, top, foot, last):
+    """The baseline of a row in which so many letters hang below it that their tails were taken for the letters."""
+    letters = [c for c in text if c.isalpha()]
+    if not letters or sum(c in _HANGING for c in letters) < .25 * len(letters):
+        return foot
+    lowest = _outermost(lines, first, last, 1, 1)
+    if lowest is None or lowest - foot >= .12 * (lowest + 1 - top):
+        return foot
+    amount, tall = lines.sum(axis=1), lowest + 1 - top
+    ends = range(max(top + 1, lowest - round(.35 * tall)), lowest - round(.12 * tall) + 1)
+    return max(ends, key=lambda y: amount[y] - amount[y + 1], default=foot)
+
+
+def _evenly_lit(drawn):
+    """Big letters shaded from top to bottom cover as much where they are darker."""
+    if len(drawn) < _BIG_ROW:
+        return drawn
+    level = np.array([np.percentile(row[row >= _FULL], 75) if np.count_nonzero(row >= _FULL) > 2 else 1 for row in drawn])
+    return np.minimum(1, drawn / level[:, None])
+
+
+def _stroke(drawn):
+    """How thick the lines of the letters are, in pixels: what they cover for each edge that is crossed on the way."""
+    drawn = np.where(drawn < .15, 0, drawn)
+    edges = float(np.abs(np.diff(np.pad(drawn, ((0, 0), (1, 1))), axis=1)).sum()) / 2
+    # Thin lines blur into each other, which makes them look thicker than they are.
+    return float(max(0, (float(drawn.sum()) / max(1e-3, edges)) ** 3 - _BLUR)) ** (1 / 3)
+
+
+def _free_rows(frame, left, top, right, foot):
+    """How far the ground of the letters goes on above and below them, the smaller of the two, in their heights."""
+    height, near = foot - top, 3
+    x0, x1, up, down = int(left), math.ceil(right), int(top) - near, math.ceil(foot) + near
+    above = frame.crop(x0, max(0, up - math.ceil(1.2 * height)), x1, max(0, up))[::-1]
+    below = frame.crop(x0, min(frame.height, down), x1, min(frame.height, down + math.ceil(1.2 * height)))
+    if not above.size or not below.size:
+        return 0.
+    ground = _median(np.concatenate([above[:3], below[:3]]))
+    free = [np.append((_distance(part, ground) <= 34).mean(axis=1) >= .78, False).argmin() for part in (above, below)]
+    return (min(free) + near) / height if min(free) else 0.
+
+
+def row_letters(frame, boxes, text):
+    """
+    Where the letters of one row stand, in parts of a pixel: [left, top, right, foot, ink, stroke, free], None where the scenery hides them.
+    The foot is the baseline, or the lowest ink in scripts that have none. The ink is what the letters cover, in squares of their height,
+    the stroke how thick their lines are, and free how much empty ground there is above and below, both in heights.
+    """
+    bx0, by0 = min(b[0] for b in boxes), min(b[1] for b in boxes)
+    bx1, by1 = max(b[2] for b in boxes), max(b[3] for b in boxes)
+    height = by1 - by0
+    away_y, away_x = max(3, int(_ROW_REACH * height)), max(3, int(.3 * height))
+    x0, y0 = max(0, int(bx0) - away_x), max(0, int(by0) - away_y)
+    x1, y1 = min(frame.width, math.ceil(bx1) + away_x), min(frame.height, math.ceil(by1) + away_y)
+    if height < 5 or bx1 - bx0 < 4:
+        return None
+    inks = [ink for ink in word_inks(frame, boxes) if ink]
+    if not inks:
+        return None
+    pixels = frame.crop(x0, y0, x1, y1).astype(np.float32)
+    first, last = max(0, int(round(by0)) - y0), min(y1 - y0, int(round(by1)) - y0)
+    left, right = max(0, int(round(bx0)) - x0), min(x1 - x0, int(round(bx1)) - x0)
+    ground = _ground(frame.crop(x0 + max(0, left - 2), y0 + max(0, first - 2), x0 + right + 2, y0 + last + 2), 2, 40).astype(np.float32)
+    covered = np.zeros(pixels.shape[:2], np.float32)
+    # Words in other colours count by how far they stand off the ground.
+    for colour, _ in inks:
+        way = colour.astype(np.float32) - ground
+        size = float(way @ way)
+        if size >= 900:
+            covered = np.maximum(covered, (pixels - ground) @ way / size)
+    covered = np.minimum(covered, 1)
+    # The edge of a button or a rule under a heading runs through the whole row, letters never do.
+    if right - left > 3 * height:
+        ruled = (covered[:, left:right] >= _FULL).mean(axis=1) >= .9
+        # The soft edge of such a line would pass for the foot of the letters.
+        beside = np.convolve(ruled, [1, 1, 1], "same") > 0
+        covered[ruled | beside & ((covered[:, left:right] >= .1).mean(axis=1) >= .9)] = 0
+    if not covered.any():
+        return None
+
+    marked = unicodedata.normalize("NFD", text)
+    on_baseline = bool(_ON_BASELINE.match(text))
+    accents = any(unicodedata.combining(c) for c in marked)
+    # Only a dot or an accent stands a crack away from the letters under it, anything else up there is the row above.
+    hop = 2 if not on_baseline or accents or not _TALL.search(text) else 1
+    lines = covered[:, left:right]
+    top = _outermost(lines, first, last, -1, hop)
+    if top is None:
+        return None
+    if on_baseline:
+        amount = lines.sum(axis=1)
+        middle = slice(max(first, top), max(first, top) + max(3, int(.7 * height)))
+        body = np.flatnonzero(amount[:last + 1] >= .5 * np.median(amount[middle]))
+        foot = int(body[-1]) if body.size else None
+    else:
+        foot = _outermost(lines, first, last, 1, 2)
+    if foot is not None and on_baseline:
+        foot = _above_tails(lines, text, first, top, foot, last)
+    if foot is None or foot <= top:
+        return None
+    # A few hanging letters go on below, so only the share of the whole row counts there.
+    under = float(amount[foot + 1] / max(1e-3, amount[foot])) if on_baseline and foot + 1 < len(lines) else _part_of_next(lines, foot, 1)
+    under = 0. if on_baseline and under < .3 else min(1., under)
+    upper, lower = top - _part_of_next(lines, top, -1), foot + 1 + under
+    if not .45 * height <= lower - upper <= 1.3 * height:
+        return None
+    rows = covered[top:foot + 1].T
+    west, east = _outermost(rows, left, right, -1, 1), _outermost(rows, left, right, 1, 1)
+    west = left if west is None else west - _part_of_next(rows, west, -1)
+    east = right if east is None else east + 1 + _part_of_next(rows, east, 1)
+    drawn = _evenly_lit(covered[top:foot + 1, max(0, int(west) - 1):math.ceil(east) + 1])
+    ink = float(drawn.sum()) / (lower - upper) ** 2
+    box = x0 + west, y0 + upper, x0 + east, y0 + lower
+    return [round(float(v), 2) for v in (*box, ink)] + [round(_stroke(drawn) / (lower - upper), 3), round(float(_free_rows(frame, *box)), 2)]
+
+
+def turned_letters(frame, centre, width, height, tilt, text):
+    """row_letters of a tilted row, counted from the corner of its box before the turn."""
+    room = math.ceil(height)
+    across, down = math.ceil(width) + 2 * room, math.ceil(height) + 2 * room
+    turn = math.radians(tilt)
+    u, v = np.arange(across) - room - width / 2, (np.arange(down) - room - height / 2)[:, None]
+    x = np.clip(centre[0] + u * math.cos(turn) - v * math.sin(turn), 0, frame.width - 1.01)
+    y = np.clip(centre[1] + u * math.sin(turn) + v * math.cos(turn), 0, frame.height - 1.01)
+    left, top = x.astype(int), y.astype(int)
+    pixels = frame.crop(left.min(), top.min(), left.max() + 2, top.max() + 2)
+    dx, dy = (x - left)[..., None], (y - top)[..., None]
+    left, top = left - left.min(), top - top.min()
+    upper = pixels[top, left] * (1 - dx) + pixels[top, left + 1] * dx
+    lower = pixels[top + 1, left] * (1 - dx) + pixels[top + 1, left + 1] * dx
+    level = np.zeros((down, across, 4), np.uint8)
+    level[..., :3] = np.rint(upper * (1 - dy) + lower * dy)
+    letters = row_letters(Frame(level.tobytes(), across, down), [(room, room, room + width, room + height)], text)
+    return letters and [round(v - room, 2) for v in letters[:4]] + letters[4:]
+
+
 class Caption:
     """Words of one line with their own ground and ink. Everything beside them is measured against those."""
 
@@ -176,7 +362,7 @@ class Caption:
         self.height = self.y1 - self.y0
 
         pixels = frame.crop(self.x0, self.y0, self.x1, self.y1)
-        self.ground = _median(pixels)
+        self.ground = _ground(frame.crop(max(0, self.x0 - 2), max(0, self.y0 - 2), self.x1 + 2, self.y1 + 2), 2, 40)
         self.ink, self.contrast = _ink_colour(pixels, self.ground, .08)
         far = _distance(pixels, self.ground)
         quiet = far[far < .35 * self.contrast]
@@ -197,6 +383,14 @@ class Caption:
     @property
     def _cap(self):
         return max(1, self._bottom - self._top)
+
+    def parted(self, left, right):
+        """Two words this far apart are two texts, unless an icon of the sentence fills the gap. The arrow of a menu is lower than one."""
+        if right - left < 2.2 * self._cap:
+            return False
+        between = self.frame.crop(int(left) + 1, self.y0, int(right) - 1, self.y1)
+        drawn = np.flatnonzero((_distance(between, self.ground) > .25 * self.contrast).any(axis=1))
+        return not drawn.size or drawn[-1] + 1 - drawn[0] <= .5 * self._cap
 
     def _ink_beside(self, side, reach, level):
         """Ink map of the strip on one side, columns counted away from the text, and the row the line starts at."""
@@ -220,7 +414,23 @@ class Caption:
                     break
         return self._beside[side]
 
-    def _thing_at(self, side, level):
+    def clear_beside(self, side):
+        """Free columns up to the nearest thing that is no scenery, None where there is none."""
+        things = [self._thing_at(side, level, True) for level in self._levels]
+        return min((t["gap"] + t["over"] for t in things if t and t["box"]), default=None)
+
+    def _stands_out(self, side, found, top, free):
+        """Tells a thing from a pattern of the ground, which runs on between it and the text."""
+        left, upper, right, lower = _bounds(found)
+        wide, high = (right - left) / self.height, (lower - upper) / self.height
+        # A dividing line, and an icon right beside the text.
+        if wide <= .3 and high >= 1.5 or .6 <= wide <= 1.8 and .6 <= high <= 1.8 and .6 < wide / high < 1.6 and free[1] - free[0] <= 1.5 * self.height and right < found.shape[1]:
+            return True
+        far = self._strips[side][1][:, :found.shape[1]]
+        strength, between = np.percentile(far[found], 80), far[top:top + self.height, slice(*free)]
+        return strength >= .7 * self.contrast or not between.size or strength >= 2.5 * np.percentile(between, 80)
+
+    def _thing_at(self, side, level, only_clear=False):
         height = self.height
         ink, top = self._ink_beside(side, int(3.2 * height) + 4, level)
         width = ink.shape[1]
@@ -248,7 +458,9 @@ class Caption:
                 size = max(right - left, lower - upper)
                 # Dust on the picture is no thing of its own.
                 if found.sum() >= max(5, .03 * height * height) and size >= .28 * height:
-                    return {"gap": x - over, "box": (left, upper - top, right, lower - top), "over": over}
+                    clear = self._stands_out(side, found, top, (over, x))
+                    if clear or not only_clear:
+                        return {"gap": x - over, "box": (left, upper - top, right, lower - top), "over": over, "clear": clear}
                 x = max(x + 1, right)
             else:
                 x += 1

@@ -21,6 +21,7 @@ const ALIGNMENTS = [
 ];
 
 const STYLES = [
+    { label: 'As in the game', data: 'auto' },
     { label: <span>Normal</span>, data: 'normal' },
     { label: <span style={{ fontWeight: 'bold' }}>Bold</span>, data: 'bold' },
     { label: <span style={{ fontStyle: 'italic' }}>Italic</span>, data: 'italic' },

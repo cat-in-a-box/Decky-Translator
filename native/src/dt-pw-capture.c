@@ -93,9 +93,12 @@ enum {
 #define BACK_FREE_PCT 20        // a cell with less than this left beside the letters takes its neighbours' colour
 #define REACH_SAME 34           // largest channel step from the background colour that is still background
 #define REACH_NEAR 60
+#define RIM_SAME 24
+#define RIM_PLAY 12
 #define REACH_SHARE_PCT 78      // a column or row with less background than this is an edge
 #define REACH_SKIP_MIN 6        // half a text row beside the rect is looked through, within these bounds
 #define REACH_SKIP_MAX 20
+#define REACH_ROWS 8            // a short word in a list looks as far as the long ones do
 #define JPEG_QUALITY 92         // below this Vision starts to lose punctuation
 
 // One OCR label: where its text sat and what its strokes looked like in the frame OCR read.
@@ -845,7 +848,7 @@ static int reach_run(const uint8_t *bgrx, uint32_t stride, const int bg[3], int 
     return wall >= 0 ? wall : limit;
 }
 
-// Writes " <left> <right> <down>": pixels of the text's own background beside and under the rect, up to about the size of the rect.
+// Writes " <left> <right> <down>": pixels of the text's own background beside and under the rect.
 static int label_reach(const struct label *l, const uint8_t *bgrx, uint32_t stride, int fw, int fh, const int bg[3], char *out, size_t cap)
 {
     int w = l->x1 - l->x0, h = l->y1 - l->y0;
@@ -861,7 +864,7 @@ static int label_reach(const struct label *l, const uint8_t *bgrx, uint32_t stri
     }
     if ((uint64_t)near * 10 < (uint64_t)total * 4 || (uint64_t)same * 100 < (uint64_t)near * 80)
         return snprintf(out, cap, " -1 -1 -1");
-    int side = w + 32, below = 2 * h < 200 ? 2 * h : 200;
+    int side = w + 32 > REACH_ROWS * h ? w + 32 : REACH_ROWS * h, below = 2 * h < 200 ? 2 * h : 200;
     int skip = h / 2 < REACH_SKIP_MIN ? REACH_SKIP_MIN : h / 2 > REACH_SKIP_MAX ? REACH_SKIP_MAX : h / 2;
     int left = side < l->x0 ? side : l->x0;
     int right = side < fw - l->x1 ? side : fw - l->x1;
@@ -1066,7 +1069,55 @@ static int text_side(const struct label *l, const uint8_t *bgrx, uint32_t stride
     return 1;
 }
 
-// The median colour of the rect, and that of the text: the far side with the most weight.
+static inline bool on_rim(const struct label *l, int x, int y)
+{
+    return y < l->y0 + 2 || y >= l->y1 - 2 || x < l->x0 + 2 || x >= l->x1 - 2;
+}
+
+// Heavy letters fill half of their box, and then its middle tone is neither letter nor ground. The rim of the box is right when more pixels have its tone.
+static void rim_ground(const struct label *l, const uint8_t *bgrx, uint32_t stride, int step, int bg[3])
+{
+    static uint32_t hist[3][256];
+    memset(hist, 0, sizeof(hist));
+    uint32_t rim = 0, total = 0, even = 0, as_rim = 0, as_middle = 0;
+    for (int y = l->y0; y < l->y1; y += step) {
+        const uint8_t *px = bgrx + (size_t)y * stride + (size_t)l->x0 * 4;
+        for (int x = l->x0; x < l->x1; x += step, px += 4 * step) {
+            if (!on_rim(l, x, y))
+                continue;
+            for (int c = 0; c < 3; c++)
+                hist[c][px[2 - c]]++;
+            rim++;
+        }
+    }
+    int around[3], off = 0;
+    for (int c = 0; c < 3; c++) {
+        uint32_t seen = 0;
+        int v = 0;
+        while (v < 255 && (seen += hist[c][v]) <= rim / 2)
+            v++;
+        around[c] = v;
+        if (abs(v - bg[c]) > off)
+            off = abs(v - bg[c]);
+    }
+    if (off <= RIM_PLAY)
+        return;
+    for (int y = l->y0; y < l->y1; y += step) {
+        const uint8_t *px = bgrx + (size_t)y * stride + (size_t)l->x0 * 4;
+        for (int x = l->x0; x < l->x1; x += step, px += 4 * step) {
+            total++;
+            as_middle += reach_dist(px, bg) <= RIM_SAME;
+            if (reach_dist(px, around) > RIM_SAME)
+                continue;
+            as_rim++;
+            even += on_rim(l, x, y);
+        }
+    }
+    if (even * 2 >= rim && as_rim * 5 > total && as_rim > as_middle)
+        memcpy(bg, around, sizeof(around));
+}
+
+// The colour behind the text, and that of the text: the far side with the most weight.
 static struct look label_look(const struct label *l, const uint8_t *bgrx, uint32_t stride, int fw, int fh)
 {
     struct look out = { .sampled = false };
@@ -1097,6 +1148,7 @@ static struct look label_look(const struct label *l, const uint8_t *bgrx, uint32
         }
         bg[c] = v;
     }
+    rim_ground(l, bgrx, stride, step, bg);
     int bg_luma = (bg[0] * 299 + bg[1] * 587 + bg[2] * 114) / 1000;
 
     uint32_t far[2] = { 0, 0 }, near = 0, tight = 0;

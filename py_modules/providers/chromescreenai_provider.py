@@ -417,6 +417,7 @@ class ChromeScreenAIProvider(OCRProvider):
                     before=r.get("before"),
                     after=r.get("after"),
                     inks=r.get("inks"),
+                    letters=r.get("letters"),
                 ))
             logger.debug(f"Chrome Screen AI (worker): {len(regions)} regions in {elapsed:.2f}s")
             return regions
@@ -487,6 +488,7 @@ class ChromeScreenAIProvider(OCRProvider):
                     before=r.get("before"),
                     after=r.get("after"),
                     inks=r.get("inks"),
+                    letters=r.get("letters"),
                 ))
             logger.debug(f"Chrome Screen AI: {len(regions)} regions in {elapsed:.2f}s")
             return regions

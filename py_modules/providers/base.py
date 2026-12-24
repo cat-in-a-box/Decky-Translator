@@ -129,6 +129,7 @@ class TextRegion:
     before: Optional[Dict] = None  # What the game draws left of the text: free px up to it, and its own text when it was read
     after: Optional[Dict] = None
     inks: Optional[List] = None  # The row as [text, rrggbb] parts, one for each colour it is written in
+    letters: Optional[List] = None  # Where its letters stand inside rect: left, top, right, foot and how much they cover
 
     def to_dict(self) -> Dict:
         """Convert to dictionary for JSON serialization."""
@@ -158,6 +159,8 @@ class TextRegion:
             d["after"] = self.after
         if self.inks:
             d["inks"] = self.inks
+        if self.letters:
+            d["letters"] = self.letters
         return d
 
 

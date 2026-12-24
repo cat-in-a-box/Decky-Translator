@@ -39,6 +39,8 @@ export interface TranslatedRegion extends TextRegion {
     reread?: TextRegion['rect'];
     // Live mode: the translation says the same as the screen, so nothing is drawn over it.
     silent?: boolean;
+    // Offline translation: the others are shown already, this one is still being translated.
+    waiting?: boolean;
     // Live mode: the line grew and its own translation is on the way, so this one is of the shorter read.
     carried?: boolean;
     // Live mode: the text moves on screen, so its strokes cannot be followed and only reads vouch for it.

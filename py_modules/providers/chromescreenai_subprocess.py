@@ -20,6 +20,9 @@ _WORKER_MODE = '--worker' in sys.argv
 # An upright label cannot stand in for text that lies on its side or upside down.
 _MAX_TILT_DEG = 45
 
+# A game of one of these shapes stands between two black bars on a wider screen.
+_GAME_SHAPES = (5 / 4, 4 / 3, 16 / 10, 16 / 9)
+
 
 # Skia structs PerformOCR reads. Only populated fields matter.
 class _SkColorInfo(ctypes.Structure):
@@ -129,6 +132,12 @@ class ScreenAIEngine:
         self.max_dim = int(self.lib.GetMaxImageDimension()) or 2048
 
     def perform(self, rgba_bytes, width, height):
+        # The model looks at a picture of a fixed width, so with the bars in it small text gets lost.
+        bar = _side_bar(rgba_bytes, width, height)
+        if bar:
+            import numpy as np
+            rgba_bytes = np.frombuffer(rgba_bytes, np.uint8, width * height * 4).reshape(height, width, 4)[:, bar:width - bar].tobytes()
+            width -= 2 * bar
         bitmap = _SkBitmap()
         # Anchor the buffer on self so it isn't GCed during PerformOCR.
         self._buffer_bytes = rgba_bytes
@@ -148,7 +157,31 @@ class ScreenAIEngine:
             data = ctypes.string_at(ptr, out_len.value)
         finally:
             self.lib.FreeLibraryAllocatedCharArray(ptr)
-        return data
+        return _moved_right(data, bar) if bar else data
+
+
+def _side_bar(rgba, width, height):
+    """Width of the black bar on either side of the game, 0 without one."""
+    import numpy as np
+    pixels = np.frombuffer(rgba, np.uint8, width * height * 4).reshape(height, width, 4)[..., :3]
+    black = lambda part: part[::16].max() <= 8 and part.max() <= 8
+    for shape in _GAME_SHAPES:
+        bar = int((width - height * shape) / 2)
+        if bar < .015 * width:
+            break
+        if black(pixels[:, :bar]) and black(pixels[:, width - bar:]):
+            return bar
+    return 0
+
+
+def _moved_right(proto_bytes, by):
+    from providers.chromescreenai_protos.chrome_screen_ai_pb2 import VisualAnnotation
+    ann = VisualAnnotation()
+    ann.ParseFromString(proto_bytes)
+    for line in ann.lines:
+        for part in (line, *line.words, *(s for word in line.words for s in word.symbols)):
+            part.bounding_box.x += by
+    return ann.SerializeToString()
 
 
 def _load_image_rgba(image_path, max_dim):
@@ -224,6 +257,17 @@ def _captions_of(lines, reader, frame, language):
         return [None] * len(lines)
 
 
+def _guessed_letters(text, box):
+    """Where letters usually stand inside the box of their row, for a row whose pixels did not show them."""
+    left, top, right, bottom = box
+    height = bottom - top
+    if any(c > "\u22ff" or "\u0590" <= c <= "\u1dff" for c in text):
+        foot = .96
+    else:
+        foot = .79 if any(c in "gjpqyруфцщ" for c in text) else .9
+    return [left, top + .04 * height, right, top + foot * height, 0]
+
+
 def _caption_region(region, caption, scale_x, scale_y):
     region = dict(region)
     if caption["inks"]:
@@ -237,12 +281,23 @@ def _caption_region(region, caption, scale_x, scale_y):
         region["rect"] = {"left": int(round(x0 * scale_x)), "top": int(round(y0 * scale_y)),
                           "right": int(round(x1 * scale_x)), "bottom": int(round(y1 * scale_y))}
     rect = region["rect"]
+    letters = None
+    if caption["cut"] or not region.get("angle"):
+        letters = caption.get("letters") or _guessed_letters(region["text"], caption["box"])
+    if letters:
+        x0_, y0_, x1_, y1_, *weight = letters
+        region["letters"] = [round(v, 2) for v in (x0_ * scale_x - rect["left"], y0_ * scale_y - rect["top"],
+                                                   x1_ * scale_x - rect["left"], y1_ * scale_y - rect["top"])] + weight
     # The free room is counted from the label's own box, which can be a little off the box of its words.
     for side, off in (("before", rect["left"] - x0 * scale_x), ("after", x1 * scale_x - rect["right"])):
         thing = caption.get(side)
         if not thing:
             continue
         region[side] = {"gap": round(max(0.0, thing["gap"] * scale_x + off), 1)}
+        if thing.get("icon"):
+            region[side]["icon"] = True
+        if "past" in thing:
+            region[side]["past"] = None if thing["past"] is None else round(max(0.0, thing["past"] * scale_x + off), 1)
         if thing.get("text"):
             region[side].update(text=thing["text"], left=int(round(thing["left"] * scale_x)), right=int(round(thing["right"] * scale_x)))
             region[side].update({k: True for k in ("count", "apart") if thing.get(k)})
@@ -260,6 +315,15 @@ def _tilt_of(text, box, angle, frame):
     from providers.line_tilt import seen_tilt
     rgba, width, height = frame
     return seen_tilt(text, box, angle, np.frombuffer(rgba, np.uint8, width * height * 4).reshape(height, width, 4))
+
+
+def _turned_letters(text, centre, width, height, tilt, frame, scale_x, scale_y):
+    """Letters of a tilted row from the corner of its upright rect. They tell how heavy the text is."""
+    if frame is None:
+        return None
+    from providers.caption_pixels import Frame, turned_letters
+    letters = turned_letters(Frame(*frame), centre, width, height, tilt, text)
+    return letters and [round(v * scale, 2) for v, scale in zip(letters, (scale_x, scale_y, scale_x, scale_y))] + letters[4:]
 
 
 def _proto_to_regions(proto_bytes, scale_x, scale_y, min_confidence, reader=None, frame=None, language=""):
@@ -304,6 +368,9 @@ def _proto_to_regions(proto_bytes, scale_x, scale_y, min_confidence, reader=None
         tilt = _tilt_of(text, (bb.x, bb.y, w, h), angle, frame)
         if tilt is not None:
             region["angle"] = round(tilt, 1)
+            letters = _turned_letters(text, (cx, cy), w, h, tilt, frame, scale_x, scale_y)
+            if letters:
+                region["letters"] = letters
         lines.append(line)
         whole.append(region)
 

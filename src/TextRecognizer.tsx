@@ -43,6 +43,18 @@ function isErrorResponse(value: unknown): value is ErrorResponse {
     return typeof value === 'object' && value !== null && 'error' in value && 'message' in value;
 }
 
+// Bounds of one row's letters in image px, counted from the corner of the region's rect. The foot is the baseline, or the lowest ink in scripts without one.
+export interface RowLetters {
+    text: string;
+    left: number;
+    top: number;
+    right: number;
+    foot: number;
+    ink: number;  // how much the letters cover, in squares of their height, 0 when the bounds are only an estimate
+    stroke?: number;  // how thick their lines are, in heights
+    free?: number;  // empty ground above and below them, in heights
+}
+
 export interface TextRegion {
     text: string;
     rect: {
@@ -73,6 +85,7 @@ export interface TextRegion {
     before?: Beside;  // what the game draws left of the text
     after?: Beside;
     inks?: Ink[][];  // the words of each row by the colours they are written in
+    letters?: RowLetters[];  // one per row, only when every row could be measured
     marks?: string[];  // words in a colour of their own that the translator is asked to point out
     inkWords?: Record<string, string[]>;  // what they became in the translation, one for each time they stand in the text
     joined?: boolean;  // holds a count that was read apart, because its translation does
@@ -306,6 +319,7 @@ function joinColumns(columns: TextRegion[]): TextRegion[] {
             lineHeight: widths[widths.length >> 1],
             alignment: 'left' as const,
             inks: joinInks(g, "horizontal"),
+            letters: undefined,
         };
     });
 }
@@ -314,6 +328,66 @@ function joinColumns(columns: TextRegion[]): TextRegion[] {
 function joinInks(regions: TextRegion[], direction: "horizontal" | "vertical"): Ink[][] | undefined {
     if (!regions.some(r => r.inks)) return undefined;
     return direction === "horizontal" ? [regions.flatMap(r => r.inks?.flat() ?? [])] : regions.flatMap(r => r.inks ?? [[]]);
+}
+
+function joinLetters(regions: TextRegion[], rect: TextRegion['rect'], direction: "horizontal" | "vertical"): RowLetters[] | undefined {
+    if (!regions.every(r => r.letters?.length)) return undefined;
+    const rows = regions.flatMap(r => r.letters!.map(l => {
+        const dx = r.rect.left - rect.left, dy = r.rect.top - rect.top;
+        return { ...l, left: l.left + dx, right: l.right + dx, top: l.top + dy, foot: l.foot + dy };
+    }));
+    if (direction === "vertical") return rows;
+    if (regions.some(r => r.letters!.length > 1)) return undefined;
+    const top = Math.min(...rows.map(r => r.top)), foot = Math.max(...rows.map(r => r.foot));
+    return [{
+        text: rows.map(r => r.text).join(' '),
+        left: Math.min(...rows.map(r => r.left)), right: Math.max(...rows.map(r => r.right)),
+        top, foot,
+        ink: rows.every(r => r.ink) ? rows.reduce((sum, r) => sum + r.ink * ((r.foot - r.top) / (foot - top)) ** 2, 0) : 0,
+    }];
+}
+
+// Each of two words sees the other one beside it, or both see the edge of a card or a button that stands between them.
+function wallBetween(left: TextRegion, right: TextRegion, gap: number): boolean {
+    const { after } = left, { before } = right;
+    return !!after && !!before && after.past === undefined && before.past === undefined && after.gap + before.gap < gap;
+}
+
+const LIST_NUMBER = /^\s*\p{N}{1,2}\s*[.):-]+\s*$/u;
+
+// How far apart two pieces of one row may stand: about a capital letter, or a letter's own step in fonts set as wide as that.
+function widestSpace(a: TextRegion, b: TextRegion): number {
+    const capital = (r: TextRegion) => (r.letters?.length === 1 ? r.letters[0].foot - r.letters[0].top : 0.7 * (r.rect.bottom - r.rect.top));
+    const step = (r: TextRegion) => (r.rect.right - r.rect.left) / Math.max(1, [...r.text].length);
+    return Math.max(Math.max(capital(a), capital(b)), 1.3 * Math.max(step(a), step(b)));
+}
+
+// Two rows that each open with an icon, the icons one under the other, are two items of a list.
+function opensLikeItem(a: TextRegion, b: TextRegion): boolean {
+    if (!a.before?.icon || !b.before?.icon) return false;
+    const height = Math.min(a.rect.bottom - a.rect.top, b.rect.bottom - b.rect.top);
+    return Math.abs(a.rect.left - a.before.gap - b.rect.left + b.before.gap) <= 0.35 * height;
+}
+
+// Names and headings begin their words with capitals, and a number under one is a value of its own.
+const isProse = (text: string) => isRunningText(text) && (/\s\p{Ll}/u.test(text) || !/\p{Lu}/u.test(text));
+
+// Counts with a unit, sums of money, coordinates, and icons that were read as letters beside a number.
+const isReadout = (text: string) => /\p{N}/u.test(text) && !/\p{L}\p{M}*\p{L}/u.test(text) && !UNSPACED_SCRIPTS.test(text) && !/\p{sc=Hangul}/u.test(text);
+
+// Captions with their value further along the row, as in lists of numbers. Such a row is an item of its own.
+function valuesOf(lines: TextRegion[], medianH: number): Map<TextRegion, TextRegion> {
+    const found = new Map<TextRegion, TextRegion>();
+    const isValue = (r: TextRegion) => isReadout(r.text);
+    for (const value of lines.filter(isValue)) {
+        const height = value.rect.bottom - value.rect.top, middle = middleOf(value)[1];
+        const before = lines.filter(l => l !== value && l.rect.right <= value.rect.left && Math.abs(middleOf(l)[1] - middle) < 0.4 * height);
+        if (!before.length) continue;
+        const caption = before.reduce((a, b) => (b.rect.right > a.rect.right ? b : a));
+        if (isValue(caption) || isRunningText(caption.text) || value.rect.left - caption.rect.right > 20 * medianH) continue;
+        found.set(caption, value);
+    }
+    return found;
 }
 
 function computeMedianHeight(regions: TextRegion[]): number {
@@ -391,9 +465,11 @@ export class TextRecognizer {
 
                 // Horizontal gap: positive means space between boxes, negative means overlap
                 const gap = Math.max(ra.rect.left, rb.rect.left) - Math.min(ra.rect.right, rb.rect.right);
+                if (wallBetween(left, right, gap)) continue;
                 // Text written without spaces uses a full-width blank between phrases, a little wider than a row is tall.
                 const reach = UNSPACED_SCRIPTS.test(ra.text) && UNSPACED_SCRIPTS.test(rb.text) ? 1.3 : 1.0;
-                if (gap > reach * medianH && !(gap <= 10 * medianH && rowGoesOnBelow(ra, rb, regions))) continue;
+                const limit = reach > 1 || LIST_NUMBER.test(left.text) || sentenceRunsOn(left.text, right.text) ? reach * medianH : Math.min(medianH, widestSpace(ra, rb));
+                if (gap > limit && !(gap <= 10 * medianH && rowGoesOnBelow(ra, rb, regions))) continue;
 
                 uf.union(indexed[a].i, indexed[b].i);
             }
@@ -417,6 +493,11 @@ export class TextRecognizer {
         indexed.sort((a, b) => a.l.rect.top - b.l.rect.top);
         const proseBlocks = new Set(lines.filter(l => l.block !== undefined && isRunningText(l.text)).map(l => l.block));
         const rubyReach = Math.max(0, ...lines.map(l => l.rubyRoom ?? 0));
+        const values = valuesOf(lines, medianH), listed = new Set(values.values());
+        const inOneList = (a: TextRegion, b: TextRegion) => {
+            const p = values.get(a)?.rect, q = values.get(b)?.rect;
+            return !!p && !!q && Math.min(Math.abs(p.left - q.left), Math.abs(p.right - q.right)) < 0.6 * medianH;
+        };
         // A row without letters in a text block is a counter or a clock next to the text.
         const inProse = (l: TextRegion) => l.block !== undefined && proseBlocks.has(l.block) && /\p{L}/u.test(l.text);
 
@@ -446,9 +527,10 @@ export class TextRecognizer {
                 const vertGap = Math.max(0, lb.rect.top - la.rect.bottom - rubyRoom);
                 if (vertGap > gapLimit) continue;
                 // A bare number over or under a caption is a value the game shows, not a row of its text.
-                if ((!HAS_LETTERS.test(la.text) && !isRunningText(lb.text)) || (!HAS_LETTERS.test(lb.text) && !isRunningText(la.text))) continue;
+                if ((!HAS_LETTERS.test(la.text) && !isProse(lb.text)) || (!HAS_LETTERS.test(lb.text) && !isProse(la.text))) continue;
                 // A row that opens with an icon or a count is an item of its own, and one that closes with it has ended.
-                if (lb.before?.text || la.after?.text) continue;
+                if (lb.before?.text || la.after?.text || listed.has(la) || listed.has(lb) || inOneList(la, lb)) continue;
+                if (!runsOn && opensLikeItem(la, lb) || indexed.slice(a + 1, b).some(({ l }) => opensLikeItem(la, l) && !sentenceRunsOn(la.text, l.text))) continue;
                 if (tiltsApart(la, lb)) continue;
                 // A logo row over a native caption would be drawn again as text, and read differently at every pass.
                 if (this.latinIsDecor && !runsOn && latinRowBesideNative(la.text, lb.text)) continue;
@@ -705,13 +787,17 @@ export class TextRecognizer {
             }
             for (const side of ['before', 'after'] as const) {
                 const inset = (r: TextRegion) => side === 'before' ? r.rect.left - combinedRect.left : combinedRect.right - r.rect.right;
-                const things = sorted.filter(r => r[side]).map(r => ({ ...r[side]!, gap: r[side]!.gap - inset(r) }));
+                const things = sorted.filter(r => r[side]).map(r => ({ ...r[side]!, gap: r[side]!.gap - inset(r), ...(r[side]!.past ? { past: r[side]!.past! - inset(r) } : {}) }));
                 const read = things.find(t => t.text);
-                const gap = Math.min(...things.filter(t => t === read || t.gap >= 1).map(t => t.gap));
+                const walls = things.filter(t => t === read || t.gap >= 1), gap = Math.min(...walls.map(t => t.gap));
                 if (read || gap < Infinity) result[side] = { ...read, gap: Math.max(0, gap) };
+                const past = Math.min(...walls.map(t => (t.past === undefined ? t.gap : t.past ?? Infinity)));
+                if (!read && past > gap + 1) result[side]!.past = past < Infinity ? past : null;
             }
             const inks = joinInks(sorted, direction);
             if (inks) result.inks = inks;
+            const letters = joinLetters(sorted, combinedRect, direction);
+            if (letters) result.letters = letters;
             const rubyRoom = Math.max(...sorted.map(r => r.rubyRoom ?? 0));
             if (rubyRoom) result.rubyRoom = rubyRoom;
             if (tilt) result.angle = tilt;
@@ -976,6 +1062,8 @@ export class TextRecognizer {
                 return false;
             }
 
+            if (isReadout(text)) return false;
+
             // Punctuation-only
             if (/^[^\p{L}\p{N}\s]+$/u.test(text) || /^[_\-\+\*\/\=\.,;:!?@#$%^&*()[\]{}|<>~`"']+$/.test(text)) {
                 return false;
@@ -1046,8 +1134,11 @@ export class TextRecognizer {
                     return [];
                 }
 
-                const regions = (response as Array<Omit<TextRegion, 'inks'> & { inks?: [string, string][] }>).map(r => (r.inks
-                    ? { ...r, inks: [r.inks.map(([text, colour]) => ({ text, colour: hexRgb(colour) }))] } : r)) as TextRegion[];
+                const regions = (response as Array<Omit<TextRegion, 'inks' | 'letters'> & { inks?: [string, string][]; letters?: number[] }>).map(({ inks, letters, ...r }) => ({
+                    ...r,
+                    ...(inks && { inks: [inks.map(([text, colour]) => ({ text, colour: hexRgb(colour) }))] }),
+                    ...(letters && { letters: [{ text: r.text, left: letters[0], top: letters[1], right: letters[2], foot: letters[3], ink: letters[4], stroke: letters[5], free: letters[6] }] }),
+                })) as TextRegion[];
                 logger.info('TextRecognizer', `Got ${regions.length} regions from ${source} OCR`);
 
                 const mergedRegions = this.applyAutoGlue(regions);

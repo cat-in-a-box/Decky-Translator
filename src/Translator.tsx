@@ -17,6 +17,7 @@ import type { BackdropWire, LabelLooks, LabelLooksWire, LabelColours, LabelPerce
 import { hasTakenOff, wholeRegion } from "./Beside";
 import { MIN_LABEL_OPACITY } from "./LabelLook";
 import type { Backdrop, LabelStyle } from "./LabelLook";
+import type { FontStyleOption } from "./fonts";
 import { logger } from "./Logger";
 
 // Screenshot response interface
@@ -1569,7 +1570,7 @@ export class GameTranslatorLogic {
         this.imageState.setTranslatedTextFontFamily(fontFamily);
     }
 
-    setTranslatedTextFontStyle = (style: 'normal' | 'bold' | 'italic' | 'bolditalic'): void => {
+    setTranslatedTextFontStyle = (style: FontStyleOption): void => {
         this.imageState.setTranslatedTextFontStyle(style);
     }
 

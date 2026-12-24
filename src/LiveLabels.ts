@@ -4,7 +4,7 @@ import type { TextRegion } from "./TextRecognizer";
 import type { TranslatedRegion } from "./TextTranslator";
 import { hexRgb, inkDistance, inkedLook, sameInks } from "./LabelLook";
 import type { Backdrop, LabelLook, Rgb } from "./LabelLook";
-import { hasTakenOff, takenOff, wholeRegion } from "./Beside";
+import { hasTakenOff, lettersFrom, takenOff, wholeRegion } from "./Beside";
 import type { Beside, Side } from "./Beside";
 
 type Rect = TranslatedRegion['rect'];
@@ -18,6 +18,7 @@ export const INK_LOST_PCT = 60;
 export const INK_BACK_PCT = 70;
 const RECT_UNCHANGED_PCT = 97;
 const COVERED_SHARE = 0.8;
+// In a frame as wide as the Deck's screen.
 const SAME_PLACE_PX = 6;
 const BOX_WOBBLE = 0.2;
 const MATURE_LABEL_MS = 1000;
@@ -122,7 +123,7 @@ export function applyLabelLooks(regions: TranslatedRegion[], looks: LabelLooks, 
         if (!look || r.lost || labelTextGone(r, ink) === true) return r;
         const steady = steadyLook((r.labelKey ?? r.liveId)!, look, colours);
         const inkedAs = r.inks ? r.inkedAs ?? steady.fg ?? undefined : undefined;
-        const inked = inkedLook(steady, r.inks, r.text, inkedAs);
+        const inked = inkedLook(steady, r.inks, r.text, inkedAs, r.letters);
         const same = !!r.look && !lookChanged(r.look, inked);
         if (same && r.inkedAs === inkedAs) return r;
         changed = true;
@@ -345,14 +346,12 @@ function withTiltOf(p: TranslatedRegion, n: TranslatedRegion): TranslatedRegion 
 
 // A read that missed the key its label knows, as if it had been set apart there too.
 function asBare(n: TranslatedRegion, p: TranslatedRegion): TranslatedRegion {
-    const was = wholeRegion(p).rect;
-    return {
-        ...n,
-        text: p.text,
-        rect: { ...n.rect, left: n.rect.left + p.rect.left - was.left, right: n.rect.right + p.rect.right - was.right },
-        before: p.before,
-        after: p.after,
-    };
+    const whole = wholeRegion(p).rect, width = (r: Rect) => r.right - r.left;
+    // The key can be in the text of a read and not in its box.
+    const inBox = Math.abs(width(n.rect) - width(whole)) <= Math.abs(width(n.rect) - width(p.rect));
+    const rect = inBox ? { ...n.rect, left: n.rect.left + p.rect.left - whole.left, right: n.rect.right + p.rect.right - whole.right } : n.rect;
+    const beside = (side: Side) => (p[side]?.text ? thingAfterMove(p, { ...n, rect, [side]: undefined }, side) : n[side]);
+    return { ...n, text: p.text, rect, letters: p.letters, before: beside('before'), after: beside('after') };
 }
 
 // A label that had the key or the count in its text gives it up, null when its translation does not show it at that edge.
@@ -410,16 +409,18 @@ function withoutLatinRows(text: string): string {
     return native.length > 0 && native.length < rows.length ? native.join('\n') : text;
 }
 
-function samePlace(a: Rect, b: Rect): boolean {
-    return Math.abs(a.left - b.left) <= SAME_PLACE_PX && Math.abs(a.right - b.right) <= SAME_PLACE_PX
-        && Math.abs(a.top - b.top) <= SAME_PLACE_PX && Math.abs(a.bottom - b.bottom) <= SAME_PLACE_PX;
+const samePlaceIn = (frame: FrameDims): number => SAME_PLACE_PX * Math.max(1, frame.width / 1280);
+
+function samePlace(a: Rect, b: Rect, within: number): boolean {
+    return Math.abs(a.left - b.left) <= within && Math.abs(a.right - b.right) <= within
+        && Math.abs(a.top - b.top) <= within && Math.abs(a.bottom - b.bottom) <= within;
 }
 
 // The same text read again comes back in a box a little wider or narrower, while a box that went somewhere has moved.
-function boxWentElsewhere(a: Rect, b: Rect): boolean {
+function boxWentElsewhere(a: Rect, b: Rect, within: number): boolean {
     const resized = (x: number, y: number) => Math.abs(x - y) > BOX_WOBBLE * Math.max(x, y);
-    return Math.abs(a.left + a.right - b.left - b.right) > 2 * SAME_PLACE_PX
-        || Math.abs(a.top + a.bottom - b.top - b.bottom) > 2 * SAME_PLACE_PX
+    return Math.abs(a.left + a.right - b.left - b.right) > 2 * within
+        || Math.abs(a.top + a.bottom - b.top - b.bottom) > 2 * within
         || resized(a.right - a.left, b.right - b.left) || resized(a.bottom - a.top, b.bottom - b.top);
 }
 
@@ -468,6 +469,7 @@ function near(a: Rect, b: Rect): boolean {
 // Matched labels keep their translation, while unmatched old ones stay only as long as their text is still on screen.
 export function reconcileLiveRegions(input: ReconcileInput) {
     const { next, changedBlocks, frameDims, ink, same } = input;
+    const within = samePlaceIn(frameDims);
     const pixelStable = (rect: Rect): boolean =>
         Array.isArray(changedBlocks) && !rectTouchesBlocks(rect, changedBlocks, frameDims);
 
@@ -537,9 +539,9 @@ export function reconcileLiveRegions(input: ReconcileInput) {
         const p = withTiltOf(withInksOf(numbered, n), n);
         if (p !== numbered) counted = true;
         // A label that keeps its number keeps the box that covers it.
-        const off = !!ink && !held && !samePlace(p.rect, n.rect);
+        const off = !!ink && !held && !samePlace(p.rect, n.rect, within);
         // A label whose text gained or lost a number goes where the new text is, so the number is not shown twice.
-        const moved = learned || off && (!!edge || !input.steadyBox || boxWentElsewhere(p.rect, n.rect) || (!!p.reread && samePlace(p.reread, n.rect)));
+        const moved = learned || off && (!!edge || !input.steadyBox || boxWentElsewhere(p.rect, n.rect, within) || (!!p.reread && samePlace(p.reread, n.rect, within)));
         const reread = off && !moved ? n.rect : undefined;
         const missing = !!ink && (p.lostAt !== undefined || labelTextGone(p, ink) === true);
         // The helper has now seen this text, so the label takes the strokes of this read.
@@ -564,6 +566,7 @@ export function reconcileLiveRegions(input: ReconcileInput) {
         const taken = {
             ...(bare ?? p),
             rect: moved ? n.rect : p.rect,
+            letters: moved ? n.letters : p.letters,
             before: moved ? thingAfterMove(p, n, 'before') : p.before,
             after: moved ? thingAfterMove(p, n, 'after') : p.after,
             liveId: n.liveId,
@@ -707,7 +710,11 @@ export function reconcileLiveRegions(input: ReconcileInput) {
     for (const [f, host] of pieces) {
         if (removed.has(host)) removed.delete(f);
         // The label shrank to the rest of its text in this read, but it still stands for the piece.
-        else if (was.has(host)) host.rect = rectUnion(host.rect, f.rect);
+        else if (was.has(host)) {
+            const rect = rectUnion(host.rect, f.rect);
+            host.letters = lettersFrom(host, rect);
+            host.rect = rect;
+        }
     }
     if (removed.size > 0) {
         merged = merged.filter(m => !removed.has(m));
