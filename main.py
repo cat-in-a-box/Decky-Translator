@@ -3331,10 +3331,17 @@ class Plugin:
             start_time = time.time()
             # Asked at the same time as the text itself, so a label does not wait for its colours.
             inked = asyncio.create_task(self._with_ink_words(text_regions, input_lang, target_lang, fresh=fresh))
-            requested = await self._provider_manager.translate_text(
-                to_request, source_lang=input_lang, target_lang=target_lang,
-                on_ready=on_ready if self._translation_mode != "live" else None
-            ) if to_request else []
+            try:
+                requested = await self._provider_manager.translate_text(
+                    to_request, source_lang=input_lang, target_lang=target_lang,
+                    on_ready=on_ready if self._translation_mode != "live" else None
+                ) if to_request else []
+            except EngineHungError as e:
+                if self._translation_mode != "live":
+                    raise
+                # Live asks again by itself for a label that failed, after an error it would soon give up.
+                logger.error(f"Translation gave no answer: {e}")
+                requested = [None] * len(to_request)
             elapsed = time.time() - start_time
             logger.info(f"Translation completed in {elapsed:.2f}s, {len(to_request)} new / {len(cached)} cached")
             for i, (src, dst) in enumerate(zip(to_request, requested)):
@@ -3375,6 +3382,9 @@ class Plugin:
         except RateLimitError as e:
             logger.error(f"Rate limit during translation: {e}")
             return {"error": "rate_limit_error", "message": str(e)}
+        except EngineHungError as e:
+            logger.error(f"Translation gave no answer: {e}")
+            return {"error": "model_not_available", "message": f"{e}.\nTry again"}
         except Exception as e:
             logger.error(f"Translation error: {e}")
             logger.error(traceback.format_exc())

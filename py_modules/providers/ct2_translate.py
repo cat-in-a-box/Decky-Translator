@@ -10,7 +10,7 @@ import threading
 import unicodedata
 from typing import List, Optional
 
-from .base import TranslationProvider, ProviderType, lower_priority
+from .base import TranslationProvider, ProviderType, EngineHungError, lower_priority
 from .nllb_downloader import NLLB_LANG_MAP, NLLBDownloader
 from .language_detection import CJK_FAMILIES, dominant_family, flores_families, letter_families
 from .sugoi_glossary import SUGOI_TERMS as _SUGOI_TERMS
@@ -673,9 +673,11 @@ class CT2TranslateProvider(TranslationProvider):
                 ("Sugoi" if self._model_type == "sugoi" else "NLLB") + " model not downloaded"
             )
 
+        # The source text given back would pass for a translation.
+        no_answer = EngineHungError("Sugoi" if self._model_type == "sugoi" else "NLLB")
         if not self._ensure_worker():
             logger.error("Could not start CT2 translation worker")
-            return texts
+            raise no_answer
 
         load_result = self._load_model()
         if not load_result.get("ok"):
@@ -683,10 +685,10 @@ class CT2TranslateProvider(TranslationProvider):
             logger.error(f"Failed to load {self._model_type} model: {error}")
             self._kill_worker()
             if not self._ensure_worker():
-                return texts
+                raise no_answer
             load_result = self._load_model()
             if not load_result.get("ok"):
-                return texts
+                raise no_answer
 
         slots = []
         lines_meta = []
@@ -934,7 +936,7 @@ class CT2TranslateProvider(TranslationProvider):
             }, on_ready=on_part)
             if not result.get("ok"):
                 logger.error(f"Translation failed: {result.get('error')}")
-                return texts
+                raise no_answer
 
             unique_translations = result.get("translations")
             if not isinstance(unique_translations, list) or len(unique_translations) != len(unique_fragments):
@@ -942,7 +944,7 @@ class CT2TranslateProvider(TranslationProvider):
                     f"Worker returned malformed response: expected {len(unique_fragments)} "
                     f"translations, got {len(unique_translations) if isinstance(unique_translations, list) else type(unique_translations).__name__}"
                 )
-                return texts
+                raise no_answer
             fallback_flags = result.get("fallbacks")
             if not isinstance(fallback_flags, list) or len(fallback_flags) != len(unique_fragments):
                 fallback_flags = [False] * len(unique_fragments)
