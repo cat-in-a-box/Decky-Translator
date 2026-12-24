@@ -11,7 +11,7 @@ import threading
 import time
 from typing import List, Optional
 
-from .base import OCRProvider, ProviderType, TextRegion, EngineHungError, read_worker_answer
+from .base import OCRProvider, ProviderType, TextRegion, EngineHungError, lower_priority, read_worker_answer
 from .ocr_text_filter import language_scripts
 from . import python_runtime
 
@@ -61,6 +61,7 @@ class ChromeScreenAIProvider(OCRProvider):
         self._python_path: Optional[str] = None
 
         self._persistent_mode = False
+        self._low_priority = False
         self._light_mode = False
         self._light_wanted = False
         self._worker_proc: Optional[subprocess.Popen] = None
@@ -154,6 +155,11 @@ class ChromeScreenAIProvider(OCRProvider):
     def get_init_error(self) -> Optional[str]:
         return self._init_error
 
+    def set_low_priority(self, enabled: bool) -> None:
+        if enabled != self._low_priority:
+            self._low_priority = enabled
+            self.stop_worker()
+
     def set_persistent_mode(self, enabled: bool) -> None:
         """Returns once the worker is loaded or gone, so it belongs in a thread."""
         enabled = bool(enabled)
@@ -231,6 +237,8 @@ class ChromeScreenAIProvider(OCRProvider):
                 self._worker_proc = None
                 return False
 
+            if self._low_priority:
+                lower_priority(self._worker_proc)
             self._start_stderr_drainer(self._worker_proc)
 
             init_msg = {

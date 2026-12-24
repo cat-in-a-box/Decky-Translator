@@ -2033,6 +2033,8 @@ class Plugin:
                 pass  # matched on the frontend; just needs to persist
             elif key == "translation_mode":
                 self._translation_mode = value
+                if self._provider_manager:
+                    self._provider_manager.set_live_mode(value == "live")
                 self._apply_ocr_provider()
             else:
                 logger.warning(f"Unknown setting key: {key}")
@@ -4141,6 +4143,7 @@ class Plugin:
             self._provider_manager.set_rapidocr_box_thresh(self._rapidocr_box_thresh)
             self._provider_manager.set_rapidocr_unclip_ratio(self._rapidocr_unclip_ratio)
             self._provider_manager.set_plugin_on(self._settings.get_setting("enabled", True))
+            self._provider_manager.set_live_mode(self._translation_mode == "live")
             loop = asyncio.get_running_loop()
             self._provider_manager.on_download_finished(lambda: loop.call_soon_threadsafe(self._update_engines))
             self._update_engines()

@@ -10,7 +10,7 @@ import threading
 import unicodedata
 from typing import List, Optional
 
-from .base import TranslationProvider, ProviderType
+from .base import TranslationProvider, ProviderType, lower_priority
 from .nllb_downloader import NLLB_LANG_MAP, NLLBDownloader
 from .language_detection import CJK_FAMILIES, dominant_family, flores_families, letter_families
 from .sugoi_glossary import SUGOI_TERMS as _SUGOI_TERMS
@@ -489,6 +489,7 @@ class CT2TranslateProvider(TranslationProvider):
         self._loaded_model_dir = None
         self._python_path = None
         self._persistent_mode = False
+        self._low_priority = False
         self._worker_persistent = False
 
         bin_worker = os.path.join(
@@ -538,6 +539,8 @@ class CT2TranslateProvider(TranslationProvider):
                     env=env,
                     bufsize=0,
                 )
+                if self._low_priority:
+                    lower_priority(self._worker_process)
                 self._loaded_model_dir = None
                 self._worker_persistent = 'CT2_PERSISTENT' in env
                 logger.info("CT2 translation worker started")
@@ -963,6 +966,11 @@ class CT2TranslateProvider(TranslationProvider):
                 pass
             self._worker_process = None
             self._loaded_model_dir = None
+
+    def set_low_priority(self, enabled: bool) -> None:
+        if enabled != self._low_priority:
+            self._low_priority = enabled
+            self.shutdown()
 
     def set_persistent_mode(self, enabled: bool) -> None:
         """Returns once the model is loaded or the worker is gone, so it belongs in a thread."""

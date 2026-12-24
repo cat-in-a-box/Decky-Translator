@@ -1,6 +1,8 @@
 # providers/base.py
 # Abstract base classes for OCR and Translation providers
 
+import logging
+import os
 import select
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
@@ -9,6 +11,8 @@ from enum import Enum
 from urllib.parse import quote
 
 import requests
+
+logger = logging.getLogger(__name__)
 
 
 class NetworkError(Exception):
@@ -49,6 +53,14 @@ def read_worker_answer(proc, engine: str) -> bytes:
         proc.kill()
         raise EngineHungError(engine)
     return proc.stdout.readline()
+
+
+def lower_priority(proc) -> None:
+    """Leaves the processor to the game first. Only a new process gets the normal priority back."""
+    try:
+        os.sched_setscheduler(proc.pid, os.SCHED_IDLE, os.sched_param(0))
+    except OSError as e:
+        logger.warning(f"Could not lower the priority of a worker: {e}")
 
 
 # One shared session keeps the TLS connection open, because live mode calls Google several times a second.

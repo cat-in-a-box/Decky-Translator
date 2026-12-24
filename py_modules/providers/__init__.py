@@ -98,6 +98,7 @@ class ProviderManager:
         # An engine must not be started while its files are deleted or replaced.
         self._engines_lock = threading.Lock()
         self._plugin_on = True
+        self._live_mode = False
 
         # CT2 translation
         self._ct2_models_dir = None
@@ -247,6 +248,9 @@ class ProviderManager:
     def set_plugin_on(self, plugin_on: bool) -> None:
         self._plugin_on = bool(plugin_on)
 
+    def set_live_mode(self, live_mode: bool) -> None:
+        self._live_mode = bool(live_mode)
+
     def update_engines(self) -> None:
         """Keeps the local engines in use loaded and frees the others. Waits for a running read, so it belongs in a thread."""
         with self._engines_lock:
@@ -264,12 +268,17 @@ class ProviderManager:
             if not (self._plugin_on and self._translates_offline()):
                 self._free_offline_translation()
 
+            # Live works while the game runs, so its engines must not slow the game down.
+            if ocr == ProviderType.CHROME_SCREEN_AI:
+                self.get_ocr_provider(ocr).set_low_priority(self._live_mode)
             if ocr:
                 self.get_ocr_provider(ocr).set_persistent_mode(True)
             # Asked once more, because the plugin may have been switched off or unloaded while the OCR engine was loading.
             if self._plugin_on and self._translates_offline():
+                ct2 = self.get_translation_provider(ProviderType.CT2)
+                ct2.set_low_priority(self._live_mode)
                 # NLLB is too big to stay for good, its worker leaves by itself some time after the last translation.
-                self.get_translation_provider(ProviderType.CT2).set_persistent_mode(self._ct2_model == "sugoi")
+                ct2.set_persistent_mode(self._ct2_model == "sugoi")
 
     def _free_offline_translation(self) -> None:
         ct2 = self._translation_providers.get(ProviderType.CT2)
