@@ -550,7 +550,7 @@ class CT2TranslateProvider(TranslationProvider):
                 self._worker_process = None
                 return False
 
-    def _send_command(self, cmd: dict, timeout: float = WORKER_TIMEOUT) -> dict:
+    def _send_command(self, cmd: dict, timeout: float = WORKER_TIMEOUT, on_ready=None) -> dict:
         with self._worker_lock:
             if not self._worker_process or self._worker_process.poll() is not None:
                 return {"ok": False, "error": "Worker not running"}
@@ -561,19 +561,24 @@ class CT2TranslateProvider(TranslationProvider):
                 self._worker_process.stdin.flush()
 
                 import select
-                ready, _, _ = select.select(
-                    [self._worker_process.stdout], [], [], timeout
-                )
-                if not ready:
-                    # Its late answer would be taken for the answer to the next text.
-                    self._kill_worker_unlocked()
-                    return {"ok": False, "error": "Worker timed out"}
+                while True:
+                    ready, _, _ = select.select(
+                        [self._worker_process.stdout], [], [], timeout
+                    )
+                    if not ready:
+                        # Its late answer would be taken for the answer to the next text.
+                        self._kill_worker_unlocked()
+                        return {"ok": False, "error": "Worker timed out"}
 
-                response_line = self._worker_process.stdout.readline()
-                if not response_line:
-                    return {"ok": False, "error": "Worker closed unexpectedly"}
+                    response_line = self._worker_process.stdout.readline()
+                    if not response_line:
+                        return {"ok": False, "error": "Worker closed unexpectedly"}
 
-                return json.loads(response_line.decode('utf-8'))
+                    answer = json.loads(response_line.decode('utf-8'))
+                    if "ready" not in answer:
+                        return answer
+                    if on_ready:
+                        on_ready(answer)
             except BrokenPipeError:
                 self._worker_process = None
                 self._loaded_model_dir = None
@@ -634,15 +639,16 @@ class CT2TranslateProvider(TranslationProvider):
         return results[0] if results else text
 
     async def translate_batch(
-        self, texts: List[str], source_lang: str, target_lang: str
+        self, texts: List[str], source_lang: str, target_lang: str, on_ready=None
     ) -> List[str]:
+        """on_ready(text, translation) is called from another thread for each text that is finished before the others."""
         import asyncio
         return await asyncio.to_thread(
-            self._translate_batch_sync, texts, source_lang, target_lang
+            self._translate_batch_sync, texts, source_lang, target_lang, on_ready
         )
 
     def _translate_batch_sync(
-        self, texts: List[str], source_lang: str, target_lang: str
+        self, texts: List[str], source_lang: str, target_lang: str, on_ready=None
     ) -> List[str]:
         if not texts:
             return []
@@ -824,52 +830,9 @@ class CT2TranslateProvider(TranslationProvider):
             elif lm["kind"] == "translate" and lm["tag"] != src_nllb:
                 logger.debug(f"  CT2 line re-tagged {lm['tag']}: {lm['orig'][:80]}")
 
-        if unique_fragments:
-            for i, f in enumerate(unique_fragments):
-                logger.debug(
-                    f"  CT2 input[{i}]: ({len(f)} chars, {unique_tags[i]}) {f[:200]}"
-                )
-            result = self._send_command({
-                "cmd": "translate",
-                "texts": unique_fragments,
-                "src_langs": unique_tags,
-                "tgt_lang": tgt_nllb,
-            })
-            if not result.get("ok"):
-                logger.error(f"Translation failed: {result.get('error')}")
-                return texts
-
-            unique_translations = result.get("translations")
-            if not isinstance(unique_translations, list) or len(unique_translations) != len(unique_fragments):
-                logger.error(
-                    f"Worker returned malformed response: expected {len(unique_fragments)} "
-                    f"translations, got {len(unique_translations) if isinstance(unique_translations, list) else type(unique_translations).__name__}"
-                )
-                return texts
-            fallback_flags = result.get("fallbacks")
-            if not isinstance(fallback_flags, list) or len(fallback_flags) != len(unique_fragments):
-                fallback_flags = [False] * len(unique_fragments)
-
-            token_counts = result.get("token_counts") or []
-            if token_counts:
-                logger.debug(f"  CT2 token counts: {token_counts}")
-            if result.get("confidences"):
-                logger.debug(f"  CT2 per-token log-probs: {result['confidences']}")
-            for i, tc in enumerate(token_counts):
-                # Output pinned at the decoding cap means the tail was cut off
-                if tc.get("output", 0) >= min(32 + 3 * tc.get("input", 0), 256):
-                    logger.warning(
-                        f"  CT2 possible truncation on fragment {i}: {unique_fragments[i][:80]}"
-                    )
-        else:
-            unique_translations = []
-            fallback_flags = []
-
-        translations = []
-        for slot in slots:
+        def put_together(slot, unique_translations, fallback_flags):
             if slot["kind"] == "skip":
-                translations.append(slot["source"])
-                continue
+                return slot["source"]
             parts = []
             translated_lines = 0
             for lm in lines_meta[slot["start"]:slot["end"]]:
@@ -939,11 +902,67 @@ class CT2TranslateProvider(TranslationProvider):
                     if lm.get("quote"):
                         joined = '"' + joined.strip("\"'“”「」") + '"'
                     parts.append(lm["sep"] + lm.get("name", "") + joined)
+            # Nothing got translated
             if translated_lines == 0:
-                # Nothing got translated
-                translations.append(slot["source"])
-            else:
-                translations.append("".join(parts))
+                return slot["source"]
+            return "".join(parts)
+
+        done, rejected = {}, {}
+        waiting = [(slot, {fe["idx"] for lm in lines_meta[slot["start"]:slot["end"]] for fe in lm["frags"]}) for slot in slots]
+
+        def on_part(part):
+            # An error here would leave the rest of the answer in the pipe, and the next text would get it.
+            try:
+                done[part["ready"]], rejected[part["ready"]] = part["translation"], part["fallback"]
+                for entry in [e for e in waiting if e[1] <= done.keys()]:
+                    waiting.remove(entry)
+                    on_ready(entry[0]["source"], put_together(entry[0], done, rejected))
+            except Exception as e:
+                logger.warning(f"A finished text could not be shown early: {e}")
+
+        if unique_fragments:
+            for i, f in enumerate(unique_fragments):
+                logger.debug(
+                    f"  CT2 input[{i}]: ({len(f)} chars, {unique_tags[i]}) {f[:200]}"
+                )
+            result = self._send_command({
+                "cmd": "translate",
+                "texts": unique_fragments,
+                "src_langs": unique_tags,
+                "tgt_lang": tgt_nllb,
+                "progress": on_ready is not None,
+            }, on_ready=on_part)
+            if not result.get("ok"):
+                logger.error(f"Translation failed: {result.get('error')}")
+                return texts
+
+            unique_translations = result.get("translations")
+            if not isinstance(unique_translations, list) or len(unique_translations) != len(unique_fragments):
+                logger.error(
+                    f"Worker returned malformed response: expected {len(unique_fragments)} "
+                    f"translations, got {len(unique_translations) if isinstance(unique_translations, list) else type(unique_translations).__name__}"
+                )
+                return texts
+            fallback_flags = result.get("fallbacks")
+            if not isinstance(fallback_flags, list) or len(fallback_flags) != len(unique_fragments):
+                fallback_flags = [False] * len(unique_fragments)
+
+            token_counts = result.get("token_counts") or []
+            if token_counts:
+                logger.debug(f"  CT2 token counts: {token_counts}")
+            if result.get("confidences"):
+                logger.debug(f"  CT2 per-token log-probs: {result['confidences']}")
+            for i, tc in enumerate(token_counts):
+                # Output pinned at the decoding cap means the tail was cut off
+                if tc.get("output", 0) >= min(32 + 3 * tc.get("input", 0), 256):
+                    logger.warning(
+                        f"  CT2 possible truncation on fragment {i}: {unique_fragments[i][:80]}"
+                    )
+        else:
+            unique_translations = []
+            fallback_flags = []
+
+        translations = [put_together(slot, unique_translations, fallback_flags) for slot in slots]
 
         for i, t in enumerate(translations):
             src_len = len(texts[i]) if i < len(texts) else 0

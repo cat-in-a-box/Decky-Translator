@@ -503,7 +503,8 @@ class ProviderManager:
         self,
         texts: List[str],
         source_lang: str,
-        target_lang: str
+        target_lang: str,
+        on_ready=None
     ) -> List[str]:
         """
         Perform translation with automatic provider selection.
@@ -512,6 +513,7 @@ class ProviderManager:
             texts: List of texts to translate
             source_lang: Source language code
             target_lang: Target language code
+            on_ready: Called with a text and its translation as soon as it is finished, only by offline translation
 
         Returns:
             List of translated texts
@@ -523,6 +525,8 @@ class ProviderManager:
         if provider and provider.is_available(source_lang, target_lang):
             provider_name = provider.name
             logger.debug(f"Using {provider_name} for translation")
+            if on_ready and isinstance(provider, CT2TranslateProvider):
+                return await provider.translate_batch(texts, source_lang, target_lang, on_ready=on_ready)
             return await provider.translate_batch(texts, source_lang, target_lang)
 
         logger.warning("No translation provider available")

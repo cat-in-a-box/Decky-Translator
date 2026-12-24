@@ -7,6 +7,7 @@ Commands:
     {"cmd": "load", "model_dir": "/path/to/model", "model_type": "nllb"|"sugoi"}
     {"cmd": "translate", "texts": ["Hello", "World"], "src_langs": ["eng_Latn", "eng_Latn"], "tgt_lang": "fra_Latn"}
         (src_lang is also accepted as a single default for all items)
+        (with "progress": true a line {"ready": 0, "translation": "...", "fallback": false} comes for each finished text first)
     {"cmd": "lid", "texts": ["..."], "candidates": [["de", "en"]]}
     {"cmd": "unload"}
     {"cmd": "shutdown"}
@@ -231,7 +232,7 @@ def main():
         model_type = "nllb"
         loaded_model_dir = None
 
-    def translate_texts(texts, src_langs, tgt_lang):
+    def translate_texts(texts, src_langs, tgt_lang, progress=False):
         ready = translator is not None and (
             (src_tokenizer is not None and tgt_tokenizer is not None)
             if model_type == "sugoi" else tokenizer is not None
@@ -282,52 +283,18 @@ def main():
 
             max_output = min(max_output, 256)
 
-            results = translator.translate_batch(
-                tokenized,
-                target_prefix=[[tgt_lang]] * len(texts) if model_type != "sugoi" else None,
-                beam_size=beam,
-                max_decoding_length=max_output,
-                max_input_length=512,
-                repetition_penalty=rep_pen,
-                length_penalty=length_pen,
-                no_repeat_ngram_size=no_repeat,
-                disable_unk=True,
-                replace_unknowns=True,
-                return_scores=True,
-            )
-
-            # Detokenize and validate each translation
-            translations = []
-            token_counts = []
-            confidences = []
-            fallbacks = []
-            for i, result in enumerate(results):
+            def finish(i, tokens, score):
+                """What becomes of one text: its translation, how many tokens it took, how sure the model is, whether it was rejected."""
                 src_text = texts[i]
                 input_token_count = len(tokenized[i]) - overhead
-                # NLLB occasionally returns no hypothesis on weird input.
-                # Fall back to the source instead of crashing or emitting ""
-                if not result.hypotheses or not result.hypotheses[0]:
-                    translations.append(src_text)
-                    token_counts.append({"input": input_token_count, "output": 0})
-                    confidences.append(0.0)
-                    fallbacks.append(True)
-                    continue
-                tokens = result.hypotheses[0]
-                score = result.scores[0] if result.scores else 0.0
                 if model_type != "sugoi" and tokens and tokens[0] == tgt_lang:
                     tokens = tokens[1:]
                 # Only the target-lang prefix came out - nothing to translate.
                 # Return source instead of an empty string.
                 if not tokens:
-                    translations.append(src_text)
-                    token_counts.append({"input": input_token_count, "output": 0})
-                    confidences.append(round(score, 3))
-                    fallbacks.append(True)
-                    continue
-                token_counts.append({"input": input_token_count, "output": len(tokens)})
+                    return src_text, 0, round(score, 3), True
                 # Per-token log-prob normalizes across output lengths
-                per_token = score / max(len(tokens), 1)
-                confidences.append(round(per_token, 3))
+                per_token = score / len(tokens)
                 text = (tgt_tokenizer if model_type == "sugoi" else tokenizer).decode(tokens)
                 if model_type == "sugoi":
                     text = _scrub_sugoi_artifacts(src_text, text)
@@ -355,12 +322,51 @@ def main():
                     fallback = True
                 if not fallback and _output_script_mismatch(src_text, text, tgt_lang):
                     fallback = True
+                return src_text if fallback else text, len(tokens), round(per_token, 3), fallback
 
-                if fallback:
-                    text = src_text
+            written = {}
 
-                fallbacks.append(fallback)
+            def on_token(token):
+                tokens, log_probs = written.setdefault(token.batch_id, ([], []))
+                tokens.append(token.token)
+                log_probs.append(token.log_prob)
+                if token.is_last:
+                    # The model's own score counts the closing token too.
+                    score = sum(log_probs) / len(log_probs) ** length_pen
+                    text, _, _, fallback = finish(token.batch_id, [t for t in tokens if t != "</s>"], score)
+                    send({"ready": token.batch_id, "translation": text, "fallback": fallback})
+                return False
+
+            results = translator.translate_batch(
+                tokenized,
+                target_prefix=[[tgt_lang]] * len(texts) if model_type != "sugoi" else None,
+                beam_size=beam,
+                max_decoding_length=max_output,
+                max_input_length=512,
+                repetition_penalty=rep_pen,
+                length_penalty=length_pen,
+                no_repeat_ngram_size=no_repeat,
+                disable_unk=True,
+                replace_unknowns=True,
+                return_scores=True,
+                # Beam search has no finished text before its end.
+                callback=on_token if progress and beam == 1 else None,
+            )
+
+            # Detokenize and validate each translation
+            translations = []
+            token_counts = []
+            confidences = []
+            fallbacks = []
+            for i, result in enumerate(results):
+                # NLLB sometimes gives no answer at all for odd input.
+                tokens = result.hypotheses[0] if result.hypotheses else []
+                score = result.scores[0] if tokens and result.scores else 0.0
+                text, count, confidence, fallback = finish(i, tokens, score)
                 translations.append(text)
+                token_counts.append({"input": len(tokenized[i]) - overhead, "output": count})
+                confidences.append(confidence)
+                fallbacks.append(fallback)
 
             return {
                 "ok": True,
@@ -426,7 +432,7 @@ def main():
             elif len(src_langs) != len(texts):
                 send({"ok": False, "error": "src_langs length mismatch"})
             else:
-                result = translate_texts(texts, src_langs, tgt_lang)
+                result = translate_texts(texts, src_langs, tgt_lang, bool(cmd.get("progress")))
                 send(result)
 
         elif command == "lid":

@@ -132,6 +132,17 @@ export class TextTranslator {
         }
     }
 
+    // The labels of the running translation that are ready, from the given one on, each with its place among the regions.
+    async translatedSoFar(since: number): Promise<[number, TranslatedRegion][]> {
+        try {
+            const answer = await call<[number], [number, TranslatedRegion][] | null>('translated_so_far', since);
+            return Array.isArray(answer) ? answer : [];
+        } catch (error) {
+            logger.warn('TextTranslator', 'Asking for finished labels failed', error);
+            return [];
+        }
+    }
+
     // fresh: retry pass that skips the cache and replaces its entries with the new result
     async translateText(textRegions: TextRegion[], fresh: boolean = false): Promise<TranslatedRegion[]> {
         try {

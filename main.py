@@ -1744,6 +1744,10 @@ class Plugin:
     ))
     _live_last_activity: float = 0.0
     _live_inflight: int = 0
+    # The picture that is being read before the page has asked for it, and its reading.
+    _early_read = (None, None)
+    # [index, region] of the labels that have their text while the others are still being translated.
+    _labels_ready = ()
     _ink_words_lock = asyncio.Lock()
     _LIVE_SESSION_TIMEOUT_S: float = 30.0
     _live_session_lock = None
@@ -2567,6 +2571,10 @@ class Plugin:
                     logger.error("No capture backend available for this session")
                     return result
 
+                if result["path"] and result["base64"]:
+                    # Reading starts here, because the picture takes a while to get to the page.
+                    self._early_read = (result["path"], asyncio.create_task(Plugin._read_screenshot(self, result["path"])))
+                    await asyncio.sleep(0)
                 if result["path"] or self._capture_backend is not None:
                     return result
 
@@ -3111,6 +3119,13 @@ class Plugin:
             return []
 
     async def recognize_text_file(self, image_path: str):
+        path, reading = self._early_read
+        if path == image_path:
+            self._early_read = (None, None)
+            return await reading
+        return await Plugin._read_screenshot(self, image_path)
+
+    async def _read_screenshot(self, image_path: str):
         self._live_inflight += 1
         try:
             if not os.path.exists(image_path):
@@ -3226,9 +3241,14 @@ class Plugin:
             self._live_inflight -= 1
             self._live_last_activity = time.monotonic()
 
+    async def translated_so_far(self, since: int):
+        return self._labels_ready[since:]
+
     # fresh: a user retry, which skips cached answers and replaces them with the new result
     async def translate_text(self, text_regions, target_language=None, input_language=None, fresh=False):
         self._live_inflight += 1
+        # Its own list, so an older translation that still runs cannot write into this one.
+        ready = self._labels_ready = []
         try:
             if not text_regions:
                 return []
@@ -3290,11 +3310,30 @@ class Plugin:
 
             to_request = [t for t in texts_to_translate if t not in cached]
 
+            def shown(source, translation):
+                # A failed item shows its original text, and a translation in the wrong script is no translation.
+                return source if translation is None or off_script(translation, input_lang, target_lang) else translation
+
+            def settled(region, by_unit):
+                glyph, units = units_by_text[asked_text(region)]
+                return settle(region, assemble(glyph, units, [by_unit.get(u, u) for u in units]))
+
+            finished = {s: shown(s, t) for s, t in cached.items()}
+            waiting = {i: set(units_by_text[asked_text(r)][1]).intersection(to_request)
+                       for i, r in enumerate(text_regions) if r.get("translatedText") is None}
+
+            def on_ready(source, translation):
+                finished[source] = shown(source, translation)
+                for i in [i for i, units in waiting.items() if units <= finished.keys()]:
+                    del waiting[i]
+                    ready.append([i, settled(text_regions[i], finished)])
+
             start_time = time.time()
             # Asked at the same time as the text itself, so a label does not wait for its colours.
             inked = asyncio.create_task(self._with_ink_words(text_regions, input_lang, target_lang, fresh=fresh))
             requested = await self._provider_manager.translate_text(
-                to_request, source_lang=input_lang, target_lang=target_lang
+                to_request, source_lang=input_lang, target_lang=target_lang,
+                on_ready=on_ready if self._translation_mode != "live" else None
             ) if to_request else []
             elapsed = time.time() - start_time
             logger.info(f"Translation completed in {elapsed:.2f}s, {len(to_request)} new / {len(cached)} cached")
@@ -3310,12 +3349,8 @@ class Plugin:
                     replace=fresh,
                 )
 
-            # A failed item shows its original text.
             failed = {s for s, t in zip(to_request, requested) if t is None}
-            result_map = {s: (t if t is not None else s) for s, t in zip(to_request, requested)}
-            result_map.update(cached)
-            # A translation in the wrong script is no translation, so the text is shown as it was read.
-            result_map = {s: (s if off_script(t, input_lang, target_lang) else t) for s, t in result_map.items()}
+            result_map = {s: shown(s, t) for s, t in [*zip(to_request, requested), *cached.items()]}
 
             await asyncio.wait({inked}, timeout=INK_WORDS_WAIT_LIVE_S if self._translation_mode == "live" else INK_WORDS_WAIT_S)
             translated_regions = []
@@ -3323,10 +3358,9 @@ class Plugin:
                 if region.get("translatedText") is not None:
                     translated_regions.append({**region, "translatedText": finalize(region["text"], region["translatedText"])})
                 else:
-                    glyph, units = units_by_text[asked_text(region)]
                     translated_regions.append({
-                        **settle(region, assemble(glyph, units, [result_map.get(u, u) for u in units])),
-                        "failed": not failed.isdisjoint(units),
+                        **settled(region, result_map),
+                        "failed": not failed.isdisjoint(units_by_text[asked_text(region)][1]),
                     })
 
             logger.debug(f"Returning {len(translated_regions)} translated regions (from {len(text_regions)} input regions)")

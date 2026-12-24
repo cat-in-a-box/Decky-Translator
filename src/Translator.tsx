@@ -60,6 +60,9 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 }
 
 const RETRY_NOTICE_MS = 1000;
+const READY_POLL_MS = 200;
+// Every portion of ready labels sets all of them anew, so a full screen comes in fewer and bigger portions.
+const LABELS_SET_ANEW = 400;
 // Holding the hide button this long makes it a peek: the labels come back on release.
 const PEEK_HOLD_MS = 400;
 // The status tab fits about this much of an error.
@@ -1296,24 +1299,12 @@ export class GameTranslatorLogic {
                     this.imageState.updateProcessingStep("Translating text");
                 }
 
-                // Translate text (skips backend call if already translated by OCR provider)
-                let translatedRegions = await this.textTranslator.translateText(textRegions);
-                if (isCancelled()) {
+                const translatedRegions = await this.translateShot(textRegions, isCancelled);
+                if (!translatedRegions) {
                     logger.debug('Translator', 'Translation cancelled after translation step');
                     return;
                 }
-                translatedRegions = this.hideNamesBesideIcons(translatedRegions);
-                logger.info('Translator', `Translation complete: ${translatedRegions.length} regions`);
-
-                if (this.hideIdenticalTranslations) {
-                    const before = translatedRegions.length;
-                    translatedRegions = translatedRegions.filter(r =>
-                        r.translatedText.trim().toLowerCase() !== r.text.trim().toLowerCase()
-                    );
-                    if (translatedRegions.length < before) {
-                        logger.info('Translator', `Filtered ${before - translatedRegions.length} identical translations`);
-                    }
-                }
+                logger.info('Translator', `Translation complete: ${translatedRegions.length} of ${textRegions.length} regions shown`);
 
                 this.imageState.showTranslatedImage(result.base64, translatedRegions);
                 this.lastShot = { image: result.base64, regions: textRegions };
@@ -1345,6 +1336,39 @@ export class GameTranslatorLogic {
             if (!isCancelled()) {
                 this.isProcessing = false;
             }
+        }
+    }
+
+    // The labels for the texts of a screenshot, null when the run was cancelled meanwhile.
+    private translateShot = async (regions: TextRegion[], isCancelled: () => boolean, fresh = false): Promise<TranslatedRegion[] | null> => {
+        let answered = false;
+        const answer = this.textTranslator.translateText(regions, fresh).finally(() => { answered = true; });
+        this.imageState.setComing(regions);
+        if (this.translationProvider === 'ct2' && this.ocrProvider !== 'gemini_vision') {
+            void this.showReadyLabels(regions, () => answered || isCancelled());
+        }
+        const translated = await answer;
+        if (isCancelled()) return null;
+        return this.hideNamesBesideIcons(translated).filter(r => !this.isRepeat(r));
+    }
+
+    private isRepeat = (r: TranslatedRegion): boolean =>
+        this.hideIdenticalTranslations && r.translatedText.trim().toLowerCase() === r.text.trim().toLowerCase();
+
+    // Offline translation takes seconds, so each label shows as soon as it is ready.
+    private showReadyLabels = async (regions: TextRegion[], isOver: () => boolean): Promise<void> => {
+        let labels: TranslatedRegion[] = regions.map(r => ({ ...r, translatedText: '', silent: true, waiting: true }));
+        let known = 0;
+        while (true) {
+            await new Promise(resolve => setTimeout(resolve, READY_POLL_MS));
+            if (isOver()) return;
+            const ready = await this.textTranslator.translatedSoFar(known);
+            if (isOver()) return;
+            if (!ready.length || ready.length * LABELS_SET_ANEW < regions.length ** 2) continue;
+            known += ready.length;
+            const byPlace = new Map(ready);
+            labels = this.hideNamesBesideIcons(labels.map((r, i) => byPlace.get(i) ?? r)).map(r => (this.isRepeat(r) ? { ...r, silent: true } : r));
+            this.imageState.setRegions(labels);
         }
     }
 
@@ -1403,13 +1427,8 @@ export class GameTranslatorLogic {
                 return;
             }
 
-            let translated = this.hideNamesBesideIcons(await this.textTranslator.translateText(regions, true));
-            if (isCancelled()) return;
-            if (this.hideIdenticalTranslations) {
-                translated = translated.filter(r =>
-                    r.translatedText.trim().toLowerCase() !== r.text.trim().toLowerCase()
-                );
-            }
+            const translated = await this.translateShot(regions, isCancelled, true);
+            if (!translated) return;
             this.lastShot = { image: shot.image, regions };
             this.imageState.showTranslatedImage(shot.image, translated);
         } catch (error) {
