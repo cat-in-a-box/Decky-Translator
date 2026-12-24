@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       release_version:
-        description: 'Version to release (e.g., v0.7.2). Leave empty for dev build only.'
+        description: 'Version to release (e.g., 1.0.0). Leave empty for dev build only.'
         required: false
         type: string
 
@@ -22,6 +22,17 @@ jobs:
       is_release: ${{ steps.version.outputs.is_release }}
       sha256: ${{ steps.dependencies_hash.outputs.sha256 }}
     steps:
+      # The next release finds the old version in package.json only in this format.
+      - name: Check the release version
+        if: inputs.release_version != ''
+        env:
+          RELEASE_VERSION: ${{ inputs.release_version }}
+        run: |
+          if [[ ! "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Release version must look like 1.0.0, got '$RELEASE_VERSION'"
+            exit 1
+          fi
+
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
