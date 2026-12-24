@@ -216,9 +216,15 @@ class FreeTranslateProvider(TranslationProvider):
                 shorter = shorter.replace(options[0], options[1], 1)
         return [v for v in dict.fromkeys((whole, shorter)) if v.strip()]
 
+    def _extras_wait(self) -> bool:
+        """Shorter versions and coloured words leave the per-text client alone while normal translation needs it."""
+        now = time.time()
+        in_use = self._use_fallback and now - self._fallback_since < self.PRIMARY_RETRY_SECONDS
+        return in_use or now < max(self._versions_blocked_until, self._blocked_until)
+
     def _run_versions(self, texts: List[str], source_lang: str, target_lang: str, timeout: float) -> List[Optional[List[str]]]:
         results: List[Optional[List[str]]] = [None] * len(texts)
-        if time.time() < self._versions_blocked_until:
+        if self._extras_wait():
             return results
         stop = threading.Event()
 
@@ -249,7 +255,7 @@ class FreeTranslateProvider(TranslationProvider):
         return await asyncio.to_thread(self._run_versions, texts, self._map_language(source_lang), self._map_language(target_lang), 5.0)
 
     def _run_marked(self, texts: List[str], source_lang: str, target_lang: str, timeout: float) -> List[Optional[str]]:
-        if time.time() < self._versions_blocked_until:
+        if self._extras_wait():
             return [None] * len(texts)
         try:
             # The client of the per-text requests: the batch one drops some of the marked texts.
