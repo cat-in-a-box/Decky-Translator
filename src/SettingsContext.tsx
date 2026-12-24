@@ -281,7 +281,7 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                 logic.setShorterTranslations(serverSettings.shorter_translations ?? false);
                 logic.setLiveKeepTranslation(serverSettings.live_keep_translation ?? false);
                 logic.setDictionaryEnabled(serverSettings.dictionary_enabled ?? false);
-                logic.setLiveDebug(serverSettings.live_debug ?? false);
+                logic.setLiveDebug(serverSettings.debug_mode || false);
 
                 logger.info('SettingsContext', 'All settings loaded successfully');
                 logger.logObject('SettingsContext', 'Settings', mappedSettings);
@@ -402,6 +402,7 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                     break;
                 case 'debugMode':
                     logger.setEnabled(value);
+                    logic.setLiveDebug(value);
                     break;
                 case 'fontScale':
                     logic.setFontScale(value);

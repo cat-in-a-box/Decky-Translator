@@ -939,7 +939,7 @@ export interface LiveDebugSwitches {
     pacing?: Partial<LivePacing>;
 }
 
-// Test hooks behind the hand-set live_debug setting: a log of what the live loop did, and switches for comparing variants.
+// Test hooks behind Debug mode: a log of what the live loop did, and switches for comparing variants.
 export class LiveDebug {
     switches: LiveDebugSwitches = {};
     events: Array<Record<string, unknown>> = [];

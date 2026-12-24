@@ -1543,7 +1543,7 @@ export class GameTranslatorLogic {
         this.imageState.setAllowLabelGrowth(allow);
     }
 
-    // Hand-set test switch: puts the live loop's log and A/B switches where a debugger can reach them.
+    // Puts the live loop's log and A/B switches where a debugger can reach them.
     setLiveDebug = (enabled: boolean): void => {
         if (enabled === !!this.liveDebug) return;
         const host = window as unknown as { __dtLiveDebug?: LiveDebug };

@@ -2143,8 +2143,6 @@ class Plugin:
                 # No UI toggle and no default written to the file: the dictionary stays hidden unless set by hand.
                 "dictionary_enabled": self._settings.get_setting("dictionary_enabled", False),
                 "hide_kofi": self._settings.get_setting("hide_kofi", False),
-                # Also set by hand only: test hooks for live mode.
-                "live_debug": self._settings.get_setting("live_debug", False),
             }
             return settings
         except Exception as e:
