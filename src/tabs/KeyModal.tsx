@@ -45,7 +45,7 @@ const CSS = `
     .dt-key-guide svg { border-radius: 4px; }
 `;
 
-type Verdict = { tone: 'wait' | 'good' | 'warn'; text: string };
+type Verdict = { tone: 'wait' | 'good' | 'warn'; text: string; refused?: boolean };
 const MARKS = { wait: BsArrowRepeat, good: BsCheckLg, warn: BsExclamationLg };
 
 const askGoogle = async (engine: string): Promise<Verdict> => {
@@ -55,7 +55,8 @@ const askGoogle = async (engine: string): Promise<Verdict> => {
         const failed = parts.filter(p => !p.ok);
         if (failed.length) {
             const reason = failed[0].reason || 'No answer from Google';
-            return { tone: 'warn', text: failed.length < parts.length ? `${failed[0].name}: ${reason}` : reason };
+            const refused = failed.some(p => p.reason === 'Invalid API key');
+            return { tone: 'warn', text: failed.length < parts.length ? `${failed[0].name}: ${reason}` : reason, refused };
         }
         if (parts.length) return { tone: 'good', text: '' };
     } catch {
@@ -72,6 +73,8 @@ const KeyModal: VFC<{ kind: KeyKind; current: string; mode: string; onSave: (key
     const line = useRef<HTMLDivElement>(null);
     const open = useRef(true);
     const closeTimer = useRef<ReturnType<typeof setTimeout>>();
+    const lastSaved = useRef(current);
+    const keyToKeep = useRef(current);
 
     const check = async (key: string): Promise<Verdict> => {
         setVerdict({ tone: 'wait', text: '', key });
@@ -113,8 +116,16 @@ const KeyModal: VFC<{ kind: KeyKind; current: string; mode: string; onSave: (key
             closeModal?.();
             return;
         }
+        lastSaved.current = key;
         await onSave(key);
-        const { tone } = await check(key);
+        const { tone, text, refused } = await check(key);
+        if (lastSaved.current !== key) return;
+        // Google can only be asked about a saved key, and a wrong one must not cost the user the one that works.
+        if (!refused) keyToKeep.current = key;
+        else if (keyToKeep.current !== key) {
+            await onSave(keyToKeep.current);
+            if (keyToKeep.current && open.current) setVerdict({ tone, text: `${text}, the old key is kept`, key });
+        }
         if (tone === 'good' && open.current) closeTimer.current = setTimeout(() => closeModal?.(), DONE_MS);
     };
 
@@ -124,7 +135,7 @@ const KeyModal: VFC<{ kind: KeyKind; current: string; mode: string; onSave: (key
             strDescription="To use this engine again, enter the key once more."
             strOKButtonText="Remove"
             bDestructiveWarning={true}
-            onOK={() => { onSave(''); closeModal?.(); }}
+            onOK={() => { lastSaved.current = ''; onSave(''); closeModal?.(); }}
         />
     );
 
