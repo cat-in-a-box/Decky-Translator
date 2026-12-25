@@ -12,6 +12,8 @@ const BACKGROUNDS = [{ label: 'None', data: 'none' }, { label: 'Glass', data: 'g
 // Only a screenshot stands still, so only there the original text can be erased.
 const LIVE_BACKGROUNDS = BACKGROUNDS.filter(b => b.data !== 'none');
 
+const BORDERS = [{ label: 'Off', data: 'off' }, { label: 'Square', data: 'square' }, { label: 'Round', data: 'round' }];
+
 const ALIGNMENTS = [
     { label: 'Auto', data: 'auto' },
     { label: 'Left', data: 'left' },
@@ -59,7 +61,6 @@ export const LookPage: VFC<{ onLook: (spot: PreviewSpot, live?: boolean) => void
                     onChange={(value) => { onLook('quest', false); updateSetting('labelStyle', value, 'Label background'); }}
                     onFocus={at('quest', false)}
                 />
-                <ToggleRow label="Colored border" hint="Shown when the plugin overlay is active" checked={settings.showStatusBorder} onChange={(value) => updateSetting('showStatusBorder', value, 'Colored border')} onFocus={at('border', false)} />
             </ModePart>
             <ModePart live>
                 <ChoiceRow
@@ -69,8 +70,17 @@ export const LookPage: VFC<{ onLook: (spot: PreviewSpot, live?: boolean) => void
                     onChange={(value) => { onLook('quest', true); updateSetting('liveLabelStyle', value, 'Live label background'); }}
                     onFocus={at('quest', true)}
                 />
-                <ToggleRow label="Colored border" hint="Shown while Live is on" checked={settings.showLiveStatusBorder} onChange={(value) => updateSetting('showLiveStatusBorder', value, 'Live colored border')} onFocus={at('border', true)} />
             </ModePart>
+            <Group>
+                <ChoiceRow
+                    label="Border"
+                    hint="Around the screen, in both modes"
+                    choices={BORDERS}
+                    selected={settings.borderStyle}
+                    onChange={(value) => { onLook('border'); updateSetting('borderStyle', value, 'Border'); }}
+                    onFocus={at('border')}
+                />
+            </Group>
             <Group title="Label">
                 <StepRow label="Opacity" hint="Lower lets the game show through" value={settings.labelOpacity} min={MIN_LABEL_OPACITY} max={100} step={10} show={v => `${v}%`} onChange={(value) => updateSetting('labelOpacity', value, 'Label opacity')} onFocus={at('quest')} />
             </Group>

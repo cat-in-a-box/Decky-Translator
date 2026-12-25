@@ -15,7 +15,7 @@ import type { LabelPercents } from "./LiveLabels";
 import { hasTakenOff, wholeRegion } from "./Beside";
 import type { Side } from "./Beside";
 import { StatusFrame, StatusTab } from "./StatusTab";
-import type { ControlKeys, ScreenRect, TabStatus } from "./StatusTab";
+import type { BorderStyle, ControlKeys, ScreenRect, TabStatus } from "./StatusTab";
 import { CompositionRequest, UIComposition } from "./UIComposition";
 import type { ProgressInfo } from "./Input";
 import { logger } from "./Logger";
@@ -168,8 +168,7 @@ export class ImageState {
     private liveLabelStyle: LabelStyle = 'glass';
     private backdrop: Backdrop | null = null;
     private coming: TextRegion[] = [];
-    private shotStatusBorder = true;
-    private liveStatusBorder = true;
+    private borderStyle: BorderStyle = 'round';
     private translatedTextFontStyle: FontStyleOption = 'auto';
     private liveMode: boolean = false;
     private liveFrameDims: { width: number; height: number } | null = null;
@@ -424,14 +423,13 @@ export class ImageState {
         return moved;
     }
 
-    setStatusBorder(mode: 'screenshot' | 'live', shown: boolean): void {
-        if (mode === 'live') this.liveStatusBorder = shown;
-        else this.shotStatusBorder = shown;
+    setBorderStyle(style: BorderStyle): void {
+        this.borderStyle = style;
         this.notifyListeners();
     }
 
-    hasStatusBorder(): boolean {
-        return this.liveMode ? this.liveStatusBorder : this.shotStatusBorder;
+    getBorderStyle(): BorderStyle {
+        return this.borderStyle;
     }
 
     setTranslatedTextFontStyle(style: FontStyleOption): void {
@@ -734,7 +732,7 @@ export const TranslatedTextOverlay: VFC<{
     labelOpacity: number,
     labelStyle: LabelStyle,
     liveBackdrop: Backdrop | null,
-    statusBorder: boolean,
+    borderStyle: BorderStyle,
     translatedTextFontStyle: FontStyleOption,
     liveMode: boolean,
     liveFrameDims: { width: number; height: number } | null,
@@ -766,7 +764,7 @@ export const TranslatedTextOverlay: VFC<{
     previewScreen?: { width: number; height: number },
     // How much the example is shrunk on its page, so sizes measured there are divided by it.
     previewScale?: number
-}> = ({ visible, imageData, regions, coming, loading, processingStep, processingIsError, processingCountdownMs, translationsVisible, fontScale, allowLabelGrowth, translatedTextAlignment, translatedTextFontFamily, labelLanguage, labelOpacity, labelStyle, liveBackdrop, statusBorder, translatedTextFontStyle, liveMode, liveFrameDims, labelsStale, liveStatus, liveHint, userHidden, gameFrozen, controlKeys, onAddToDictionary, onRemoveFromDictionary, onGetSavedFlags, onCheckWordsSaved, onTranslateWord, shorterTexts, onTooLong, subscribeSelectionMode, unsubscribeSelectionMode, subscribeNavButton, unsubscribeNavButton, onExitSelection, subscribeProgress, unsubscribeProgress, subscribeToggleHeld, unsubscribeToggleHeld, preview, previewScreen, previewScale = 1 }) => {
+}> = ({ visible, imageData, regions, coming, loading, processingStep, processingIsError, processingCountdownMs, translationsVisible, fontScale, allowLabelGrowth, translatedTextAlignment, translatedTextFontFamily, labelLanguage, labelOpacity, labelStyle, liveBackdrop, borderStyle, translatedTextFontStyle, liveMode, liveFrameDims, labelsStale, liveStatus, liveHint, userHidden, gameFrozen, controlKeys, onAddToDictionary, onRemoveFromDictionary, onGetSavedFlags, onCheckWordsSaved, onTranslateWord, shorterTexts, onTooLong, subscribeSelectionMode, unsubscribeSelectionMode, subscribeNavButton, unsubscribeNavButton, onExitSelection, subscribeProgress, unsubscribeProgress, subscribeToggleHeld, unsubscribeToggleHeld, preview, previewScreen, previewScale = 1 }) => {
     // Composition layer is handled by CompositionRequest below -- only mounted when visible
 
     // Ref to the screenshot image element
@@ -1265,7 +1263,7 @@ export const TranslatedTextOverlay: VFC<{
         return translationsVisible ? { kind: 'translated', frozen: gameFrozen === true, failed: processingIsError } : { kind: 'original', frozen: gameFrozen === true };
     })();
     // A press that is let go too early would flash the frame around the whole screen.
-    const framed = statusBorder && liveStatus !== 'holding';
+    const framed = borderStyle !== 'off' && liveStatus !== 'holding';
     // The part of the screen the picture fills, in whole pixels of the display.
     const pictureArea = ((): ScreenRect => {
         const gap = (screen: number, picture: number): number => {
@@ -1366,7 +1364,7 @@ export const TranslatedTextOverlay: VFC<{
                         ? { width: `${liveBox.width}px`, height: `${liveBox.height}px` }
                         : { maxHeight: `${screenHeight}px`, maxWidth: `${screenWidth}px` }),
                 }}>
-                    {framed && <StatusFrame status={tabStatus} area={pictureArea} dpr={dpr} subscribeProgress={subscribeProgress} unsubscribeProgress={unsubscribeProgress} />}
+                    {framed && <StatusFrame status={tabStatus} rounded={borderStyle === 'round'} area={pictureArea} dpr={dpr} subscribeProgress={subscribeProgress} unsubscribeProgress={unsubscribeProgress} />}
                     {imageData && (
                     <img
                         ref={imgRef}
@@ -1916,7 +1914,7 @@ export const ImageOverlay: VFC<{ state: ImageState, onDismiss: () => void, onAdd
     const [labelOpacity, setLabelOpacity] = useState<number>(1);
     const [labelStyle, setLabelStyle] = useState<LabelStyle>('solid');
     const [liveBackdrop, setLiveBackdrop] = useState<Backdrop | null>(null);
-    const [statusBorder, setStatusBorder] = useState<boolean>(true);
+    const [borderStyle, setBorderStyle] = useState<BorderStyle>('round');
     const [liveMode, setLiveMode] = useState<boolean>(false);
     const [liveFrameDims, setLiveFrameDims] = useState<{ width: number; height: number } | null>(null);
     const [labelsStale, setLabelsStale] = useState<boolean>(false);
@@ -1973,7 +1971,7 @@ export const ImageOverlay: VFC<{ state: ImageState, onDismiss: () => void, onAdd
             setShorterTexts(state.getShorterTexts());
             setLabelStyle(state.getLabelStyle());
             setLiveBackdrop(state.getBackdrop());
-            setStatusBorder(state.hasStatusBorder());
+            setBorderStyle(state.getBorderStyle());
             setGameFrozen(state.isGameFrozen());
             setLiveMode(currentLiveMode);
             setLiveFrameDims(currentLiveFrameDims);
@@ -2019,7 +2017,7 @@ export const ImageOverlay: VFC<{ state: ImageState, onDismiss: () => void, onAdd
             labelOpacity={labelOpacity}
             labelStyle={labelStyle}
             liveBackdrop={liveBackdrop}
-            statusBorder={statusBorder}
+            borderStyle={borderStyle}
             translatedTextFontStyle={translatedTextFontStyle}
             liveMode={liveMode}
             liveFrameDims={liveFrameDims}

@@ -8,7 +8,7 @@ import type { TranslatedRegion } from "./TextTranslator";
 import { Input, InputMode, ActionType, ProgressInfo, inputModeButtons, quickToggleButton } from "./Input";
 import { ImageState, shorterKey } from "./Overlay";
 import { RECOGNIZING, TRANSLATING } from "./StatusTab";
-import type { ControlKeys } from "./StatusTab";
+import type { BorderStyle, ControlKeys } from "./StatusTab";
 import {
     LiveDebug, LiveOcrPacer, applyLabelInk, applyLabelLooks, keepLabelKeys, latinRowsAreDecor, livePacingFor, reconcileLiveRegions, rejoinReads, toBackdrop,
     toLabelLooks, toLabelPercents, translationAddsNothing,
@@ -1525,8 +1525,8 @@ export class GameTranslatorLogic {
         this.imageState.setFontScale(scale);
     }
 
-    setStatusBorder = (mode: 'screenshot' | 'live', shown: boolean): void => {
-        this.imageState.setStatusBorder(mode, shown);
+    setBorderStyle = (style: BorderStyle): void => {
+        this.imageState.setBorderStyle(style);
     }
 
     setLabelOpacity = (percent: number): void => {

@@ -4,10 +4,11 @@ import witcher from "../../assets/preview-witcher.jpg";
 import witcherPl from "../../assets/preview-witcher-pl.jpg";
 import animalCrossing from "../../assets/preview-animal-crossing.jpg";
 import takeAll from "../../assets/preview-take-all.jpg";
+import corner from "../../assets/preview-corner.jpg";
 import type { TextRegion } from "../TextRecognizer";
 
-export type PreviewFrame = 'witcher' | 'witcherPl' | 'animalCrossing' | 'takeAll';
-export const FRAME_URLS: Record<PreviewFrame, string> = { witcher, witcherPl, animalCrossing, takeAll };
+export type PreviewFrame = 'witcher' | 'witcherPl' | 'animalCrossing' | 'takeAll' | 'corner';
+export const FRAME_URLS: Record<PreviewFrame, string> = { witcher, witcherPl, animalCrossing, takeAll, corner };
 
 // Quest note, place name, task on the right, Ciri's line.
 const WITCHER: Record<string, [string, string, string, string]> = {
@@ -164,6 +165,7 @@ const halves = (s: string): [string, string] => {
 };
 
 function linesOf(frame: PreviewFrame, lang: string): Line[] {
+    if (frame === 'corner') return [];
     if (frame === 'witcher') {
         const [quest, place, task, line] = WITCHER[lang] ?? WITCHER.en;
         return [

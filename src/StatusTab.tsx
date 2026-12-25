@@ -18,6 +18,9 @@ export type TabStatus =
     | { kind: 'live'; working: boolean }
     | { kind: 'live-starting' | 'live-original' };
 
+// The line around the screen in the colour of the current state.
+export type BorderStyle = 'off' | 'square' | 'round';
+
 export type ScreenRect = { left: number; top: number; right: number; bottom: number };
 
 const LOOKS = {
@@ -53,14 +56,17 @@ const MORPH_MS = 230;
 // New words wait for this share of the time, until the old ones are nearly gone.
 const FRESH_WAIT = 0.3;
 
-// The corners of the frame are filled, so that the tab and the buttons look grown out of it.
+const FRAME_ROUND = 12;
+
+// Black behind the round corners blends with the case of the Deck, so the screen itself looks rounded.
 export const StatusFrame: VFC<{
     status: TabStatus | null,
+    rounded: boolean,
     area: ScreenRect,
     dpr: number,
     subscribeProgress?: (cb: (info: ProgressInfo) => void) => void,
     unsubscribeProgress?: (cb: (info: ProgressInfo) => void) => void,
-}> = ({ status, area, dpr, subscribeProgress, unsubscribeProgress }) => {
+}> = ({ status, rounded, area, dpr, subscribeProgress, unsubscribeProgress }) => {
     const [held, setHeld] = useState(false);
 
     useEffect(() => {
@@ -70,6 +76,7 @@ export const StatusFrame: VFC<{
         return () => unsubscribeProgress(cb);
     }, [subscribeProgress, unsubscribeProgress]);
 
+    const width = lineWidth(dpr), round = rounded ? FRAME_ROUND : 0;
     return (
         <div
             style={{
@@ -82,13 +89,16 @@ export const StatusFrame: VFC<{
                 pointerEvents: 'none',
             }}
         >
-            <div style={{ position: 'absolute', inset: `${lineWidth(dpr)}px`, borderRadius: '12px', boxShadow: `0 0 0 20px ${lineColor(status, held)}`, transition: `box-shadow ${MORPH_MS}ms ease-out` }} />
+            {/* The black ends under the middle of the line, or it would show as a dark rim along the curve. */}
+            <div style={{ position: 'absolute', inset: `${width / 2}px`, borderRadius: `${round + width / 2}px`, boxShadow: '0 0 0 20px #000' }} />
+            <div style={{ position: 'absolute', inset: `${width}px`, borderRadius: `${round}px`, boxShadow: `0 0 0 ${width}px ${lineColor(status, held)}`, transition: `box-shadow ${MORPH_MS}ms ease-out` }} />
         </div>
     );
 };
 
 const LEAVE_MS = 160;
-const EDGE = 24;
+// Far enough from the side to keep the tab and the buttons off the round corners.
+const EDGE = FRAME_ROUND + 12;
 // How long a step may take cannot be known, so its fill slows down on the way and waits for the next step.
 const STEP_MS = 5000;
 const DONE_MS = 260;

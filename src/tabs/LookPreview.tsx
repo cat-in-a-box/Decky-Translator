@@ -19,11 +19,11 @@ export const ZOOMS = [1, 1.5, 2, 3];
 
 // What the preview looks at: the quest note, or the place where a row of Look shows.
 export type PreviewSpot = 'quest' | 'border' | 'hints' | 'grow' | 'join' | 'shorter';
-// Per spot: the frame, its point that stays at a share of the window, and its size (as in a game, all of it, or window px per frame px),
+// Per spot: the frame, its point that stays at a share of the window, and its size (as in a game, or window px per frame px),
 // magnified: laid out as in a game and then enlarged, or a text too long for its button would fit there.
-const SPOTS: Record<PreviewSpot, { frame: PreviewFrame; x: number; y: number; at: [number, number]; size: 'game' | 'whole' | number; magnified?: boolean; window?: { width: number; height: number } }> = {
+const SPOTS: Record<PreviewSpot, { frame: PreviewFrame; x: number; y: number; at: [number, number]; size: 'game' | number; magnified?: boolean; window?: { width: number; height: number } }> = {
     quest: { frame: 'witcher', x: 43, y: 420, at: [0.045, 0.5], size: 'game' },
-    border: { frame: 'witcher', x: 640, y: 0, at: [0.5, 0], size: 'whole' },
+    border: { frame: 'corner', x: 0, y: 0, at: [0, 0], size: 'game', magnified: true },
     hints: { frame: 'witcher', x: 640, y: 800, at: [0.5, 1], size: 'game' },
     grow: { frame: 'animalCrossing', x: 1058, y: 592, at: [0.6, 0.5], size: 0.26 },
     join: { frame: 'witcherPl', x: 1145, y: 244, at: [0.5, 0], size: 0.62, window: { width: 220, height: 310 } },
@@ -98,7 +98,7 @@ export const LookPreview: VFC<{ settings: Settings; live: boolean; spot: Preview
         if (!page) return null;
         const { x, y, at, size, magnified } = SPOTS[spot];
         const inGame = Math.min(page.width / FRAME.width, page.height / FRAME.height);
-        const wanted = (size === 'game' ? inGame : size === 'whole' ? Math.min(view.width / FRAME.width, view.height / FRAME.height) : size) * zoom;
+        const wanted = (size === 'game' ? inGame : size) * zoom;
         // Bigger than in a game, the overlay lays out a bigger screen so text stays sharp. Smaller, the page is shrunk.
         const grow = magnified ? 1 : Math.max(1, wanted / inGame), shrink = wanted / inGame / grow;
         const ox = wanted * (page.width / inGame - FRAME.width) / 2, oy = wanted * (page.height / inGame - FRAME.height) / 2;
@@ -123,7 +123,8 @@ export const LookPreview: VFC<{ settings: Settings; live: boolean; spot: Preview
     return (
         <div ref={column}>
             <div className="dt-pv-fit" style={{ width: `${view.width}px` }}>
-                <div className="dt-pv" style={{ height: `${view.height}px` }}>
+                {/* Round corners of the window itself would hide how the corner of the border looks. */}
+                <div className="dt-pv" style={{ height: `${view.height}px`, borderRadius: spot === 'border' ? 0 : undefined }}>
                     <style>{CSS}</style>
                     {picture?.frame === frame && place && (
                         <div className="dt-pv-page" style={{ left: `${place.left}px`, top: `${place.top}px`, transform: `scale(${place.shrink})` }}>
@@ -148,7 +149,7 @@ export const LookPreview: VFC<{ settings: Settings; live: boolean; spot: Preview
                                 labelOpacity={Math.max(MIN_LABEL_OPACITY, settings.labelOpacity) / 100}
                                 labelStyle={live ? settings.liveLabelStyle : settings.labelStyle}
                                 liveBackdrop={null}
-                                statusBorder={!both && (live ? settings.showLiveStatusBorder : settings.showStatusBorder)}
+                                borderStyle={both ? 'off' : settings.borderStyle}
                                 translatedTextFontStyle={settings.translatedTextFontStyle}
                                 liveMode={false}
                                 liveFrameDims={null}
