@@ -22,10 +22,10 @@ export type ScreenRect = { left: number; top: number; right: number; bottom: num
 
 const LOOKS = {
     blue: { back: '#2479bf', ink: '#ffffff' },
-    amber: { back: '#ffc107', ink: '#1a1300' },
     green: { back: '#23894a', ink: '#ffffff' },
     red: { back: '#cf362c', ink: '#ffffff' },
     grey: { back: '#d4d8e0', ink: '#15181f' },
+    dark: { back: '#2b303a', ink: '#ffffff' },
 };
 
 const LOOK_OF: Record<TabStatus['kind'], keyof typeof LOOKS> = {
@@ -33,20 +33,25 @@ const LOOK_OF: Record<TabStatus['kind'], keyof typeof LOOKS> = {
     'error': 'red',
     'picking': 'grey',
     'translated': 'blue',
-    'original': 'amber',
+    'original': 'dark',
     'live-starting': 'green',
     'live': 'green',
-    'live-original': 'amber',
+    'live-original': 'dark',
 };
 
 const isLive = (status: TabStatus | null): boolean =>
     status?.kind === 'picking' ? status.live : status?.kind.startsWith('live') ?? false;
+const isHidden = (status: TabStatus | null): boolean => status?.kind === 'original' || status?.kind === 'live-original';
 const holdLook = (status: TabStatus | null): keyof typeof LOOKS => isLive(status) ? 'green' : 'blue';
 // The line around the screenshot and the buttons carries the colour of the tab.
 const lineColor = (status: TabStatus | null, held: boolean): string =>
     LOOKS[held ? holdLook(status) : LOOK_OF[status?.kind ?? 'busy']].back;
 // A whole number of the display's own pixels, or some sides of the line would come out thicker than others.
 const lineWidth = (dpr: number): number => Math.max(1, Math.round(1.33 * dpr)) / dpr;
+
+const MORPH_MS = 230;
+// New words wait for this share of the time, until the old ones are nearly gone.
+const FRESH_WAIT = 0.3;
 
 // The corners of the frame are filled, so that the tab and the buttons look grown out of it.
 export const StatusFrame: VFC<{
@@ -77,18 +82,18 @@ export const StatusFrame: VFC<{
                 pointerEvents: 'none',
             }}
         >
-            <div style={{ position: 'absolute', inset: `${lineWidth(dpr)}px`, borderRadius: '12px', boxShadow: `0 0 0 20px ${lineColor(status, held)}` }} />
+            <div style={{ position: 'absolute', inset: `${lineWidth(dpr)}px`, borderRadius: '12px', boxShadow: `0 0 0 20px ${lineColor(status, held)}`, transition: `box-shadow ${MORPH_MS}ms ease-out` }} />
         </div>
     );
 };
 
-const MORPH_MS = 230;
 const LEAVE_MS = 160;
 const EDGE = 24;
 // How long a step may take cannot be known, so its fill slows down on the way and waits for the next step.
 const STEP_MS = 5000;
 const DONE_MS = 260;
 export const RECOGNIZING = 'Recognizing';
+export const TRANSLATING = 'Translating';
 const HEIGHT = 20;
 // Width of the concave corner on each side, where the tab grows out of the screen edge.
 const WING = 7;
@@ -138,7 +143,7 @@ const SINE = 'cubic-bezier(0.37, 0, 0.63, 1)';
 const SMOOTH = 'cubic-bezier(0.333, 0, 0.667, 1)';
 
 // What the logo shows: the sign inside the arc, what moves, and whether the end of a spin earns a check mark.
-type Logo = { sign: 'globe' | 'pause'; motion?: 'spin' | 'turn' | 'lap'; check?: boolean };
+type Logo = { sign: 'globe' | 'pause' | 'eye'; motion?: 'spin' | 'turn' | 'lap'; check?: boolean };
 
 // Dashes of a circle 360 long: an arc of this many degrees with its middle on the left.
 const arcDash = (degrees: number): string => `0 ${180 - degrees / 2} ${degrees} ${180 - degrees / 2}`;
@@ -281,7 +286,7 @@ const LogoMark: VFC<Logo & { className: string }> = ({ sign, motion, check, clas
                 <path d={`M3 ${EQUATOR}H13`} stroke="#000" strokeWidth={LINE} />
                 <g ref={linesRef} stroke="#000">{MERIDIANS.map(at => <path key={at} {...meridian(at)} />)}</g>
             </mask>
-            <g className={on(shown !== 'pause')}>
+            <g className={on(shown === 'globe' || shown === 'check')}>
                 <circle
                     ref={arcRef}
                     cx="8" cy="8" r="6.63" pathLength="360"
@@ -294,6 +299,7 @@ const LogoMark: VFC<Logo & { className: string }> = ({ sign, motion, check, clas
                 d="M5.74 8.32L7.36 10.04L10.47 6.28" pathLength="1"
                 stroke="currentColor" strokeWidth="1.67" strokeLinecap="round" strokeLinejoin="round"
             />
+            <g className={on(shown === 'eye')}><BsEyeSlashFill size={16} /></g>
             <path className={`dt-tab-bars ${on(shown === 'pause')}`} d="M4.92 4.6V11M10.67 4.6V11" stroke="currentColor" strokeWidth="3.28" strokeLinecap="round" />
         </svg>
     );
@@ -310,13 +316,13 @@ const logoOf = (status: TabStatus): Logo | undefined => {
         case 'translated':
             return { sign: status.frozen ? 'pause' : 'globe', check: !status.failed };
         case 'original':
-            return status.frozen ? { sign: 'pause' } : undefined;
+            return { sign: status.frozen ? 'pause' : 'eye' };
         case 'picking':
             return { sign: status.frozen ? 'pause' : 'globe' };
         case 'live':
             return { sign: 'globe', motion: status.working ? 'lap' : 'turn' };
         case 'live-original':
-            return { sign: 'globe' };
+            return { sign: 'eye' };
     }
     return undefined;
 };
@@ -325,24 +331,31 @@ const logoOf = (status: TabStatus): Logo | undefined => {
 const darkPart = (status: TabStatus | null): number =>
     status?.kind !== 'busy' ? 0 : status.text === RECOGNIZING ? 0.4 : 0.06;
 
+// These words follow each other within seconds, so they share one width and the tab keeps its size.
+const STEADY_WORDS = [RECOGNIZING, TRANSLATING, 'Translated', 'Original'];
+const steady = (word: string): ReactNode => (
+    <span className="dt-tab-steady">
+        {STEADY_WORDS.map(w => <span key={w} style={{ visibility: w === word ? undefined : 'hidden' }}>{w}</span>)}
+    </span>
+);
+
 const tabContent = (status: TabStatus): ReactNode => {
     switch (status.kind) {
         case 'busy':
-            return <>{logoRoom}{status.text}</>;
+            return <>{logoRoom}{STEADY_WORDS.includes(status.text) ? steady(status.text) : status.text}</>;
         case 'picking':
             return <>{logoRoom}{status.live && status.frozen ? 'Paused' : 'Pick words'}</>;
         case 'error':
             return <><BsExclamationTriangleFill size={11} /><span className="dt-tab-text">{status.text}</span></>;
         case 'translated':
-            return <>{logoRoom}Translated</>;
+            return <>{logoRoom}{steady('Translated')}</>;
         case 'original':
-            return <>{status.frozen ? logoRoom : <BsEyeSlashFill size={13} />}Original</>;
+            return <>{logoRoom}{steady('Original')}</>;
         case 'live-starting':
             return <>{logoRoom}Starting Live</>;
         case 'live':
-            return <>{logoRoom}Live</>;
         case 'live-original':
-            return <>{logoRoom}Live<BsEyeSlashFill size={13} /></>;
+            return <>{logoRoom}Live</>;
     }
 };
 
@@ -377,11 +390,11 @@ const RIGHT_END = endMask(`M${END} 0A${WING} ${WING} 0 0 0 ${ROUND} ${WING}V${HE
 
 const TAB_CSS = `
     .dt-tab, .dt-tab-foot { position: absolute; height: ${HEIGHT}px; font: 700 8.67px/1 "Motiva Sans", system-ui, sans-serif; letter-spacing: 0.06em; text-transform: uppercase; white-space: nowrap; }
-    .dt-tab { top: 0; color: var(--dt-tab-ink); animation: dtTabIn 200ms cubic-bezier(0.2, 0.8, 0.3, 1); }
+    .dt-tab { top: 0; color: var(--dt-tab-ink); transition: color ${MORPH_MS}ms ease-out; animation: dtTabIn 200ms cubic-bezier(0.2, 0.8, 0.3, 1); }
     .dt-tab-out { animation: dtTabOut ${LEAVE_MS}ms ease-in forwards; }
-    .dt-tab-moves { transition: left ${MORPH_MS}ms ease-out, width ${MORPH_MS}ms ease-out; }
+    .dt-tab-moves { transition: left ${MORPH_MS}ms ease-out, width ${MORPH_MS}ms ease-out, color ${MORPH_MS}ms ease-out; }
     .dt-tab-shade { position: absolute; inset: 0; filter: drop-shadow(0 1px 2.5px rgba(0, 0, 0, 0.5)); }
-    .dt-tab-shape { position: absolute; inset: 0; background: var(--dt-tab-back); mask: ${LEFT_END} left / ${END}px 100% no-repeat, linear-gradient(#000, #000) center / calc(100% - ${2 * END - 2}px) 100% no-repeat, ${RIGHT_END} right / ${END}px 100% no-repeat; }
+    .dt-tab-shape { position: absolute; inset: 0; background-color: var(--dt-tab-back); transition: background-color ${MORPH_MS}ms ease-out; mask: ${LEFT_END} left / ${END}px 100% no-repeat, linear-gradient(#000, #000) center / calc(100% - ${2 * END - 2}px) 100% no-repeat, ${RIGHT_END} right / ${END}px 100% no-repeat; }
     .dt-tab-slot { position: absolute; inset: 0; display: flex; justify-content: center; }
     .dt-tab-side { justify-content: flex-start; padding-left: ${WING}px; }
     .dt-tab-logo { position: absolute; top: 4px; left: ${WING + 10}px; overflow: visible; will-change: transform; }
@@ -399,12 +412,15 @@ const TAB_CSS = `
     .dt-tab-foot-out { animation: dtFootOut ${LEAVE_MS}ms ease-in forwards; }
     .dt-tab-foot-moves { transition: left ${MORPH_MS}ms ease-out; }
     .dt-tab-foot svg { position: absolute; bottom: 0; z-index: -1; overflow: visible; }
+    .dt-tab-foot path { transition: stroke ${MORPH_MS}ms ease-out; }
     .dt-tab-hint { display: flex; align-items: center; gap: 4px; }
     .dt-tab-key { box-sizing: border-box; min-width: 13.33px; max-width: 110px; height: 13.33px; padding: 0 3px; border-radius: 4px; background: rgba(255, 255, 255, 0.24); font-weight: 700; line-height: 13.33px; letter-spacing: 0; text-align: center; overflow: hidden; text-overflow: ellipsis; }
     .dt-tab-plus { margin: 0 1.2px; opacity: 0.75; }
     .dt-tab-hold { opacity: 0.8; }
     .dt-tab-lit .dt-tab-key { background: var(--dt-tab-back); color: var(--dt-tab-ink); }
     .dt-tab-text { max-width: 380px; overflow: hidden; text-overflow: ellipsis; line-height: 1.3; }
+    .dt-tab-steady { display: grid; justify-items: center; }
+    .dt-tab-steady > * { grid-area: 1 / 1; }
     .dt-tab-dim { position: absolute; inset: 0; background: rgba(0, 0, 0, 0.4); transform: scaleX(var(--dt-tab-dark)); transform-origin: right; }
     .dt-tab-work { transition: transform ${STEP_MS}ms cubic-bezier(0.16, 1, 0.3, 1); }
     .dt-tab-done { transition: transform ${DONE_MS}ms ease-out; }
@@ -413,7 +429,7 @@ const TAB_CSS = `
     @keyframes dtTabOut { to { transform: translateY(-${HEIGHT + 4}px); } }
     @keyframes dtFootIn { from { transform: translateY(${HEIGHT + 4}px); } }
     @keyframes dtFootOut { to { transform: translateY(${HEIGHT + 4}px); } }
-    @keyframes dtTabFresh { 0%, 30% { opacity: 0; } 100% { opacity: 1; } }
+    @keyframes dtTabFresh { 0%, ${100 * FRESH_WAIT}% { opacity: 0; } 100% { opacity: 1; } }
     @keyframes dtTabGhost { to { opacity: 0; } }
 `;
 
@@ -522,6 +538,10 @@ const ButtonHints: VFC<{
     );
 };
 
+// Hiding the translation is not a new tab, so it stays where it is.
+const tabKind = (status: TabStatus): string =>
+    status.kind === 'original' ? 'translated' : status.kind === 'live-original' ? 'live' : status.kind;
+
 // key changes with every change of the words, while kind says what the tab is about.
 type TabView = { kind: string; key: string; look: keyof typeof LOOKS; content: ReactNode; logo?: Logo };
 
@@ -548,11 +568,13 @@ export const StatusTab: VFC<{
     const [toggleHeld, setToggleHeld] = useState(false);
     const [box, setBox] = useState<{ left: number; width: number; moves: boolean } | null>(null);
     // The words being replaced, and the tab on its way out, kept only for their animation.
-    const [ghost, setGhost] = useState<TabView | null>(null);
+    const [ghost, setGhost] = useState<TabView & { opacity: number } | null>(null);
     const [leaving, setLeaving] = useState<TabView | null>(null);
     const rowRef = useRef<HTMLDivElement>(null);
     const placed = useRef<{ kind: string; center: number; middle: number } | null>(null);
     const shown = useRef<TabView | null>(null);
+    // When the words on the tab began to fade in, null when they were there at once.
+    const freshSince = useRef<number | null>(null);
 
     useEffect(() => {
         if (!subscribeProgress || !unsubscribeProgress) return;
@@ -586,9 +608,10 @@ export const StatusTab: VFC<{
             return { kind: 'close-hold', key: 'close-hold', look: holdLook(status), content: <><BsXLg size={9} />{inLive ? 'Hold to stop' : 'Hold to close'}</> };
         }
         if (!status) return null;
+        const kind = tabKind(status);
         return {
-            kind: status.kind,
-            key: [status.kind, 'text' in status && status.text, (status.kind === 'original' || status.kind === 'picking') && status.frozen].join(' '),
+            kind,
+            key: [kind, status.kind === 'original', 'text' in status && status.text, status.kind === 'picking' && status.frozen].join(' '),
             look: LOOK_OF[status.kind],
             content: tabContent(status),
             logo: logoOf(status),
@@ -598,15 +621,23 @@ export const StatusTab: VFC<{
 
     useLayoutEffect(() => {
         const before = shown.current;
-        shown.current = view;
+        const since = freshSince.current;
+        freshSince.current = before && view ? performance.now() : null;
         if (!before) return;
         // A finished translate hold is followed by a screenshot, and a tab still sliding away would be on it.
         if (!view && before.kind === 'translate-hold') return;
         const keep = view ? setGhost : setLeaving;
-        keep(before);
+        // Words replaced halfway through their fade go out from there, or they would flash.
+        const faded = since === null ? 1 : ((performance.now() - since) / MORPH_MS - FRESH_WAIT) / (1 - FRESH_WAIT);
+        keep({ ...before, opacity: Math.min(1, Math.max(0, faded)) });
         const timer = setTimeout(() => keep(null), view ? MORPH_MS : LEAVE_MS);
         return () => { clearTimeout(timer); keep(null); };
     }, [viewKey]);
+
+    // The colour and the sign can change under the same words, and the animation above needs the last ones.
+    useLayoutEffect(() => {
+        shown.current = view;
+    });
 
     useLayoutEffect(() => {
         const row = rowRef.current;
@@ -659,7 +690,7 @@ export const StatusTab: VFC<{
                                     }}
                                 />
                             )}
-                            {ghost && <div className={slotClass(ghost)}><div className="dt-tab-row dt-tab-ghost">{ghost.content}</div></div>}
+                            {ghost && <div key={ghost.key} className={slotClass(ghost)}><div className="dt-tab-row dt-tab-ghost" style={{ opacity: ghost.opacity }}>{ghost.content}</div></div>}
                             <div className={slotClass(drawn)}>
                                 <div key={drawn.key} ref={rowRef} className={ghost ? 'dt-tab-row dt-tab-fresh' : 'dt-tab-row'}>{drawn.content}</div>
                             </div>
@@ -680,7 +711,7 @@ export const StatusTab: VFC<{
                 status={status}
                 keys={keys}
                 held={view?.kind === 'close-hold' ? 'close' : toggleHeld ? 'toggle' : null}
-                look={look}
+                look={isHidden(status) ? LOOKS[holdLook(status)] : look}
                 line={framed ? lineColor(status, holding) : null}
                 obstacles={obstacles}
                 area={area}

@@ -7,7 +7,7 @@ import { TextTranslator } from "./TextTranslator";
 import type { TranslatedRegion } from "./TextTranslator";
 import { Input, InputMode, ActionType, ProgressInfo, inputModeButtons, quickToggleButton } from "./Input";
 import { ImageState, shorterKey } from "./Overlay";
-import { RECOGNIZING } from "./StatusTab";
+import { RECOGNIZING, TRANSLATING } from "./StatusTab";
 import type { ControlKeys } from "./StatusTab";
 import {
     LiveDebug, LiveOcrPacer, applyLabelInk, applyLabelLooks, keepLabelKeys, latinRowsAreDecor, livePacingFor, reconcileLiveRegions, rejoinReads, toBackdrop,
@@ -60,6 +60,8 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 }
 
 const RETRY_NOTICE_MS = 1000;
+// A quicker translation would only flash its word half faded in.
+const TRANSLATING_AFTER_MS = 300;
 const READY_POLL_MS = 200;
 // Every portion of ready labels sets all of them anew, so a full screen comes in fewer and bigger portions.
 const LABELS_SET_ANEW = 400;
@@ -1295,11 +1297,11 @@ export class GameTranslatorLogic {
 
             if (textRegions.length > 0) {
                 const alreadyTranslated = textRegions.every(r => r.translatedText);
-                if (!alreadyTranslated) {
-                    this.imageState.updateProcessingStep("Translating text");
-                }
+                const stepTimer = alreadyTranslated ? undefined : setTimeout(() => {
+                    if (!isCancelled()) this.imageState.updateProcessingStep(TRANSLATING);
+                }, TRANSLATING_AFTER_MS);
 
-                const translatedRegions = await this.translateShot(textRegions, isCancelled);
+                const translatedRegions = await this.translateShot(textRegions, isCancelled).finally(() => clearTimeout(stepTimer));
                 if (!translatedRegions) {
                     logger.debug('Translator', 'Translation cancelled after translation step');
                     return;
@@ -1407,7 +1409,7 @@ export class GameTranslatorLogic {
             // Gemini reads and translates in one call, so only a new call can change its answer.
             const viaOcr = this.ocrProvider === 'gemini_vision';
             this.imageState.updateProcessingStep(
-                "Translating again without cache",
+                "Translating again",
                 false,
                 RETRY_NOTICE_MS
             );
