@@ -1,6 +1,6 @@
 // src/tabs/Rows.tsx - The look of the settings and the rows they are made of
 
-import { Focusable, GamepadButton, Menu, MenuGroup, MenuItem, showContextMenu } from "@decky/ui";
+import { Focusable, GamepadButton, GamepadEvent, Menu, MenuGroup, MenuItem, showContextMenu } from "@decky/ui";
 import { CSSProperties, ReactNode, RefObject, VFC, useRef, useState } from "react";
 import { BsCaretLeftFill, BsCaretRightFill, BsChevronDown, BsChevronRight, BsXLg } from "react-icons/bs";
 import { Settings, useSettings } from "../SettingsContext";
@@ -58,7 +58,7 @@ const CSS = `
     .dt-seg { flex: none; display: flex; gap: 2px; padding: 2px; border-radius: 4px; background: rgba(255, 255, 255, 0.08); }
     .dt-seg > span { display: grid; place-items: center; height: 24px; padding: 0 8px; border-radius: 3px; font-size: 13px; color: #b8bcbf; cursor: pointer; }
     .dt-seg > .dt-on { background: var(--dt-mode); color: #ffffff; }
-    .dt-focus .dt-seg > .dt-on { background: #ffffff; color: var(--dt-ink); }
+    .dt-edit .dt-seg > .dt-on { background: #ffffff; color: var(--dt-ink); }
     .dt-key { flex: none; max-width: 100%; height: 20px; min-width: 20px; padding: 0 6px; border-radius: 5px; background: rgba(255, 255, 255, 0.18); color: #ffffff; font-size: 12px; line-height: 20px; font-weight: 700; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .dt-key i { margin: 0 3px; font-style: normal; font-weight: 400; opacity: 0.65; }
     .dt-key em { font-style: normal; font-weight: 400; opacity: 0.8; }
@@ -253,6 +253,31 @@ export const SelectRow: VFC<RowProps & {
 };
 
 // The arrows change the value only after A, so Left always reaches the menu.
+const useEditing = <T,>(value: T, onChange: (value: T) => void, move: (by: 1 | -1) => void) => {
+    // The value from before the change, while one is being made.
+    const [before, setBefore] = useState<T | null>(null);
+    const editing = before !== null;
+    const handlers = {
+        onActivate: () => setBefore(editing ? null : value),
+        onOKActionDescription: editing ? 'Done' : 'Change',
+        onCancelButton: () => {
+            if (!editing) return false;
+            if (before !== value) onChange(before);
+            setBefore(null);
+            return true;
+        },
+        onCancelActionDescription: editing ? 'Cancel' : undefined,
+        onGamepadBlur: () => setBefore(null),
+        onGamepadDirection: (e: GamepadEvent) => {
+            const { button } = e.detail;
+            if (!editing || (button !== GamepadButton.DIR_LEFT && button !== GamepadButton.DIR_RIGHT)) return false;
+            move(button === GamepadButton.DIR_RIGHT ? 1 : -1);
+            return true;
+        },
+    };
+    return { editing, handlers };
+};
+
 export const StepRow: VFC<RowProps & {
     value: number;
     min: number;
@@ -263,14 +288,12 @@ export const StepRow: VFC<RowProps & {
     onFocus?: () => void;
 }> = ({ value, min, max, step, show, onChange, onFocus, ...text }) => {
     const track = useRef<HTMLDivElement>(null);
-    // The value from before the change, while one is being made.
-    const [before, setBefore] = useState<number | null>(null);
-    const editing = before !== null;
     const set = (wanted: number) => {
         const steps = Math.round((Math.min(max, Math.max(min, wanted)) - min) / step);
         const next = Math.round((min + steps * step) * 1000) / 1000;
         if (next !== value) onChange(next);
     };
+    const { editing, handlers } = useEditing(value, onChange, by => set(value + by * step));
     const setFromTouch = (x: number) => {
         const r = track.current?.getBoundingClientRect();
         if (r?.width) set(min + (x - r.left) / r.width * (max - min));
@@ -280,23 +303,8 @@ export const StepRow: VFC<RowProps & {
             className={`dt-row dt-slide ${editing ? 'dt-edit' : ''}`}
             focusClassName="dt-focus"
             noFocusRing
-            onActivate={() => setBefore(editing ? null : value)}
-            onOKActionDescription={editing ? 'Done' : 'Change'}
-            onCancelButton={() => {
-                if (before === null) return false;
-                if (before !== value) onChange(before);
-                setBefore(null);
-                return true;
-            }}
-            onCancelActionDescription={editing ? 'Cancel' : undefined}
-            onGamepadBlur={() => setBefore(null)}
+            {...handlers}
             onGamepadFocus={onFocus}
-            onGamepadDirection={(e) => {
-                const { button } = e.detail;
-                if (!editing || (button !== GamepadButton.DIR_LEFT && button !== GamepadButton.DIR_RIGHT)) return false;
-                set(value + (button === GamepadButton.DIR_RIGHT ? step : -step));
-                return true;
-            }}
         >
             <Label {...text} />
             <div className="dt-value">{show(value)}</div>
@@ -325,13 +333,13 @@ export const StepRow: VFC<RowProps & {
 export const ChoiceRow: VFC<RowProps & { choices: { label: string; data: any }[]; selected: any; onChange: (data: any) => void; onFocus?: () => void }> = ({ choices, selected, onChange, onFocus, label, hint }) => {
     const at = choices.findIndex(c => c.data === selected);
     const pick = (index: number) => { if (choices[index] && index !== at) onChange(choices[index].data); };
+    const { editing, handlers } = useEditing(selected, onChange, by => pick(at + by));
     return (
         <Focusable
-            className="dt-row dt-choice"
+            className={`dt-row dt-choice ${editing ? 'dt-edit' : ''}`}
             focusClassName="dt-focus"
             noFocusRing
-            onActivate={() => pick((at + 1) % choices.length)}
-            onOKActionDescription="Change"
+            {...handlers}
             onGamepadFocus={onFocus}
         >
             <div className="dt-label">{label}</div>
