@@ -43,7 +43,7 @@ const PAGES: { id: string; name: string; icon: ReactNode }[] = [
     { id: 'engines', name: 'Engines', icon: <BsCpu size={16} /> },
     { id: 'buttons', name: 'Buttons', icon: <BsController size={16} /> },
     { id: 'look', name: 'Look', icon: <BsFonts size={16} /> },
-    { id: 'more', name: 'More', icon: <BsThreeDots size={16} /> },
+    { id: 'more', name: 'Other', icon: <BsThreeDots size={16} /> },
 ];
 
 export const SettingsPage: VFC<{ logic: GameTranslatorLogic }> = ({ logic }) => {
