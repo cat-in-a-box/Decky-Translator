@@ -13,6 +13,7 @@ const BACKGROUNDS = [{ label: 'None', data: 'none' }, { label: 'Glass', data: 'g
 const LIVE_BACKGROUNDS = BACKGROUNDS.filter(b => b.data !== 'none');
 
 const BORDERS = [{ label: 'Off', data: 'off' }, { label: 'Square', data: 'square' }, { label: 'Round', data: 'round' }];
+const TAB_PLACES = [{ label: 'Left', data: 'left' }, { label: 'Center', data: 'center' }, { label: 'Right', data: 'right' }];
 
 const ALIGNMENTS = [
     { label: 'Auto', data: 'auto' },
@@ -79,6 +80,14 @@ export const LookPage: VFC<{ onLook: (spot: PreviewSpot, live?: boolean) => void
                     selected={settings.borderStyle}
                     onChange={(value) => { onLook('border'); updateSetting('borderStyle', value, 'Border'); }}
                     onFocus={at('border')}
+                />
+                <ChoiceRow
+                    label="Status tab"
+                    hint="At the top of the screen, moves aside for text"
+                    choices={TAB_PLACES}
+                    selected={settings.tabPlace}
+                    onChange={(value) => { onLook('tab'); updateSetting('tabPlace', value, 'Status tab'); }}
+                    onFocus={at('tab')}
                 />
             </Group>
             <Group title="Label">

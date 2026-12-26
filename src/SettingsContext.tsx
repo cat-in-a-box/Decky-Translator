@@ -3,7 +3,7 @@ import React, { createContext, useContext, useEffect, useReducer } from 'react';
 import { call } from '@decky/api';
 import { GameTranslatorLogic } from './Translator';
 import { InputMode, CustomBinding, actionButtons, shortcutButtons, quickToggleButton } from './Input';
-import type { BorderStyle, ControlKeys } from './StatusTab';
+import type { BorderStyle, ControlKeys, TabPlace } from './StatusTab';
 import { MIN_LABEL_OPACITY } from './LabelLook';
 import type { LabelStyle } from './LabelLook';
 import type { FontStyleOption } from './fonts';
@@ -45,6 +45,7 @@ export interface Settings {
     debugMode: boolean; // Debug mode for verbose console logging
     fontScale: number; // Overlay font scale multiplier for external monitors
     borderStyle: BorderStyle; // Line around the screen in the colour of the current state, in both modes
+    tabPlace: TabPlace; // Where the status tab stands on the top edge while no text is in its way
     showButtonHints: boolean; // List the buttons that work at the moment at the bottom of the screen
     labelOpacity: number; // How solid the background of a label is, in percent
     labelStyle: LabelStyle; // What is behind a label in screenshot mode
@@ -102,6 +103,7 @@ const initialSettings: Settings = {
     debugMode: false, // Debug mode off by default
     fontScale: 1.0,
     borderStyle: 'round',
+    tabPlace: 'center',
     showButtonHints: true,
     labelOpacity: 100,
     labelStyle: 'none',
@@ -216,6 +218,7 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                     debugMode: serverSettings.debug_mode || false,
                     fontScale: serverSettings.font_scale ?? 1.0,
                     borderStyle: serverSettings.border_style ?? 'round',
+                    tabPlace: serverSettings.tab_place ?? 'center',
                     showButtonHints: serverSettings.show_button_hints ?? true,
                     labelOpacity: Math.max(MIN_LABEL_OPACITY, serverSettings.label_opacity ?? 100),
                     labelStyle: shotStyle(serverSettings.label_style),
@@ -268,6 +271,7 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                 logic.setLabelStyle('screenshot', shotStyle(serverSettings.label_style));
                 logic.setLabelStyle('live', liveStyle(serverSettings.live_label_style));
                 logic.setBorderStyle(serverSettings.border_style ?? 'round');
+                logic.setTabPlace(serverSettings.tab_place ?? 'center');
                 logic.setGroupingPower(serverSettings.grouping_power ?? 0.25);
                 logic.setTranslatedTextAlignment(serverSettings.translated_text_alignment ?? 'auto');
                 logic.setTranslatedTextFontFamily(serverSettings.translated_text_font_family ?? '');
@@ -329,6 +333,7 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                 debugMode: 'debug_mode',
                 fontScale: 'font_scale',
                 borderStyle: 'border_style',
+                tabPlace: 'tab_place',
                 showButtonHints: 'show_button_hints',
                 labelOpacity: 'label_opacity',
                 labelStyle: 'label_style',
@@ -413,6 +418,9 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                     break;
                 case 'borderStyle':
                     logic.setBorderStyle(value);
+                    break;
+                case 'tabPlace':
+                    logic.setTabPlace(value);
                     break;
                 case 'groupingPower':
                     logic.setGroupingPower(value);

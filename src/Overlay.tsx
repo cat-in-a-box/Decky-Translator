@@ -15,7 +15,7 @@ import type { LabelPercents } from "./LiveLabels";
 import { hasTakenOff, wholeRegion } from "./Beside";
 import type { Side } from "./Beside";
 import { StatusFrame, StatusTab } from "./StatusTab";
-import type { BorderStyle, ControlKeys, ScreenRect, TabStatus } from "./StatusTab";
+import type { BorderStyle, ControlKeys, ScreenRect, TabPlace, TabStatus } from "./StatusTab";
 import { CompositionRequest, UIComposition } from "./UIComposition";
 import type { ProgressInfo } from "./Input";
 import { logger } from "./Logger";
@@ -169,6 +169,7 @@ export class ImageState {
     private backdrop: Backdrop | null = null;
     private coming: TextRegion[] = [];
     private borderStyle: BorderStyle = 'round';
+    private tabPlace: TabPlace = 'center';
     private translatedTextFontStyle: FontStyleOption = 'auto';
     private liveMode: boolean = false;
     private liveFrameDims: { width: number; height: number } | null = null;
@@ -430,6 +431,15 @@ export class ImageState {
 
     getBorderStyle(): BorderStyle {
         return this.borderStyle;
+    }
+
+    setTabPlace(place: TabPlace): void {
+        this.tabPlace = place;
+        this.notifyListeners();
+    }
+
+    getTabPlace(): TabPlace {
+        return this.tabPlace;
     }
 
     setTranslatedTextFontStyle(style: FontStyleOption): void {
@@ -733,6 +743,7 @@ export const TranslatedTextOverlay: VFC<{
     labelStyle: LabelStyle,
     liveBackdrop: Backdrop | null,
     borderStyle: BorderStyle,
+    tabPlace: TabPlace,
     translatedTextFontStyle: FontStyleOption,
     liveMode: boolean,
     liveFrameDims: { width: number; height: number } | null,
@@ -764,7 +775,7 @@ export const TranslatedTextOverlay: VFC<{
     previewScreen?: { width: number; height: number },
     // How much the example is shrunk on its page, so sizes measured there are divided by it.
     previewScale?: number
-}> = ({ visible, imageData, regions, coming, loading, processingStep, processingIsError, processingCountdownMs, translationsVisible, fontScale, allowLabelGrowth, translatedTextAlignment, translatedTextFontFamily, labelLanguage, labelOpacity, labelStyle, liveBackdrop, borderStyle, translatedTextFontStyle, liveMode, liveFrameDims, labelsStale, liveStatus, liveHint, userHidden, gameFrozen, controlKeys, onAddToDictionary, onRemoveFromDictionary, onGetSavedFlags, onCheckWordsSaved, onTranslateWord, shorterTexts, onTooLong, subscribeSelectionMode, unsubscribeSelectionMode, subscribeNavButton, unsubscribeNavButton, onExitSelection, subscribeProgress, unsubscribeProgress, subscribeToggleHeld, unsubscribeToggleHeld, preview, previewScreen, previewScale = 1 }) => {
+}> = ({ visible, imageData, regions, coming, loading, processingStep, processingIsError, processingCountdownMs, translationsVisible, fontScale, allowLabelGrowth, translatedTextAlignment, translatedTextFontFamily, labelLanguage, labelOpacity, labelStyle, liveBackdrop, borderStyle, tabPlace, translatedTextFontStyle, liveMode, liveFrameDims, labelsStale, liveStatus, liveHint, userHidden, gameFrozen, controlKeys, onAddToDictionary, onRemoveFromDictionary, onGetSavedFlags, onCheckWordsSaved, onTranslateWord, shorterTexts, onTooLong, subscribeSelectionMode, unsubscribeSelectionMode, subscribeNavButton, unsubscribeNavButton, onExitSelection, subscribeProgress, unsubscribeProgress, subscribeToggleHeld, unsubscribeToggleHeld, preview, previewScreen, previewScale = 1 }) => {
     // Composition layer is handled by CompositionRequest below -- only mounted when visible
 
     // Ref to the screenshot image element
@@ -1880,6 +1891,7 @@ export const TranslatedTextOverlay: VFC<{
             status={tabStatus}
             keys={controlKeys}
             framed={framed}
+            place={tabPlace}
             obstacles={textRects}
             area={pictureArea}
             dpr={dpr}
@@ -1915,6 +1927,7 @@ export const ImageOverlay: VFC<{ state: ImageState, onDismiss: () => void, onAdd
     const [labelStyle, setLabelStyle] = useState<LabelStyle>('solid');
     const [liveBackdrop, setLiveBackdrop] = useState<Backdrop | null>(null);
     const [borderStyle, setBorderStyle] = useState<BorderStyle>('round');
+    const [tabPlace, setTabPlace] = useState<TabPlace>('center');
     const [liveMode, setLiveMode] = useState<boolean>(false);
     const [liveFrameDims, setLiveFrameDims] = useState<{ width: number; height: number } | null>(null);
     const [labelsStale, setLabelsStale] = useState<boolean>(false);
@@ -1972,6 +1985,7 @@ export const ImageOverlay: VFC<{ state: ImageState, onDismiss: () => void, onAdd
             setLabelStyle(state.getLabelStyle());
             setLiveBackdrop(state.getBackdrop());
             setBorderStyle(state.getBorderStyle());
+            setTabPlace(state.getTabPlace());
             setGameFrozen(state.isGameFrozen());
             setLiveMode(currentLiveMode);
             setLiveFrameDims(currentLiveFrameDims);
@@ -2018,6 +2032,7 @@ export const ImageOverlay: VFC<{ state: ImageState, onDismiss: () => void, onAdd
             labelStyle={labelStyle}
             liveBackdrop={liveBackdrop}
             borderStyle={borderStyle}
+            tabPlace={tabPlace}
             translatedTextFontStyle={translatedTextFontStyle}
             liveMode={liveMode}
             liveFrameDims={liveFrameDims}

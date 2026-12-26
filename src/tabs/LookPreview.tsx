@@ -18,12 +18,14 @@ const HEIGHT = 170;
 export const ZOOMS = [1, 1.5, 2, 3];
 
 // What the preview looks at: the quest note, or the place where a row of Look shows.
-export type PreviewSpot = 'quest' | 'border' | 'hints' | 'grow' | 'join' | 'shorter';
+export type PreviewSpot = 'quest' | 'border' | 'tab' | 'hints' | 'grow' | 'join' | 'shorter';
 // Per spot: the frame, its point that stays at a share of the window, and its size (as in a game, or window px per frame px),
 // magnified: laid out as in a game and then enlarged, or a text too long for its button would fit there.
 const SPOTS: Record<PreviewSpot, { frame: PreviewFrame; x: number; y: number; at: [number, number]; size: 'game' | number; magnified?: boolean; window?: { width: number; height: number } }> = {
     quest: { frame: 'witcher', x: 43, y: 420, at: [0.045, 0.5], size: 'game' },
     border: { frame: 'corner', x: 0, y: 0, at: [0, 0], size: 'game', magnified: true },
+    // The whole width of the screen, or the preview would not tell the middle from the sides.
+    tab: { frame: 'corner', x: 640, y: 0, at: [0.5, 0], size: 0.2156 },
     hints: { frame: 'witcher', x: 640, y: 800, at: [0.5, 1], size: 'game' },
     grow: { frame: 'animalCrossing', x: 1058, y: 592, at: [0.6, 0.5], size: 0.26 },
     join: { frame: 'witcherPl', x: 1145, y: 244, at: [0.5, 0], size: 0.62, window: { width: 220, height: 310 } },
@@ -47,6 +49,9 @@ const CSS = `
     .dt-pv-keys > .dt-pv-mode { flex: 0 0 100%; }
     .dt-pv-keys b { min-width: 22px; height: 18px; padding: 0 5px; border-radius: 4px; background: rgba(255, 255, 255, 0.18); color: #ffffff; font-size: 10.5px; line-height: 18px; text-align: center; }
 `;
+
+// The share of the width where the tab stands, so that zooming in goes there.
+const TAB_AT = { left: 0, center: 0.5, right: 1 };
 
 let grouper: TextRecognizer | null = null;
 
@@ -77,6 +82,8 @@ export const LookPreview: VFC<{ settings: Settings; live: boolean; spot: Preview
     const { frame } = SPOTS[spot];
     // One button twice: with the full translation and with a shorter one, the one in use bright.
     const both = spot === 'shorter', shorter = asksShorter(settings);
+    // Nothing of the preview itself may cover the edge of the screen there.
+    const wholeEdge = spot === 'border' || spot === 'tab';
 
     useEffect(() => { ensureFontLoaded(font); }, [font]);
 
@@ -96,7 +103,8 @@ export const LookPreview: VFC<{ settings: Settings; live: boolean; spot: Preview
     // The window keeps the point of its spot in place and never shows past the edge of the frame.
     const place = useMemo(() => {
         if (!page) return null;
-        const { x, y, at, size, magnified } = SPOTS[spot];
+        const { y, size, magnified } = SPOTS[spot];
+        const { x, at } = spot === 'tab' ? { x: TAB_AT[settings.tabPlace] * FRAME.width, at: [TAB_AT[settings.tabPlace], 0] } : SPOTS[spot];
         const inGame = Math.min(page.width / FRAME.width, page.height / FRAME.height);
         const wanted = (size === 'game' ? inGame : size) * zoom;
         // Bigger than in a game, the overlay lays out a bigger screen so text stays sharp. Smaller, the page is shrunk.
@@ -109,7 +117,7 @@ export const LookPreview: VFC<{ settings: Settings; live: boolean; spot: Preview
             left: keep(at[0] * view.width - (ox + x * wanted), view.width - (ox + FRAME.width * wanted), -ox),
             top: keep(at[1] * view.height - (oy + y * wanted), view.height - (oy + FRAME.height * wanted), -oy),
         };
-    }, [page, zoom, spot, view.width, view.height]);
+    }, [page, zoom, spot, settings.tabPlace, view.width, view.height]);
     const step = (by: number) => onZoom(ZOOMS[Math.max(0, Math.min(ZOOMS.length - 1, ZOOMS.indexOf(zoom) + by))]);
 
     // A new list makes the overlay read the picture again, so it changes only with the frame, the language and the grouping.
@@ -124,7 +132,7 @@ export const LookPreview: VFC<{ settings: Settings; live: boolean; spot: Preview
         <div ref={column}>
             <div className="dt-pv-fit" style={{ width: `${view.width}px` }}>
                 {/* Round corners of the window itself would hide how the corner of the border looks. */}
-                <div className="dt-pv" style={{ height: `${view.height}px`, borderRadius: spot === 'border' ? 0 : undefined }}>
+                <div className="dt-pv" style={{ height: `${view.height}px`, borderRadius: wholeEdge ? 0 : undefined }}>
                     <style>{CSS}</style>
                     {picture?.frame === frame && place && (
                         <div className="dt-pv-page" style={{ left: `${place.left}px`, top: `${place.top}px`, transform: `scale(${place.shrink})` }}>
@@ -150,6 +158,7 @@ export const LookPreview: VFC<{ settings: Settings; live: boolean; spot: Preview
                                 labelStyle={live ? settings.liveLabelStyle : settings.labelStyle}
                                 liveBackdrop={null}
                                 borderStyle={both ? 'off' : settings.borderStyle}
+                                tabPlace={settings.tabPlace}
                                 translatedTextFontStyle={settings.translatedTextFontStyle}
                                 liveMode={false}
                                 liveFrameDims={null}
@@ -162,7 +171,7 @@ export const LookPreview: VFC<{ settings: Settings; live: boolean; spot: Preview
                             />
                         </div>
                     )}
-                    {!both && spot !== 'border' && <div className="dt-pv-tab"><ModeChip live={live} /></div>}
+                    {!both && !wholeEdge && <div className="dt-pv-tab"><ModeChip live={live} /></div>}
                     {!both && <div className="dt-pv-zoom">{zoom}×</div>}
                     {both && <div className={`dt-pv-half ${shorter ? 'dt-dim' : ''}`}><span>Full translation</span></div>}
                     {both && <div className={`dt-pv-half ${shorter ? '' : 'dt-dim'}`}><span>Shorter one</span></div>}

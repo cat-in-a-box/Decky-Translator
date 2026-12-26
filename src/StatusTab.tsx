@@ -21,6 +21,9 @@ export type TabStatus =
 // The line around the screen in the colour of the current state.
 export type BorderStyle = 'off' | 'square' | 'round';
 
+// Where the tab stands while no text is in its way.
+export type TabPlace = 'left' | 'center' | 'right';
+
 export type ScreenRect = { left: number; top: number; right: number; bottom: number };
 
 const LOOKS = {
@@ -447,9 +450,15 @@ const overlapArea = (a: ScreenRect, b: ScreenRect): number =>
     Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left)) * Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
 
 // The place along an edge of the screen, out of a few, where a strip this wide covers the least text.
-const freeCenter = (width: number, from: number, to: number, y: number, obstacles: ScreenRect[], stay: number | null): number => {
+const freeCenter = (width: number, from: number, to: number, y: number, obstacles: ScreenRect[], stay: number | null, place: TabPlace = 'center'): number => {
     const room = to - from;
-    const slots = [from + room / 2, from + room * 0.32, from + room * 0.68, from + EDGE + width / 2, to - EDGE - width / 2];
+    const middle = from + room / 2, nearLeft = from + room * 0.32, nearRight = from + room * 0.68;
+    const left = from + EDGE + width / 2, right = to - EDGE - width / 2;
+    const slots = {
+        left: [left, nearLeft, middle, nearRight, right],
+        center: [middle, nearLeft, nearRight, left, right],
+        right: [right, nearRight, middle, nearLeft, left],
+    }[place];
     // The strip keeps its place unless something now sits under it.
     if (stay !== null) slots.unshift(stay);
     let center = slots[0];
@@ -560,6 +569,7 @@ export const StatusTab: VFC<{
     keys: ControlKeys,
     // Whether the status frame is on the screen.
     framed: boolean,
+    place: TabPlace,
     // Text on the screen to keep clear of.
     obstacles: ScreenRect[],
     // The part of the screen the picture fills, and how many pixels of the display make a CSS pixel.
@@ -573,7 +583,7 @@ export const StatusTab: VFC<{
     quiet?: boolean,
     // How much that example is shrunk, for sizes measured on the page.
     scale?: number,
-}> = ({ status, keys, framed, obstacles, area, dpr, subscribeProgress, unsubscribeProgress, subscribeToggleHeld, unsubscribeToggleHeld, quiet, scale = 1 }) => {
+}> = ({ status, keys, framed, place, obstacles, area, dpr, subscribeProgress, unsubscribeProgress, subscribeToggleHeld, unsubscribeToggleHeld, quiet, scale = 1 }) => {
     const [hold, setHold] = useState<ProgressInfo | null>(null);
     const [toggleHeld, setToggleHeld] = useState(false);
     const [box, setBox] = useState<{ left: number; width: number; moves: boolean } | null>(null);
@@ -581,7 +591,7 @@ export const StatusTab: VFC<{
     const [ghost, setGhost] = useState<TabView & { opacity: number } | null>(null);
     const [leaving, setLeaving] = useState<TabView | null>(null);
     const rowRef = useRef<HTMLDivElement>(null);
-    const placed = useRef<{ kind: string; center: number; middle: number } | null>(null);
+    const placed = useRef<{ kind: string; place: TabPlace; center: number; middle: number } | null>(null);
     const shown = useRef<TabView | null>(null);
     // When the words on the tab began to fade in, null when they were there at once.
     const freshSince = useRef<number | null>(null);
@@ -658,10 +668,11 @@ export const StatusTab: VFC<{
         const width = row.offsetWidth;
         const last = placed.current;
         const middle = (area.left + area.right) / 2;
-        const center = freeCenter(width, area.left, area.right, area.top, obstacles, last?.kind === view.kind && last.middle === middle ? last.center : null);
-        placed.current = { kind: view.kind, center, middle };
+        const stays = last?.kind === view.kind && last.place === place && last.middle === middle;
+        const center = freeCenter(width, area.left, area.right, area.top, obstacles, stays ? last.center : null, place);
+        placed.current = { kind: view.kind, place, center, middle };
         setBox({ left: Math.round(center - width / 2) - WING, width: width + 2 * WING, moves: last !== null });
-    }, [viewKey, obstacles, area.left, area.right, area.top]);
+    }, [viewKey, place, obstacles, area.left, area.right, area.top]);
 
     const drawn = view ?? leaving;
     const look = LOOKS[drawn?.look ?? 'blue'];
