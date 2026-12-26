@@ -44,6 +44,19 @@ export const useLanguageRules = (): void => {
     }, [initialized, enabled, rapidocr, sugoi, exact, inputLanguage, targetLanguage]);
 };
 
+// What X does on the language rows of the menu, undefined when the two cannot trade places.
+const useLanguageSwap = (): (() => void) | undefined => {
+    const { settings, updateSetting } = useSettings();
+    const { rapidocr, sugoi } = useEngineRules();
+    const { inputLanguage: from, targetLanguage: to } = settings;
+    if (sugoi || !from || from === 'auto' || !to || (rapidocr && !rapidocrLanguages.has(to))) return undefined;
+    return () => {
+        updateSetting('inputLanguage', to, 'Input language');
+        updateSetting('targetLanguage', from, 'Output language');
+    };
+};
+const SWAP_NAME = 'Switch languages';
+
 const languageName = (code: string) => languageOptions.find(l => l.data === code)?.label ?? 'Choose';
 const locked = (code: string) => <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}><HiLockClosed size={12} />{languageName(code)}</span>;
 
@@ -58,6 +71,7 @@ const Engine: VFC<EngineLine> = ({ name, ready, locked }) => (
 export const FromLanguageRow: VFC<{ plain?: boolean; engine?: EngineLine }> = ({ plain, engine }) => {
     const { settings, updateSetting } = useSettings();
     const { rapidocr, sugoi, exact } = useEngineRules();
+    const swap = useLanguageSwap();
     const chosen = settings.inputLanguage !== '';
     return (
         <SelectRow
@@ -69,6 +83,8 @@ export const FromLanguageRow: VFC<{ plain?: boolean; engine?: EngineLine }> = ({
             selected={settings.inputLanguage}
             disabled={sugoi}
             onChange={(code) => updateSetting('inputLanguage', code, 'Input language')}
+            onSecondary={plain ? swap : undefined}
+            secondaryName={SWAP_NAME}
         />
     );
 };
@@ -76,6 +92,7 @@ export const FromLanguageRow: VFC<{ plain?: boolean; engine?: EngineLine }> = ({
 export const ToLanguageRow: VFC<{ plain?: boolean; engine?: EngineLine }> = ({ plain, engine }) => {
     const { settings, updateSetting } = useSettings();
     const { sugoi } = useEngineRules();
+    const swap = useLanguageSwap();
     return (
         <SelectRow
             label="To"
@@ -86,6 +103,8 @@ export const ToLanguageRow: VFC<{ plain?: boolean; engine?: EngineLine }> = ({ p
             selected={settings.targetLanguage}
             disabled={sugoi}
             onChange={(code) => updateSetting('targetLanguage', code, 'Output language')}
+            onSecondary={plain ? swap : undefined}
+            secondaryName={SWAP_NAME}
         />
     );
 };

@@ -231,7 +231,10 @@ export const SelectRow: VFC<RowProps & {
     onOpen?: () => void;
     onChange: (data: any) => void;
     onFocus?: () => void;
-}> = ({ value, valueTone, choices, selected, disabled, onOpen, onChange, onFocus, ...text }) => {
+    // What X does on this row, and its name in the footer.
+    onSecondary?: () => void;
+    secondaryName?: string;
+}> = ({ value, valueTone, choices, selected, disabled, onOpen, onChange, onFocus, onSecondary, secondaryName, ...text }) => {
     const row = useRef<HTMLDivElement>(null);
     const open = () => {
         onOpen?.();
@@ -242,7 +245,16 @@ export const SelectRow: VFC<RowProps & {
         );
     };
     return (
-        <Focusable ref={row} className="dt-row" focusClassName="dt-focus" noFocusRing onActivate={disabled ? undefined : open} onGamepadFocus={onFocus}>
+        <Focusable
+            ref={row}
+            className="dt-row"
+            focusClassName="dt-focus"
+            noFocusRing
+            onActivate={disabled ? undefined : open}
+            onSecondaryButton={onSecondary}
+            onSecondaryActionDescription={onSecondary && secondaryName}
+            onGamepadFocus={onFocus}
+        >
             <Label {...text} />
             <div className={`dt-value ${valueTone ? `dt-${valueTone}` : ''}`}>
                 <span>{value}</span>
