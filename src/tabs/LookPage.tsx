@@ -75,7 +75,7 @@ export const LookPage: VFC<{ onLook: (spot: PreviewSpot, live?: boolean) => void
             <Group>
                 <ChoiceRow
                     label="Border"
-                    hint="Around the screen, in both modes"
+                    hint="In both modes"
                     choices={BORDERS}
                     selected={settings.borderStyle}
                     onChange={(value) => { onLook('border'); updateSetting('borderStyle', value, 'Border'); }}
@@ -83,7 +83,7 @@ export const LookPage: VFC<{ onLook: (spot: PreviewSpot, live?: boolean) => void
                 />
                 <ChoiceRow
                     label="Status tab"
-                    hint="At the top of the screen, moves aside for text"
+                    hint="Moves away automatically when there is text behind it"
                     choices={TAB_PLACES}
                     selected={settings.tabPlace}
                     onChange={(value) => { onLook('tab'); updateSetting('tabPlace', value, 'Status tab'); }}
@@ -101,14 +101,10 @@ export const LookPage: VFC<{ onLook: (spot: PreviewSpot, live?: boolean) => void
             </Group>
             <Group title="Layout">
                 <StepRow label="Join lines" hint="How far apart lines can be to share a label" value={settings.groupingPower} min={0.25} max={1} step={0.25} show={v => GROUPING[Math.round(v * 4) - 1]} onChange={(value) => updateSetting('groupingPower', value, 'Text grouping')} onFocus={at('join')} />
-                <ToggleRow label="Let labels grow" hint="When there is not enough space for them" checked={settings.allowLabelGrowth} onChange={(value) => updateSetting('allowLabelGrowth', value, 'Allow label growth')} onFocus={at('grow')} />
+                <ToggleRow label="Let labels grow" hint="When there is not enough space" checked={settings.allowLabelGrowth} onChange={(value) => updateSetting('allowLabelGrowth', value, 'Allow label growth')} onFocus={at('grow')} />
                 <ToggleRow
                     label="Ask for shorter translations"
-                    hint={offline ? 'Needs an online translator' : settings.allowLabelGrowth ? 'Not needed while labels may grow' : <>
-                        When a text does not fit its bubble or button. Only through Google Translate
-                        <br />+ More labels keep a readable size
-                        <br />{'\u2212'} The wording can be less exact and change a moment later
-                    </>}
+                    hint={offline ? 'Needs an online translator' : settings.allowLabelGrowth ? 'Not needed while labels may grow' : 'For now, only through Google Translate'}
                     checked={asksShorter(settings)}
                     disabled={offline || settings.allowLabelGrowth}
                     onChange={(value) => updateSetting('shorterTranslations', value, 'Shorter translations')}
@@ -116,7 +112,7 @@ export const LookPage: VFC<{ onLook: (spot: PreviewSpot, live?: boolean) => void
                 />
             </Group>
             <Group title="On the screen">
-                <ToggleRow label="Button hints" hint="At the bottom of the overlay, showing which buttons do what" checked={settings.showButtonHints} onChange={(value) => updateSetting('showButtonHints', value, 'Button hints')} onFocus={at('hints')} />
+                <ToggleRow label="Button hints" checked={settings.showButtonHints} onChange={(value) => updateSetting('showButtonHints', value, 'Button hints')} onFocus={at('hints')} />
             </Group>
         </>
     );

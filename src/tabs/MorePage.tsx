@@ -71,8 +71,8 @@ export const MorePage: VFC<{ logic: GameTranslatorLogic }> = ({ logic }) => {
                 <ToggleRow label="Steady typed text" hint="The old line stays until the longer one is ready" checked={settings.liveKeepTranslation} onChange={(value) => updateSetting('liveKeepTranslation', value, 'Keep translation while text types out')} />
             </ModePart>
             <Group title="Miscellaneous">
-                <ToggleRow label="Hide Ko-fi button" hint="The support button in the Quick Access menu" checked={settings.hideKofi} onChange={(value) => updateSetting('hideKofi', value, 'Hide Ko-fi button')} />
-                <ToggleRow label="Debug mode" hint="Useful for bug reports" checked={settings.debugMode} onChange={(value) => updateSetting('debugMode', value, 'Debug mode')} />
+                <ToggleRow label="Hide Ko-fi button" checked={settings.hideKofi} onChange={(value) => updateSetting('hideKofi', value, 'Hide Ko-fi button')} />
+                <ToggleRow label="Debug mode" checked={settings.debugMode} onChange={(value) => updateSetting('debugMode', value, 'Debug mode')} />
                 {settings.debugMode && <DebugPanel logic={logic} />}
                 <ActionRow
                     label="Send feedback"
