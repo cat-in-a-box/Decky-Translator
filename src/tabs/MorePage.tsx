@@ -1,11 +1,12 @@
 // src/tabs/MorePage.tsx - Pause, Live and debug
 
-import { Focusable } from "@decky/ui";
+import { Focusable, showModal } from "@decky/ui";
 import { VFC, useEffect, useState } from "react";
 import { useSettings } from "../SettingsContext";
 import { GameTranslatorLogic } from "../Translator";
-import { FOCUSABLE, Group, ModePart, ToggleRow } from "./Rows";
+import { ActionRow, Chevron, FOCUSABLE, Group, ModePart, ToggleRow, modeClass } from "./Rows";
 import { useControllerStatus } from "./ButtonsPage";
+import { FeedbackModal, useReportInfo } from "./FeedbackModal";
 
 const BUTTONS_OF_MODE: Record<string, string> = { TOUCHPAD_COMBO: 'Left Pad + Right Pad', CUSTOM: 'Custom' };
 const modeButtons = (mode: string): string => BUTTONS_OF_MODE[mode] ?? mode.replace(/_(BUTTON|COMBO)$/, '').replace('_', ' + ');
@@ -28,6 +29,7 @@ const deviceRows = (status: any): [string, string][] => {
 const DebugPanel: VFC<{ logic: GameTranslatorLogic }> = ({ logic }) => {
     const [input, setInput] = useState<any>(null);
     const controllers = useControllerStatus();
+    const info = useReportInfo();
 
     useEffect(() => {
         const refresh = () => setInput(logic.getInputDiagnostics());
@@ -40,6 +42,7 @@ const DebugPanel: VFC<{ logic: GameTranslatorLogic }> = ({ logic }) => {
     if (!input) return null;
     const state = [input.inCooldown && 'Cooldown', input.waitingForRelease && 'WaitRelease', input.overlayVisible && 'Overlay'].filter(Boolean).join(' ') || 'Ready';
     const rows: [string, string][] = [
+        ...(info ? [['Version', info.version] as [string, string]] : []),
         ['Status', input.enabled ? (input.healthy ? 'Healthy' : 'Unhealthy') : 'Disabled'],
         ['Input mode', modeButtons(input.inputMode)],
         ['Shortcut held', input.leftTouchpadTouched ? 'Yes' : 'No'],
@@ -71,6 +74,12 @@ export const MorePage: VFC<{ logic: GameTranslatorLogic }> = ({ logic }) => {
                 <ToggleRow label="Hide Ko-fi button" hint="The support button in the Quick Access menu" checked={settings.hideKofi} onChange={(value) => updateSetting('hideKofi', value, 'Hide Ko-fi button')} />
                 <ToggleRow label="Debug mode" hint="Useful for bug reports" checked={settings.debugMode} onChange={(value) => updateSetting('debugMode', value, 'Debug mode')} />
                 {settings.debugMode && <DebugPanel logic={logic} />}
+                <ActionRow
+                    label="Send feedback"
+                    value={<Chevron />}
+                    actionName="Open"
+                    onActivate={() => showModal(<FeedbackModal mode={modeClass(settings)} debugMode={settings.debugMode} />)}
+                />
             </Group>
         </>
     );

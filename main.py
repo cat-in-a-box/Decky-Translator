@@ -200,8 +200,22 @@ logger.debug(f"Standard output logs: {std_out_file_path}")
 # Set up file logging
 from logging.handlers import TimedRotatingFileHandler
 
+try:
+    with open(os.path.join(PLUGIN_DIR, "package.json")) as _pkg:
+        _plugin_version = json.load(_pkg).get("version", "unknown")
+except Exception as _e:
+    _plugin_version = "unknown"
+
+
+class PluginLogHandler(TimedRotatingFileHandler):
+    def doRollover(self):
+        super().doRollover()
+        # The start of the plugin stays in an older file, and a bug report brings only one of them.
+        logger.info(f"Decky Translator v{_plugin_version}")
+
+
 log_file = Path(DECKY_PLUGIN_LOG_DIR) / "decky-translator.log"
-log_file_handler = TimedRotatingFileHandler(log_file, when="midnight", backupCount=2)
+log_file_handler = PluginLogHandler(log_file, when="midnight", backupCount=2)
 log_file_handler.setFormatter(logging.Formatter("%(asctime)s - %(levelname)s - %(message)s"))
 log_file_handler.addFilter(_key_redact_filter)
 logger.handlers.clear()
@@ -210,11 +224,6 @@ logger.setLevel(logging.INFO)
 logging.getLogger("urllib3").addFilter(_key_redact_filter)
 logger.info(f"Configured rotating log file: {log_file}")
 
-try:
-    with open(os.path.join(PLUGIN_DIR, "package.json")) as _pkg:
-        _plugin_version = json.load(_pkg).get("version", "unknown")
-except Exception as _e:
-    _plugin_version = "unknown"
 logger.info(f"Decky Translator v{_plugin_version} starting")
 
 
@@ -3747,6 +3756,9 @@ class Plugin:
         except Exception as e:
             logger.error(f"Error getting hidraw button state: {e}")
             return {"success": False, "buttons": [], "error": str(e)}
+
+    async def get_report_info(self):
+        return {"version": _plugin_version, "log_file": str(log_file)}
 
     async def get_hidraw_status(self):
         """Get hidraw and evdev monitor status for diagnostics."""
