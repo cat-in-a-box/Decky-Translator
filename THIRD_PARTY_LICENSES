@@ -1,7 +1,7 @@
 This file lists the third-party dependencies used by Decky Translator and their respective licenses.
-All pip packages also include full license files in their .dist-info directories within the plugin-dependencies.tar.gz archive.
+Most pip packages also include their full license files within the plugin-dependencies.tar.gz archive.
 
-RapidOCR (rapidocr-onnxruntime)
+RapidOCR (rapidocr)
 https://github.com/RapidAI/RapidOCR
 License: Apache License 2.0
 
@@ -13,12 +13,44 @@ ONNX Runtime
 https://github.com/microsoft/onnxruntime
 License: MIT License
 
+Chrome Screen AI protobuf definitions
+https://chromium.googlesource.com/chromium/src/+/HEAD/services/screen_ai/proto/chrome_screen_ai.proto
+License: BSD 3-Clause License
+
+CTranslate2
+https://github.com/OpenNMT/CTranslate2
+License: MIT License (includes oneDNN, Apache License 2.0, and Intel oneMKL, Intel Simplified Software License)
+
+SentencePiece
+https://github.com/google/sentencepiece
+License: Apache License 2.0
+
+py3langid
+https://github.com/adbar/py3langid
+License: BSD 3-Clause License
+
+Protocol Buffers (protobuf)
+https://github.com/protocolbuffers/protobuf
+License: BSD 3-Clause License
+
+NumPy
+https://github.com/numpy/numpy
+License: BSD 3-Clause License (includes parts under 0BSD, MIT, Zlib and CC0 1.0)
+
 Pillow
 https://github.com/python-pillow/Pillow
 License: MIT-CMU
 
-OpenCV
+OpenCV (opencv-python-headless)
 https://github.com/opencv/opencv-python
+License: Apache License 2.0 (includes FFmpeg, LGPL 2.1)
+
+Shapely
+https://github.com/shapely/shapely
+License: BSD 3-Clause License (includes GEOS, LGPL 2.1)
+
+pyclipper
+https://github.com/fonttools/pyclipper
 License: MIT License
 
 Requests
@@ -29,6 +61,78 @@ urllib3
 https://github.com/urllib3/urllib3
 License: MIT License
 
-Python 3.11
-https://github.com/astral-sh/python-build-standalone
+certifi
+https://github.com/certifi/python-certifi
 License: Mozilla Public License 2.0
+
+charset-normalizer
+https://github.com/jawah/charset_normalizer
+License: MIT License
+
+idna
+https://github.com/kjd/idna
+License: BSD 3-Clause License
+
+python-evdev (evdev-binary)
+https://github.com/gvalkov/python-evdev
+License: BSD 3-Clause License
+
+PyYAML
+https://github.com/yaml/pyyaml
+License: MIT License
+
+OmegaConf
+https://github.com/hydra-ecosystem/omegaconf
+License: BSD 3-Clause License
+
+ANTLR 4 Python runtime
+https://github.com/antlr/antlr4
+License: BSD 3-Clause License
+
+tqdm
+https://github.com/tqdm/tqdm
+License: Mozilla Public License 2.0 and MIT License
+
+colorlog
+https://github.com/borntyping/python-colorlog
+License: MIT License
+
+coloredlogs
+https://github.com/xolox/python-coloredlogs
+License: MIT License
+
+humanfriendly
+https://github.com/xolox/python-humanfriendly
+License: MIT License
+
+six
+https://github.com/benjaminp/six
+License: MIT License
+
+packaging
+https://github.com/pypa/packaging
+License: Apache License 2.0 or BSD 2-Clause License
+
+setuptools
+https://github.com/pypa/setuptools
+License: MIT License
+
+Python 3.13
+https://github.com/astral-sh/python-build-standalone
+License: PSF License 2.0 (build scripts: Mozilla Public License 2.0)
+
+PipeWire (libpipewire)
+https://gitlab.freedesktop.org/pipewire/pipewire
+License: MIT License
+
+@decky/api
+https://github.com/SteamDeckHomebrew/loader-api
+License: LGPL 2.1
+
+qrcode.react
+https://github.com/zpao/qrcode.react
+License: ISC License (includes QR Code generator, MIT License)
+
+react-icons
+https://github.com/react-icons/react-icons
+License: MIT License (includes Bootstrap Icons and Heroicons, MIT License, and Simple Icons, CC0 1.0)
