@@ -1301,14 +1301,18 @@ export class GameTranslatorLogic {
                     if (!isCancelled()) this.imageState.updateProcessingStep(TRANSLATING);
                 }, TRANSLATING_AFTER_MS);
 
-                const translatedRegions = await this.translateShot(textRegions, isCancelled).finally(() => clearTimeout(stepTimer));
-                if (!translatedRegions) {
+                const translated = await this.translateShot(textRegions, isCancelled).finally(() => clearTimeout(stepTimer));
+                if (!translated) {
                     logger.debug('Translator', 'Translation cancelled after translation step');
                     return;
                 }
-                logger.info('Translator', `Translation complete: ${translatedRegions.length} of ${textRegions.length} regions shown`);
+                logger.info('Translator', `Translation complete: ${translated.labels.length} of ${textRegions.length} regions shown`);
 
-                this.imageState.showTranslatedImage(result.base64, translatedRegions);
+                if (translated.problem) {
+                    this.showError(translated.problem, 2000);
+                    return;
+                }
+                this.imageState.showTranslatedImage(result.base64, translated.labels);
                 this.lastShot = { image: result.base64, regions: textRegions };
             } else {
                 this.showError("No text found", 2000);
@@ -1341,8 +1345,8 @@ export class GameTranslatorLogic {
         }
     }
 
-    // The labels for the texts of a screenshot, null when the run was cancelled meanwhile.
-    private translateShot = async (regions: TextRegion[], isCancelled: () => boolean, fresh = false): Promise<TranslatedRegion[] | null> => {
+    // The labels for the texts of a screenshot and what to say when none can be drawn, null when the run was cancelled meanwhile.
+    private translateShot = async (regions: TextRegion[], isCancelled: () => boolean, fresh = false): Promise<{ labels: TranslatedRegion[]; problem?: string } | null> => {
         let answered = false;
         const answer = this.textTranslator.translateText(regions, fresh).finally(() => { answered = true; });
         this.imageState.setComing(regions);
@@ -1351,7 +1355,9 @@ export class GameTranslatorLogic {
         }
         const translated = await answer;
         if (isCancelled()) return null;
-        return this.hideNamesBesideIcons(translated).filter(r => !this.isRepeat(r));
+        const labels = this.hideNamesBesideIcons(translated).filter(r => !this.isRepeat(r));
+        if (labels.some(r => !r.silent)) return { labels };
+        return { labels, problem: translated.some(r => r.failed) ? 'Translation failed' : 'Nothing to translate' };
     }
 
     private isRepeat = (r: TranslatedRegion): boolean =>
@@ -1431,8 +1437,13 @@ export class GameTranslatorLogic {
 
             const translated = await this.translateShot(regions, isCancelled, true);
             if (!translated) return;
+            if (translated.problem) {
+                this.notify('Retry failed', 2500, translated.problem);
+                this.imageState.showTranslatedImage(shot.image, previous, false, null, true);
+                return;
+            }
             this.lastShot = { image: shot.image, regions };
-            this.imageState.showTranslatedImage(shot.image, translated);
+            this.imageState.showTranslatedImage(shot.image, translated.labels);
         } catch (error) {
             if (isCancelled()) return;
             logger.error('Translator', 'Retry failed', error);
