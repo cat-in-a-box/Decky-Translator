@@ -72,7 +72,7 @@ export const FirstRun: VFC<{ onDone: () => void }> = ({ onDone }) => {
             </Step>
             <Step at={1} now={now} title="Engine" result={ready ? engine.name : files?.downloading ? `Downloading ${Math.round(files.progress * 100)}%` : 'Not downloaded yet'} putOff={!ready}>
                 <div className="dt-first-text">
-                    {`${engine.name} reads the text on the screen. Works offline, ${files?.size ?? '120 MB'} once.`}
+                    {`${engine.name} reads the text on the screen. Works offline, ${files?.size ?? '92 MB'} once.`}
                     <i style={{ display: 'block', marginTop: '4px', color: '#8b929a' }}>Downloaded on demand from Google's public server. This plugin is not affiliated with or endorsed by Google</i>
                     {files?.error && <div style={{ marginTop: '4px', color: '#ff8a80' }}>{files.error}</div>}
                 </div>

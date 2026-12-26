@@ -40,6 +40,7 @@ const CSS = `
     .dt-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: #4caf50; }
     .dt-dot.dt-warn { background: #ffb02e; }
     .dt-dot.dt-dim { background: #5c636b; }
+    .dt-dot.dt-news { width: 8px; height: 8px; background: #4db5ff; }
     .dt-engine { display: flex; align-items: center; gap: 5px; font-size: 10px; line-height: 13px; color: #7d858e; }
     .dt-focus .dt-engine { color: #aab0b6; }
     .dt-toggle { flex: none; position: relative; width: 38px; height: 22px; border-radius: 11px; background: rgba(255, 255, 255, 0.17); transition: background 0.15s ease; }
@@ -93,6 +94,21 @@ const CSS = `
     .contextMenuItem > .dt-menu-mark { flex: none; width: 14px; height: 14px; margin: 0 0 0 auto; color: #ffcf5c; }
     .contextMenuItem.gpfocus > .dt-menu-mark { color: #9a6b00; }
     .dt-part-best > .dt-part-tab { display: flex; align-items: center; gap: 4px; color: #2a1d00; }
+    .dt-update { margin-bottom: 8px; }
+    .dt-update > .dt-card { background: linear-gradient(100deg, #1d4468, #1a2530 70%); }
+    .dt-update > .dt-card > .dt-row:first-child { padding-top: 7px; padding-bottom: 7px; }
+    .dt-update > .dt-card > .dt-row.dt-focus { background: linear-gradient(100deg, #34709f, #465260 70%); }
+    .dt-old { color: #98a1ab; }
+    .dt-focus .dt-old { color: #c3c9cf; }
+    .dt-to { display: inline-block; margin: 0 7px; color: #4db5ff; vertical-align: -1px; }
+    .dt-bytes { margin-left: 7px; font-size: 12px; color: #aab0b6; }
+    .dt-focus .dt-bytes { color: #dcdedf; }
+    .dt-go { display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 11px 0 7px; border-radius: 6px; background: var(--dt-mode); color: #ffffff; font-size: 13px; }
+    .dt-focus .dt-go { background: #ffffff; color: var(--dt-ink); }
+    .dt-ring { color: #7cc9ff; }
+    .dt-ring circle { stroke: #4db5ff; }
+    .dt-go .dt-ring { color: inherit; }
+    .dt-go .dt-ring circle { stroke: currentColor; }
 `;
 
 export const modeClass = (settings: Settings): string =>
@@ -131,9 +147,10 @@ export const ModeChip: VFC<{ live?: boolean }> = ({ live }) => (
     <span className={`dt-chip ${live ? 'dt-live-chip' : ''}`}>{live ? 'Live' : 'Screenshot'}</span>
 );
 
-export const Group: VFC<{ title?: ReactNode; children: ReactNode }> = ({ title, children }) => (
+export const Group: VFC<{ title?: ReactNode; top?: ReactNode; children: ReactNode }> = ({ title, top, children }) => (
     <div className="dt-group">
         {title && <div className="dt-title">{title}</div>}
+        {top}
         <div className="dt-card">{children}</div>
     </div>
 );
@@ -398,7 +415,7 @@ export const KeyRow: VFC<RowProps & { names: string[]; onActivate: () => void; o
     );
 };
 
-export const ActButton: VFC<{ kind?: 'quiet' | 'amber' | 'square'; icon?: ReactNode; children?: ReactNode; onActivate?: () => void; actionName?: string; preferred?: boolean; autoFocus?: boolean; progress?: number; badge?: number; warn?: boolean }> = ({ kind, icon, children, onActivate, actionName, preferred, autoFocus, progress, badge, warn }) => (
+export const ActButton: VFC<{ kind?: 'quiet' | 'amber' | 'square'; icon?: ReactNode; children?: ReactNode; onActivate?: () => void; actionName?: string; preferred?: boolean; autoFocus?: boolean; progress?: number; badge?: number; warn?: boolean; news?: boolean }> = ({ kind, icon, children, onActivate, actionName, preferred, autoFocus, progress, badge, warn, news }) => (
     <Focusable
         className={`dt-act ${kind ? `dt-${kind}` : ''}`}
         focusClassName="dt-focus"
@@ -410,7 +427,7 @@ export const ActButton: VFC<{ kind?: 'quiet' | 'amber' | 'square'; icon?: ReactN
     >
         {icon}
         {children !== undefined && <span>{children}</span>}
-        {warn && <div className="dt-dot dt-warn" />}
+        {(warn || news) && <div className={`dt-dot ${warn ? 'dt-warn' : 'dt-news'}`} />}
         {!!badge && <div className="dt-badge">{badge > 99 ? '99+' : badge}</div>}
         {progress !== undefined && <div className="dt-fill" style={{ width: `${Math.round(progress * 100)}%` }} />}
     </Focusable>

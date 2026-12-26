@@ -21,6 +21,7 @@ CIPD_VERSION = "latest"
 CIPD_HOST = "https://chrome-infra-packages.appspot.com"
 PRPC_RESOLVE = f"{CIPD_HOST}/prpc/cipd.Repository/ResolveVersion"
 PRPC_GET_URL = f"{CIPD_HOST}/prpc/cipd.Repository/GetInstanceURL"
+PRPC_DESCRIBE = f"{CIPD_HOST}/prpc/cipd.Repository/DescribeInstance"
 
 # pRPC responses are prefixed with )]}' to defeat JSON hijacking.
 PRPC_PREFIX = b")]}'"
@@ -28,7 +29,7 @@ PRPC_PREFIX = b")]}'"
 SCREENAI_DIR_NAME = "screen_ai"
 
 # Shown in the UI before the real Content-Length is known.
-APPROX_SIZE_MB = 120
+APPROX_SIZE_MB = 92
 
 # CIPD package nests everything under resources/ at the zip root.
 RESOURCES_SUBDIR = "resources"
@@ -38,6 +39,10 @@ REQUIRED_FILES = (os.path.join(RESOURCES_SUBDIR, "libchromescreenai.so"),)
 INSTANCE_FILE = ".instance.json"
 UPDATE_CHECK_OK_S = 24 * 3600
 UPDATE_CHECK_RETRY_S = 3600
+
+
+class NoConnection(Exception):
+    pass
 
 
 class ScreenAIDownloader:
@@ -51,14 +56,22 @@ class ScreenAIDownloader:
         self._downloading = False
         self._download_progress = 0.0  # 0.0 - 1.0
         self._download_error: Optional[str] = None
+        self._download_offline = False
         self._download_cancel = False
+        self._downloaded_bytes = 0
+        self._total_bytes = 0
+        self._updating = False
         self._download_thread: Optional[threading.Thread] = None
         self.on_finished = None  # called from the download thread, also after a failure
         self._lock = threading.Lock()
         self._update_available = False
         self._update_check_running = False
         self._update_next_check = 0.0
+        self._update_checked_at = 0.0
+        self._update_size = 0
         self._latest_registered = ""
+        self._latest_version = ""
+        self._versions: Dict[str, str] = {}
 
         os.makedirs(base_dir, exist_ok=True)
         self._cleanup_partial()
@@ -115,6 +128,7 @@ class ScreenAIDownloader:
         self.schedule_update_check()
         with self._lock:
             installed = self.is_installed()
+            instance = self._installed_instance() if installed else {}
             return {
                 "downloaded": installed,
                 "size": self.get_install_size(),
@@ -122,14 +136,22 @@ class ScreenAIDownloader:
                 "downloading": self._downloading,
                 "progress": self._download_progress,
                 "error": self._download_error,
+                "error_offline": self._download_offline,
+                "updating": self._downloading and self._updating,
+                "downloaded_bytes": self._downloaded_bytes,
+                "total_bytes": self._total_bytes,
                 "update_available": installed and self._update_available,
                 "update_check_pending": self._update_check_running,
+                "update_checked_at": self._update_checked_at,
+                "update_size": self._update_size,
                 "latest_build_date": self._latest_registered[:10],
-                "installed_build_date": self._installed_build_date() if installed else "",
+                "latest_version": self._latest_version,
+                "installed_build_date": self._installed_build_date(instance) if installed else "",
+                "installed_version": instance.get("version") or self._versions.get(instance.get("hexDigest", ""), ""),
             }
 
-    def _installed_build_date(self) -> str:
-        recorded = self._installed_instance().get("registeredTs") or ""
+    def _installed_build_date(self, instance: Dict) -> str:
+        recorded = instance.get("registeredTs") or ""
         if recorded:
             return recorded[:10]
         # No record on older installs; the library's mtime is the install day, the closest thing we have.
@@ -158,9 +180,18 @@ class ScreenAIDownloader:
                 # Installs made before the record existed: zip extraction stamps files with the install time.
                 so_mtime = os.path.getmtime(os.path.join(self._target_dir, REQUIRED_FILES[0]))
                 available = self._parse_ts(latest["registeredTs"]) > so_mtime + 60
+            size = 0
+            if available:
+                self._read_version(latest)
+                if not installed.get("version"):
+                    self._read_version(installed)
+                size = self._read_package_size(latest)
             with self._lock:
                 self._update_available = available
+                self._update_size = size
                 self._latest_registered = latest["registeredTs"]
+                self._latest_version = self._versions.get(latest["hexDigest"], "")
+                self._update_checked_at = time.time()
                 self._update_next_check = time.time() + UPDATE_CHECK_OK_S
             logger.info(f"Screen AI update check: {'update available' if available else 'up to date'}, latest build {latest['registeredTs'][:10]}")
         except Exception as e:
@@ -170,6 +201,29 @@ class ScreenAIDownloader:
         finally:
             with self._lock:
                 self._update_check_running = False
+
+    def _read_version(self, instance: Dict) -> str:
+        digest = instance.get("hexDigest")
+        if digest and digest not in self._versions:
+            try:
+                described = self._prpc_post(PRPC_DESCRIBE, {
+                    "package": CIPD_PACKAGE,
+                    "instance": {"hashAlgo": instance["hashAlgo"], "hexDigest": digest},
+                    "describeTags": True,
+                })
+                self._versions[digest] = next(t["value"] for t in described.get("tags") or [] if t.get("key") == "version")
+            except Exception as e:
+                logger.debug(f"Screen AI build has no readable version: {e}")
+        return self._versions.get(digest, "")
+
+    def _read_package_size(self, instance: Dict) -> int:
+        import requests
+        try:
+            with requests.get(self._sign_url(instance), headers={"Range": "bytes=0-0"}, stream=True, timeout=30) as resp:
+                return int(resp.headers["Content-Range"].rsplit("/", 1)[1])
+        except Exception as e:
+            logger.debug(f"Screen AI package size is unknown: {e}")
+            return 0
 
     def _installed_instance(self) -> Dict:
         try:
@@ -197,7 +251,11 @@ class ScreenAIDownloader:
             self._downloading = True
             self._download_progress = 0.0
             self._download_error = None
+            self._download_offline = False
             self._download_cancel = False
+            self._downloaded_bytes = 0
+            self._total_bytes = 0
+            self._updating = self.is_installed()
 
         self._download_thread = threading.Thread(
             target=self._run_download, daemon=True
@@ -212,8 +270,11 @@ class ScreenAIDownloader:
     def clear_error(self):
         with self._lock:
             self._download_error = None
+            self._download_offline = False
 
     def delete(self) -> bool:
+        # An update still on its way would bring the files back.
+        self.cancel_download()
         if os.path.isdir(self._target_dir):
             try:
                 shutil.rmtree(self._target_dir)
@@ -237,9 +298,9 @@ class ScreenAIDownloader:
                 timeout=30,
             )
         except requests.ConnectionError:
-            raise Exception("Cannot reach the remote resource. Check internet connection.")
+            raise NoConnection("Cannot reach the remote resource. Check internet connection.")
         except requests.Timeout:
-            raise Exception("Connection timed out. Check internet connection.")
+            raise NoConnection("Connection timed out. Check internet connection.")
         if resp.status_code != 200:
             raise Exception(f"pRPC HTTP {resp.status_code}: {resp.text[:200]}")
         body = resp.content
@@ -265,7 +326,9 @@ class ScreenAIDownloader:
             instance = {"hashAlgo": "SHA256", "hexDigest": CIPD_VERSION, "registeredTs": ""}
         else:
             instance = self._resolve_latest_instance()
+        return self._sign_url(instance), instance
 
+    def _sign_url(self, instance: Dict) -> str:
         url_resp = self._prpc_post(PRPC_GET_URL, {
             "package": CIPD_PACKAGE,
             "instance": {"hashAlgo": instance["hashAlgo"], "hexDigest": instance["hexDigest"]},
@@ -273,7 +336,7 @@ class ScreenAIDownloader:
         signed = url_resp.get("signedUrl")
         if not signed:
             raise Exception(f"CIPD GetInstanceURL returned no URL: {url_resp}")
-        return signed, instance
+        return signed
 
     def _run_download(self):
         try:
@@ -292,6 +355,10 @@ class ScreenAIDownloader:
 
         try:
             signed_url, instance = self._resolve_signed_url()
+            version = self._read_version(instance)
+            with self._lock:
+                self._latest_version = version
+                self._latest_registered = instance.get("registeredTs", "")
 
             if self._download_cancel:
                 raise Exception("Download cancelled")
@@ -299,30 +366,36 @@ class ScreenAIDownloader:
             try:
                 resp = requests.get(signed_url, stream=True, timeout=60)
             except requests.ConnectionError:
-                raise Exception("Cannot reach the remote resource. Check internet connection.")
+                raise NoConnection("Cannot reach the remote resource. Check internet connection.")
             except requests.Timeout:
-                raise Exception("Connection timed out. Check internet connection.")
+                raise NoConnection("Connection timed out. Check internet connection.")
 
             if resp.status_code != 200:
                 raise Exception(f"HTTP {resp.status_code} fetching package")
 
             total = int(resp.headers.get("content-length") or 0)
             downloaded = 0
+            with self._lock:
+                self._total_bytes = total
 
-            with open(zip_path, "wb") as f:
-                for chunk in resp.iter_content(chunk_size=1024 * 256):
-                    if self._download_cancel:
-                        raise Exception("Download cancelled")
-                    if not chunk:
-                        continue
-                    f.write(chunk)
-                    downloaded += len(chunk)
-                    if total > 0:
-                        with self._lock:
-                            # Cap at 95% so the bar isn't pinned during unzip.
-                            self._download_progress = min(
-                                0.95, downloaded / total * 0.95
-                            )
+            try:
+                with open(zip_path, "wb") as f:
+                    for chunk in resp.iter_content(chunk_size=1024 * 256):
+                        if self._download_cancel:
+                            raise Exception("Download cancelled")
+                        if not chunk:
+                            continue
+                        f.write(chunk)
+                        downloaded += len(chunk)
+                        if total > 0:
+                            with self._lock:
+                                self._downloaded_bytes = downloaded
+                                # Cap at 95% so the bar isn't pinned during unzip.
+                                self._download_progress = min(
+                                    0.95, downloaded / total * 0.95
+                                )
+            except requests.RequestException:
+                raise NoConnection("The connection was lost. Check internet connection.")
 
             if self._download_cancel:
                 raise Exception("Download cancelled")
@@ -359,14 +432,22 @@ class ScreenAIDownloader:
                         "hashAlgo": instance["hashAlgo"],
                         "hexDigest": instance["hexDigest"],
                         "registeredTs": instance.get("registeredTs", ""),
+                        "version": version,
                         "installedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                     }, f)
             except OSError as e:
                 logger.warning(f"ScreenAIDownloader: could not record the installed instance: {e}")
 
+            if self._download_cancel:
+                raise Exception("Download cancelled")
+
+            # Moved aside first, so a poll in between never finds the engine missing.
+            old_dir = f"{self._target_dir}.old.downloading"
+            shutil.rmtree(old_dir, ignore_errors=True)
             if os.path.exists(self._target_dir):
-                shutil.rmtree(self._target_dir)
+                os.rename(self._target_dir, old_dir)
             os.rename(staging_dir, self._target_dir)
+            shutil.rmtree(old_dir, ignore_errors=True)
 
             try:
                 os.remove(zip_path)
@@ -377,7 +458,7 @@ class ScreenAIDownloader:
                 self._download_progress = 1.0
                 self._downloading = False
                 self._update_available = False
-                self._latest_registered = instance.get("registeredTs", "")
+                self._update_checked_at = time.time()
                 self._update_next_check = time.time() + UPDATE_CHECK_OK_S
 
             logger.info("Chrome Screen AI files downloaded successfully")
@@ -394,6 +475,7 @@ class ScreenAIDownloader:
 
             with self._lock:
                 self._download_error = str(e)
+                self._download_offline = isinstance(e, NoConnection)
                 self._downloading = False
 
             logger.error(f"Chrome Screen AI download failed: {e}")

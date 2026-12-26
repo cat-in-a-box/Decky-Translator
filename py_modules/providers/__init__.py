@@ -611,6 +611,7 @@ class ProviderManager:
         scai_dl = self._screenai_downloader.get_status() if self._screenai_downloader else {}
         status["chromescreenai_downloading"] = bool(scai_dl.get("downloading"))
         status["chromescreenai_progress"] = float(scai_dl.get("progress") or 0)
+        status["chromescreenai_update"] = bool(scai_dl.get("update_available")) and not scai_dl.get("downloading")
 
         rapidocr_dl = self._rapidocr_downloader.get_status() if self._rapidocr_downloader else {}
         status["rapidocr_downloading"] = bool(rapidocr_dl.get("downloading"))
@@ -772,7 +773,7 @@ class ProviderManager:
     def get_chromescreenai_status(self) -> dict:
         if not self._screenai_downloader:
             return {
-                "downloaded": False, "size": 0, "approx_size_mb": 120,
+                "downloaded": False, "size": 0, "approx_size_mb": 92,
                 "downloading": False, "progress": 0, "error": None,
             }
         return self._screenai_downloader.get_status()

@@ -3932,12 +3932,12 @@ class Plugin:
     async def get_chromescreenai_status(self):
         try:
             if not self._provider_manager:
-                return {"downloaded": False, "size": 0, "approx_size_mb": 120,
+                return {"downloaded": False, "size": 0, "approx_size_mb": 92,
                         "downloading": False, "progress": 0, "error": None}
             return self._provider_manager.get_chromescreenai_status()
         except Exception as e:
             logger.error(f"Error getting Chrome Screen AI status: {e}")
-            return {"downloaded": False, "size": 0, "approx_size_mb": 120,
+            return {"downloaded": False, "size": 0, "approx_size_mb": 92,
                     "downloading": False, "progress": 0, "error": str(e)}
 
     async def download_chromescreenai(self):

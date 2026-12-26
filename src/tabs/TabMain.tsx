@@ -12,7 +12,7 @@ import { logger } from "../Logger";
 import { DictionaryModal, useDictionaryDue } from "./DictionaryModal";
 import { ActButton, PluginMark, SettingsLook, useModeClass } from "./Rows";
 import { FromLanguageRow, ToLanguageRow, useLanguageRules } from "./LanguageRows";
-import { engineName, engineReady, hasProblem, missingFiles, missingKey, useEngineStatus } from "./engines";
+import { engineName, engineReady, hasProblem, missingFiles, missingKey, updateIsOut, useEngineStatus } from "./engines";
 import { askForKey } from "./KeyModal";
 import { openSettings } from "./SettingsPage";
 import { FirstRun, firstRunStep } from "./FirstRun";
@@ -193,7 +193,7 @@ export const TabMain: VFC<{ logic: GameTranslatorLogic; overlayVisible: boolean 
                         {settings.dictionaryEnabled && (
                             <ActButton kind="square" icon={<BsBook size={17} />} onActivate={() => showModal(<DictionaryModal />, window, { fnOnClose: refreshDictDue })} actionName="Dictionary" badge={dictDue} />
                         )}
-                        <ActButton kind="square" icon={<BsGearFill size={18} />} onActivate={() => openSettings()} actionName="All settings" warn={hasProblem(settings, status)} />
+                        <ActButton kind="square" icon={<BsGearFill size={18} />} onActivate={() => openSettings()} actionName="All settings" warn={hasProblem(settings, status)} news={updateIsOut(settings, status)} />
                     </Focusable>
                 </>
             ) : (

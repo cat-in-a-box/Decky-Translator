@@ -126,6 +126,9 @@ export const hasProblem = (s: Settings, status: EngineStatus): boolean =>
     missingKey(s) !== null || missingFiles(s, status) !== null
     || engineProblem(s, status, 'ocr') !== null || (!translatesItself(s) && engineProblem(s, status, 'translation') !== null);
 
+// Only for the engine in use, because the settings show the files of no other.
+export const updateIsOut = (s: Settings, { provider }: EngineStatus): boolean => !!provider?.[`${ocrId(s)}_update`];
+
 const STATUS_MS = 30000;
 const RETRY_MS = 3000;
 const DOWNLOAD_MS = 1000;
@@ -184,25 +187,61 @@ function formatBytes(bytes: number): string {
 }
 
 // The backend sends YYYY-MM-DD, so build a local date or the day shifts with the timezone.
-function formatBuildDate(iso: string): string {
+function formatBuildDate(iso: string, month: 'long' | 'short' = 'long'): string {
     const parts = (iso || "").split("-").map(Number);
     if (parts.length !== 3 || parts.some(n => !n)) return iso || "";
-    return new Date(parts[0], parts[1] - 1, parts[2]).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
+    return new Date(parts[0], parts[1] - 1, parts[2]).toLocaleDateString(undefined, { day: "numeric", month, year: "numeric" });
+}
+
+function formatCheckDay(seconds: number): string {
+    const day = new Date(seconds * 1000).toDateString();
+    const yesterday = new Date();
+    yesterday.setDate(yesterday.getDate() - 1);
+    if (day === new Date().toDateString()) return 'checked today';
+    return day === yesterday.toDateString() ? 'checked yesterday' : `checked on ${new Date(seconds * 1000).toLocaleDateString(undefined, { day: "numeric", month: "long" })}`;
 }
 
 function formatApproxSize(mb: number): string {
     return mb >= 1000 ? `${(mb / 1024).toFixed(1)} GB` : `${Math.round(mb)} MB`;
 }
 
-interface ModelDownload {
+interface ModelUpdate {
+    // Versions, or dates where the versions do not tell which build is newer.
+    from: string;
+    to: string;
+    size: string;
+    running: boolean;
+    problem: string | null;
+}
+
+const CANCELLED = 'Download cancelled';
+
+function describeUpdate(status: any): ModelUpdate {
+    const { installed_version: old, latest_version: latest, updating } = status;
+    const versions = !!old && !!latest && latest.localeCompare(old, 'en', { numeric: true }) > 0;
+    const total = (updating && status.total_bytes) || status.update_size;
+    const loaded = updating ? `${Math.round((status.downloaded_bytes || 0) / (1024 * 1024))} of ` : '';
+    const reason = status.error_offline ? 'No connection to Google' : 'The update failed';
+    return {
+        from: versions ? old : formatBuildDate(status.installed_build_date, 'short'),
+        to: versions ? latest : formatBuildDate(status.latest_build_date, 'short') || 'a newer build',
+        size: total ? loaded + formatBytes(total) : '',
+        running: !!updating,
+        problem: !updating && status.error && status.error !== CANCELLED ? `${reason}, ${versions ? old : 'the old build'} still works` : null,
+    };
+}
+
+export interface ModelDownload {
     downloading: boolean;
     downloaded: boolean;
     progress: number;
     error: string | null;
     size: string;
     installed: string;
-    // When a newer build is out: what to call it.
-    update: string | null;
+    // The same line once it is known that nothing newer is out.
+    newest: string | null;
+    // From the moment a newer build is out until it is installed.
+    update: ModelUpdate | null;
     start: () => Promise<void>;
     cancel: () => void;
     remove: () => Promise<void>;
@@ -214,7 +253,7 @@ interface DownloadCalls { status: string; download: string; cancel: string; remo
 const DOWNLOADS: Record<string, DownloadCalls> = {
     chromescreenai: {
         status: 'get_chromescreenai_status', download: 'download_chromescreenai', cancel: 'cancel_chromescreenai_download',
-        remove: 'delete_chromescreenai', clearError: 'clear_chromescreenai_error', update: 'update_chromescreenai', approxMb: 120,
+        remove: 'delete_chromescreenai', clearError: 'clear_chromescreenai_error', update: 'update_chromescreenai', approxMb: 92,
     },
     rapidocr: {
         status: 'get_rapidocr_models_status', download: 'download_rapidocr_models', cancel: 'cancel_rapidocr_models_download',
@@ -260,17 +299,17 @@ export function useModelDownload(id: string): ModelDownload | null {
     if (!status) return null;
 
     const busy = { downloading: true, progress: 0, error: null, update_available: false };
-    const built = status.installed_build_date ? formatBuildDate(status.installed_build_date) : '';
+    const update = !!calls.update && !!status.downloaded && (status.updating || (status.update_available && !status.downloading));
+    const onDisk = status.size ? formatBytes(status.size) : '';
     return {
         downloading: !!status.downloading,
         downloaded: !!status.downloaded,
         progress: status.progress || 0,
-        error: status.downloading || status.error === 'Download cancelled' ? null : status.error || null,
+        error: status.downloading || status.error === CANCELLED ? null : status.error || null,
         size: formatApproxSize(status.approx_size_mb || calls.approxMb),
-        installed: ['Installed', status.size ? formatBytes(status.size) : '', built].filter(Boolean).join(', '),
-        update: calls.update && status.update_available && status.downloaded && !status.downloading
-            ? (status.latest_build_date ? `Build of ${formatBuildDate(status.latest_build_date)}` : 'A newer build is out')
-            : null,
+        installed: ['Installed', onDisk, formatBuildDate(status.installed_build_date)].filter(Boolean).join(', '),
+        newest: !update && status.update_checked_at ? ['Newest version', formatCheckDay(status.update_checked_at), onDisk].filter(Boolean).join(', ') : null,
+        update: update ? describeUpdate(status) : null,
         start: async () => {
             await call(calls.clearError);
             if (await call<[], boolean>(calls.download)) setStatus((prev: any) => ({ ...prev, ...busy }));
@@ -280,7 +319,7 @@ export function useModelDownload(id: string): ModelDownload | null {
         startUpdate: async () => {
             await call(calls.clearError);
             const res = await call<[], any>(calls.update ?? '');
-            if (res?.ok) setStatus((prev: any) => ({ ...prev, ...busy }));
+            if (res?.ok) setStatus((prev: any) => ({ ...prev, ...busy, updating: true, downloaded_bytes: 0 }));
             else toaster.toast({ title: "Update not started", body: res?.error || "Unknown error", duration: 3000 });
         },
     };

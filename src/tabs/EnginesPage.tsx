@@ -2,8 +2,8 @@
 
 import { ConfirmModal, Focusable, ModalRoot, showModal } from "@decky/ui";
 import { call, toaster } from "@decky/api";
-import { ReactNode, VFC, useCallback, useEffect, useRef, useState } from "react";
-import { BsArrowRepeat, BsCheckLg, BsCurrencyDollar, BsDownload, BsKeyFill, BsStarFill, BsTrash, BsWifi, BsWifiOff } from "react-icons/bs";
+import { ReactNode, RefObject, VFC, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { BsArrowRepeat, BsArrowRight, BsCheckLg, BsCurrencyDollar, BsDownload, BsKeyFill, BsStarFill, BsTrash, BsWifi, BsWifiOff } from "react-icons/bs";
 import { HiLockClosed } from "react-icons/hi2";
 import { Settings, useSettings } from "../SettingsContext";
 import { ActionRow, Chevron, Choice, Group, Part, SelectRow, SettingsLook, StepRow, ToggleRow, useModeClass } from "./Rows";
@@ -11,7 +11,7 @@ import { CacheEntriesModal } from "./CacheEntriesModal";
 import { askForKey } from "./KeyModal";
 import { FromLanguageRow } from "./LanguageRows";
 import {
-    Engine, EngineStatus, LIVE_OCR_ENGINE, OCR_ENGINES, TRANSLATION_ENGINES, engineProblem, hasFiles, keySetting,
+    Engine, EngineStatus, ModelDownload, LIVE_OCR_ENGINE, OCR_ENGINES, TRANSLATION_ENGINES, engineProblem, hasFiles, keySetting,
     liveOn, missingFiles, ocrEngine, sizeToDownload, translatesItself, translationEngine, useModelDownload,
 } from "./engines";
 
@@ -126,11 +126,74 @@ const LockedEngineRow: VFC<{ engine: Engine; ready: boolean }> = ({ engine, read
     );
 };
 
+const UPDATED_MS = 2500;
+const UPDATED = <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#5fc487' }}><BsCheckLg size={13} />Updated</div>;
+
+// An arrow in a ring that fills up while something is downloading.
+const DownloadRing: VFC<{ size: number; progress?: number }> = ({ size, progress }) => (
+    <svg className="dt-ring" width={size} height={size} viewBox="0 0 26 26" fill="none" strokeLinecap="round" strokeLinejoin="round">
+        <circle cx="13" cy="13" r="11.6" strokeOpacity="0.34" strokeWidth="2" />
+        {!!progress && <circle cx="13" cy="13" r="11.6" pathLength="100" strokeWidth="2.4" strokeDasharray={`${progress * 100} 100`} transform="rotate(-90 13 13)" />}
+        <path d="M13 7.6v10.2M8.6 13.6l4.4 4.4 4.4-4.4" stroke="currentColor" strokeWidth="2.1" />
+    </svg>
+);
+
+const UpdateTile: VFC<{ engine: Engine; files: ModelDownload; rowRef: RefObject<HTMLDivElement> }> = ({ engine, files, rowRef }) => {
+    const shown = useRef(files.update);
+    if (files.update) shown.current = files.update;
+    if (!shown.current) return null;
+    const { from, to, size, running, problem } = shown.current;
+    return (
+        <div className="dt-part dt-update">
+            <div className="dt-card">
+                <ActionRow
+                    rowRef={rowRef}
+                    icon={<Logo src={engine.logo} />}
+                    label={(
+                        <>
+                            <div className={`dt-hint ${problem ? 'dt-warn' : ''}`} style={{ margin: 0 }}>{problem ?? (running ? 'Updating, press to cancel' : engine.name)}</div>
+                            {from && <><span className="dt-old">{from}</span><span className="dt-to"><BsArrowRight size={13} /></span></>}
+                            {to}
+                            {size && <span className="dt-bytes">({size})</span>}
+                        </>
+                    )}
+                    value={running
+                        ? <div style={{ display: 'flex', alignItems: 'center', gap: '9px' }}>{Math.round(files.progress * 100)}%<DownloadRing size={20} progress={files.progress} /></div>
+                        : <div className="dt-go"><DownloadRing size={16} />{problem ? 'Try again' : 'Update'}</div>}
+                    onActivate={running ? files.cancel : files.startUpdate}
+                    actionName={running ? 'Cancel' : problem ? 'Try again' : 'Update'}
+                />
+            </div>
+        </div>
+    );
+};
+
 // The files of an offline engine: getting them, how far that is, what is installed and how to be rid of it.
-const FilesRows: VFC<{ engine: Engine; blocked?: string; focus: boolean; onFocused: () => void; onChanged: () => void }> = ({ engine, blocked, focus, onFocused, onChanged }) => {
+const FilesGroup: VFC<{ engine: Engine; blocked?: string; focus: boolean; onFocused: () => void; onChanged: () => void; children: ReactNode }> = ({ engine, blocked, focus, onFocused, onChanged, children }) => {
     const files = useModelDownload(engine.id);
     const row = useRef<HTMLDivElement>(null);
+    const tile = useRef<HTMLDivElement>(null);
+    const updating = useRef(false);
     const known = files !== null;
+    const outdated = !!files?.update;
+    const [showsTile, setShowsTile] = useState(false);
+    const [updated, setUpdated] = useState(false);
+
+    if (files?.update) updating.current = files.update.running;
+    useLayoutEffect(() => {
+        setShowsTile(outdated);
+        if (outdated) return;
+        // Steam loses the focus with an element that goes away, so the tile hands it on first.
+        if (tile.current?.contains(tile.current.ownerDocument.activeElement)) row.current?.focus();
+        setUpdated(updating.current && !!files?.downloaded);
+        updating.current = false;
+    }, [outdated]);
+
+    useEffect(() => {
+        if (!updated) return undefined;
+        const id = setTimeout(() => setUpdated(false), UPDATED_MS);
+        return () => clearTimeout(id);
+    }, [updated]);
 
     useEffect(() => {
         if (!focus || !known) return;
@@ -144,7 +207,9 @@ const FilesRows: VFC<{ engine: Engine; blocked?: string; focus: boolean; onFocus
 
     useEffect(() => { if (known) onChanged(); }, [files?.downloaded, files?.downloading]);
 
-    if (!files) return null;
+    if (!files) return <Group title={engine.name}>{children}</Group>;
+    // The tile tells about a failed update itself.
+    const error = outdated ? null : files.error;
     const askRemove = () => showModal(
         <ConfirmModal
             strTitle={`Remove ${engine.name}?`}
@@ -155,14 +220,11 @@ const FilesRows: VFC<{ engine: Engine; blocked?: string; focus: boolean; onFocus
         />
     );
     return (
-        <>
-            {files.update && (
-                <ActionRow label={`Update ${engine.name}`} hint={files.update} value={<BsDownload size={16} />} onActivate={files.startUpdate} actionName="Update" />
-            )}
-            {files.downloading ? (
+        <Group title={engine.name} top={(outdated || showsTile) && <UpdateTile engine={engine} files={files} rowRef={tile} />}>
+            {files.downloading && !outdated ? (
                 <ActionRow rowRef={row} label={`Downloading ${engine.name}`} hint="Press to cancel" value={`${Math.round(files.progress * 100)}%`} progress={files.progress} onActivate={files.cancel} actionName="Cancel" />
             ) : files.downloaded ? (
-                <ActionRow rowRef={row} label={`${engine.name} files`} hint={files.error ?? files.installed} tone={files.error ? 'bad' : undefined} value={<BsTrash size={15} />} onActivate={askRemove} actionName="Remove" />
+                <ActionRow rowRef={row} label={`${engine.name} files`} hint={error ?? (updated ? files.installed : files.newest ?? files.installed)} tone={error ? 'bad' : undefined} value={updated ? UPDATED : <BsTrash size={15} />} onActivate={askRemove} actionName="Remove" />
             ) : (
                 <ActionRow
                     rowRef={row}
@@ -178,14 +240,14 @@ const FilesRows: VFC<{ engine: Engine; blocked?: string; focus: boolean; onFocus
             {engine.id === 'chromescreenai' && (
                 <div className="dt-note"><i>Downloaded on demand from Google's public server</i><i>This plugin is not affiliated with or endorsed by Google</i></div>
             )}
-        </>
+            {children}
+        </Group>
     );
 };
 
 // Shown only until the key's own model list arrives (no key yet, or the request failed).
 const fallbackGeminiModels = ["gemini-helium", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash-lite"];
 const defaultGeminiModel = "gemini-3.5-flash-lite";
-const UPDATED_MS = 2500;
 
 // "gemini-3.5-flash-lite" reads as "3.5 Flash Lite", "gemini-3-flash-preview" as "3 Flash (Preview)".
 const geminiModelLabel = (id: string): string => {
@@ -292,7 +354,7 @@ const GeminiModelRows: VFC<{ selectedModel: string; hasApiKey: boolean; keySaves
         setUpdated(await refresh());
     };
     const state = loading ? 'Loading...'
-        : updated ? <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#5fc487' }}><BsCheckLg size={13} />Updated</div>
+        : updated ? UPDATED
         : <BsArrowRepeat size={15} />;
 
     return (
@@ -431,7 +493,6 @@ export const EnginesPage: VFC<{ status: EngineStatus; focusFiles: boolean; onFil
             );
             default: return hasFiles(engine.id) && (
                 <>
-                    <FilesRows engine={engine} blocked={engine === translation ? blocked : undefined} focus={focusFiles && missing?.id === engine.id} onFocused={onFilesFocused} onChanged={onFilesChanged} />
                     {engine.id === 'sugoi' && <div className="dt-note">The languages are set to Japanese and English</div>}
                     {engine.id === 'rapidocr' && tuning(
                         <>
@@ -473,6 +534,9 @@ export const EnginesPage: VFC<{ status: EngineStatus; focusFiles: boolean; onFil
 
             {inUse.map(engine => {
                 const options = optionsOf(engine);
+                if (hasFiles(engine.id)) return (
+                    <FilesGroup key={engine.id} engine={engine} blocked={engine === translation ? blocked : undefined} focus={focusFiles && missing?.id === engine.id} onFocused={onFilesFocused} onChanged={onFilesChanged}>{options}</FilesGroup>
+                );
                 return options && <Group key={engine.id} title={engine.name}>{options}</Group>;
             })}
 
