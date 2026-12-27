@@ -42,7 +42,7 @@ _SIGNS = set("●■◆▸►▶•○◇□▲△▼▽★☆※☑✓⚫♦❖
 # Single letters that are words: a key only when something is drawn around them.
 _LETTER_WORDS = {
     "en": "AIOU", "es": "AEOUY", "fr": "AYÀ", "it": "AEIO", "pt": "AEOÀÉ", "ro": "AEO", "pl": "AIOUWZ", "cs": "AIKOSUVZ", "sk": "AIKOSUVZ",
-    "hr": "AIKOSU", "hu": "AÉSŐ", "sv": "IÅÖ", "da": "IÅÖ", "no": "IÅ", "tr": "O", "ru": "АВИКОСУЯ", "uk": "АВЗІЙОУЯЄЇ", "bg": "АВИОСУЯ", "el": "ΗΟΩ",
+    "hr": "AIKOSU", "bs": "AIKOSU", "hu": "AÉSŐ", "sv": "IÅÖ", "da": "IÅÖ", "no": "IÅ", "tr": "O", "ru": "АВИКОСУЯ", "uk": "АВЗІЙОУЯЄЇ", "bg": "АВИОСУЯ", "el": "ΗΟΩ",
 }
 # Widest a letter gets against its height, anything wider is a drawing read as that letter.
 _LETTER_WIDTH = {"W": 1.45, "M": 1.35}

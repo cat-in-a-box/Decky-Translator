@@ -11,7 +11,7 @@ logger = logging.getLogger(__name__)
 
 _LATIN_LANGS = {
     "en", "de", "fr", "es", "it", "pt", "nl", "pl", "cs", "da",
-    "fi", "hu", "hr", "id", "no", "ro", "sv", "tr", "vi",
+    "fi", "hu", "hr", "bs", "id", "no", "ro", "sv", "tr", "vi",
 }
 
 _LANG_SCRIPTS = {lang: frozenset({"latin"}) for lang in _LATIN_LANGS}
@@ -21,6 +21,7 @@ _LANG_SCRIPTS.update({
     "uk": frozenset({"cyrillic"}),
     "el": frozenset({"greek"}),
     "ar": frozenset({"arabic"}),
+    "he": frozenset({"hebrew"}),
     "hi": frozenset({"devanagari"}),
     "th": frozenset({"thai"}),
     "ja": frozenset({"cjk"}),
@@ -57,7 +58,7 @@ def _script(ch):
     name = unicodedata.name(ch, "")
     if "KATAKANA" in name or "HIRAGANA" in name or name.startswith(("CJK", "IDEOGRAPHIC")):
         return "cjk"
-    for script in ("LATIN", "CYRILLIC", "GREEK", "HANGUL", "ARABIC",
+    for script in ("LATIN", "CYRILLIC", "GREEK", "HANGUL", "ARABIC", "HEBREW",
                    "THAI", "DEVANAGARI"):
         if script in name:
             return script.lower()

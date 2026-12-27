@@ -23,6 +23,7 @@ export const LANGUAGE_WEB_FONTS: Record<string, string[]> = {
     th: ['Noto Serif Thai', 'Playpen Sans Thai', 'Itim'], // Thai
     hi: ['Noto Serif Devanagari', 'Kalam', 'Kurale'], // Hindi
     ar: ['Noto Nastaliq Urdu', 'Changa', 'Rakkas'], // Arabic
+    he: ['Rubik', 'Frank Ruhl Libre', 'Secular One'], // Hebrew
     el: ['Open Sans', 'Roboto Slab', 'Press Start 2P', 'Playpen Sans'], // Greek
 };
 

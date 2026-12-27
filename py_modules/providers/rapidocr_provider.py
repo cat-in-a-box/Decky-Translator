@@ -75,6 +75,7 @@ class RapidOCRProvider(OCRProvider):
         'vi': 'latin',
         'fi': 'latin',
         'hr': 'latin',
+        'bs': 'latin',
         'cs': 'latin',
         'hu': 'latin',
         'sv': 'latin',
@@ -90,7 +91,7 @@ class RapidOCRProvider(OCRProvider):
     SUPPORTED_LANGUAGES = [
         'auto', 'en', 'zh-CN', 'zh-TW', 'ja', 'ko',
         'de', 'fr', 'es', 'it', 'pt', 'nl', 'no', 'pl', 'tr', 'ro', 'vi', 'fi',
-        'hr', 'cs', 'hu', 'sv', 'da', 'id',
+        'hr', 'bs', 'cs', 'hu', 'sv', 'da', 'id',
         'ru', 'uk', 'bg', 'el', 'th'
     ]
 

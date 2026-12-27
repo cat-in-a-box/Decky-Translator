@@ -13,6 +13,7 @@ export const FRAME_URLS: Record<PreviewFrame, string> = { witcher, witcherPl, an
 // Quest note, place name, task on the right, Ciri's line.
 const WITCHER: Record<string, [string, string, string, string]> = {
     ar: ["تم تحديث المهمة!", "كاير مورهين", "امشِ مع سيري على طول الأسوار إلى الفناء السفلي.", "سيري: سأكون أول من ينزل!"],
+    bs: ["ZADATAK AŽURIRAN!", "KAER MORHEN", "Prošetaj sa Ciri duž zidina do donjeg dvorišta.", "Ciri: Ja ću prva sići dolje!"],
     bg: ["ЗАДАЧАТА Е ОБНОВЕНА!", "КАЕР МОРХЕН", "Разходи се с Цири покрай стените до долния двор.", "Цири: Аз ще сляза първа!"],
     "zh-CN": ["任务已更新！", "凯尔·莫罕", "和希里沿着城墙走到下层庭院。", "希里：我会第一个下去！"],
     "zh-TW": ["任務已更新！", "凱爾·莫罕", "和希里沿著城牆走到下層庭院。", "希里：我會第一個下去！"],
@@ -25,6 +26,7 @@ const WITCHER: Record<string, [string, string, string, string]> = {
     fr: ["QUÊTE MISE À JOUR !", "KAER MORHEN", "Marchez avec Ciri le long des remparts jusqu'à la cour inférieure.", "Ciri : Je serai la première en bas !"],
     de: ["QUEST AKTUALISIERT!", "KAER MORHEN", "Lauf mit Ciri die Mauern entlang bis zum unteren Burghof.", "Ciri: Ich bin als Erste unten angekommen!"],
     el: ["Η ΑΠΟΣΤΟΛΗ ΕΝΗΜΕΡΩΘΗΚΕ!", "ΚΑΕΡ ΜΟΡΧΕΝ", "Περπάτα με τη Σίρι κατά μήκος των τειχών ως την κάτω αυλή.", "Σίρι: Θα είμαι η πρώτη κάτω!"],
+    he: ["המשימה עודכנה!", "קאר מורהן", "לך עם סירי לאורך החומות אל החצר התחתונה.", "סירי: אני אהיה הראשונה למטה!"],
     hi: ["क्वेस्ट अपडेट हुई!", "केर मोरहेन", "सिरी के साथ दीवारों के किनारे निचले आँगन तक चलो।", "सिरी: मैं सबसे पहले नीचे पहुँचूँगी!"],
     hu: ["KÜLDETÉS FRISSÍTVE!", "KAER MORHEN", "Sétálj Cirivel a falak mentén az alsó udvarba.", "Ciri: Én érek le elsőként!"],
     id: ["MISI DIPERBARUI!", "KAER MORHEN", "Berjalanlah bersama Ciri menyusuri tembok ke halaman bawah.", "Ciri: Aku yang akan turun duluan!"],
@@ -47,6 +49,7 @@ const WITCHER: Record<string, [string, string, string, string]> = {
 // Quest title, objective, next step, then the controls list and a damage number.
 const WITCHER_PL: Record<string, string[]> = {
     ar: ["البحث عن الكنز: عتاد مدرسة الغريفين", "اعثر على جميع مخططات عتاد مدرسة الغريفين. 5/6", "فتّش حصن البارونيت.", "السيف الفولاذي", "هجوم سريع", "هجوم قوي", "مراوغة", "إلقاء علامة", "ضرر حرج"],
+    bs: ["Potraga za blagom: oprema škole Grifona", "Pronađi sve nacrte opreme škole Grifona. 5/6", "Pretraži baronetovu utvrdu.", "Čelični mač", "Brzi napad", "Snažan napad", "Izmicanje", "Baci znak", "Kritična šteta"],
     bg: ["Търсене на съкровища: снаряжението на школата на Грифона", "Намери всички чертежи на снаряжението на школата на Грифона. 5/6", "Претърси крепостта на баронета.", "Стоманен меч", "Бърза атака", "Силна атака", "Отскок", "Използвай Знак", "Критична щета"],
     "zh-CN": ["寻宝：狮鹫学派装备", "找到所有狮鹫学派装备的图纸。5/6", "搜查从男爵的要塞。", "钢剑", "快速攻击", "重击", "闪避", "施放法印", "暴击伤害"],
     "zh-TW": ["尋寶：獅鷲學派裝備", "找到所有獅鷲學派裝備的圖紙。5/6", "搜查從男爵的要塞。", "鋼劍", "快速攻擊", "重擊", "閃避", "施放法印", "暴擊傷害"],
@@ -59,6 +62,7 @@ const WITCHER_PL: Record<string, string[]> = {
     fr: ["Chasse au trésor : équipement de l'école du Griffon", "Trouvez tous les schémas de l'équipement de l'école du Griffon. 5/6", "Fouillez le donjon du baronnet.", "Épée en acier", "Attaque rapide", "Attaque puissante", "Esquive", "Lancer un Signe", "Dégâts critiques"],
     de: ["Schatzsuche: Greifenschul-Ausrüstung", "Finde alle Diagramme der Greifenschul-Ausrüstung. 5/6", "Durchsuche die Festung des Baronets.", "Stahlschwert", "Schneller Angriff", "Starker Angriff", "Ausweichen", "Zeichen wirken", "Kritischer Schaden"],
     el: ["Κυνήγι θησαυρού: εξοπλισμός της σχολής του Γρύπα", "Βρες όλα τα σχέδια του εξοπλισμού της σχολής του Γρύπα. 5/6", "Ψάξε το φρούριο του βαρονέτου.", "Ατσάλινο σπαθί", "Γρήγορη επίθεση", "Δυνατή επίθεση", "Αποφυγή", "Χρήση Σημείου", "Κρίσιμη ζημιά"],
+    he: ["ציד אוצרות: ציוד אסכולת הגריפון", "מצא את כל השרטוטים של ציוד אסכולת הגריפון. 5/6", "חפש במצודת הברונט.", "חרב פלדה", "התקפה מהירה", "התקפה חזקה", "התחמקות", "הטלת אות", "נזק קריטי"],
     hi: ["खज़ाने की खोज: ग्रिफ़िन स्कूल का साज़ो-सामान", "ग्रिफ़िन स्कूल के साज़ो-सामान के सभी नक्शे ढूँढो। 5/6", "बैरोनेट का क़िला छान मारो।", "स्टील की तलवार", "तेज़ हमला", "ज़ोरदार हमला", "बचाव", "चिह्न चलाओ", "गंभीर क्षति"],
     hu: ["Kincsvadászat: a Griff-iskola felszerelése", "Találd meg a Griff-iskola felszerelésének összes tervrajzát. 5/6", "Kutasd át a baronet erődjét.", "Acélkard", "Gyors támadás", "Erős támadás", "Kitérés", "Jel használata", "Kritikus sebzés"],
     id: ["Perburuan Harta: Perlengkapan Sekolah Griffin", "Temukan semua cetak biru perlengkapan Sekolah Griffin. 5/6", "Geledah benteng sang baronet.", "Pedang baja", "Serangan cepat", "Serangan kuat", "Menghindar", "Gunakan Tanda", "Kerusakan kritis"],
@@ -81,6 +85,7 @@ const WITCHER_PL: Record<string, string[]> = {
 // The name tag and the line in the speech bubble, longer than the Korean so that it does not fit unless the label may grow.
 const ANIMAL_CROSSING: Record<string, [string, string]> = {
     ar: ["توم نوك", "هذا ليس فيه ميزات كثيرة وهو بسيط إلى حد ما، لذا ربما يكون استخدامه أسهل عليك قليلًا من الآخر في الواقع."],
+    bs: ["Tom Nook", "Ovaj nema toliko mogućnosti i prilično je jednostavan, pa će ti možda biti čak i malo lakši za korištenje od onog drugog."],
     bg: ["Том Нук", "Този няма толкова много функции и е доста прост, така че може дори да ти е малко по-лесно да го използваш от другия."],
     "zh-CN": ["狸克", "这个的功能其实没有那么多，而且用起来也相当简单，所以说不定对你来说，它反而会比另一个更容易上手一点哦"],
     "zh-TW": ["狸克", "這個的功能其實沒有那麼多，而且用起來也相當簡單，所以說不定對你來說，它反而會比另一個更容易上手一點喔"],
@@ -93,6 +98,7 @@ const ANIMAL_CROSSING: Record<string, [string, string]> = {
     fr: ["Tom Nook", "Celui-ci n'a pas autant de fonctions et il est assez simple, alors il sera peut-être même un peu plus facile à utiliser pour toi."],
     de: ["Tom Nook", "Das hier hat nicht so viele Funktionen und ist ziemlich einfach, also ist es für dich vielleicht sogar etwas leichter zu bedienen."],
     el: ["Τομ Νουκ", "Αυτό δεν έχει τόσες πολλές λειτουργίες και είναι αρκετά απλό, οπότε ίσως σου είναι ακόμα και λίγο πιο εύκολο στη χρήση."],
+    he: ["טום נוק", "אין בו הרבה אפשרויות והוא די פשוט, אז אולי אפילו יהיה לך קצת יותר קל להשתמש בו מאשר בשני."],
     hi: ["टॉम नुक", "इसमें उतनी ज़्यादा सुविधाएँ नहीं हैं और यह काफ़ी सरल भी है, इसलिए शायद इसे इस्तेमाल करना तुम्हारे लिए दूसरे वाले से थोड़ा और आसान हो।"],
     hu: ["Tom Nook", "Ennek nincs olyan sok funkciója, és elég egyszerű, így talán még egy kicsit könnyebb is lesz neked használni, mint a másikat."],
     id: ["Tom Nook", "Yang ini tidak punya terlalu banyak fitur dan cukup sederhana, jadi mungkin malah sedikit lebih mudah untuk kamu pakai."],
@@ -115,6 +121,7 @@ const ANIMAL_CROSSING: Record<string, [string, string]> = {
 // What the same button says in full and in a shorter translation, where the full one is too long for it.
 const TAKE_ALL: Record<string, [string, string]> = {
     ar: ["خذ كل الأغراض من هنا", "خذ الكل"],
+    bs: ["Uzmi sve stvari odavde", "Uzmi sve"],
     bg: ["Вземи всичко оттук", "Вземи всичко"],
     "zh-CN": ["拿走里面的所有物品", "全部拿走"],
     "zh-TW": ["拿走裡面的所有物品", "全部拿走"],
@@ -127,6 +134,7 @@ const TAKE_ALL: Record<string, [string, string]> = {
     fr: ["Prendre tous les objets", "Tout prendre"],
     de: ["Alle Sachen mitnehmen", "Nimm alles"],
     el: ["Πάρε τα πάντα μαζί", "Πάρ' τα όλα"],
+    he: ["קח את כל החפצים מכאן", "קח הכול"],
     hi: ["यहाँ की सारी चीज़ें ले लो", "सब ले लो"],
     hu: ["Minden tárgy elvétele", "Mindet el"],
     id: ["Ambil semua barang ini", "Ambil semua"],

@@ -11,6 +11,8 @@ _TRAILING_SPACES = re.compile(r"[ \t]+\n")
 # A long pause written as a row of ellipsis marks comes back three dots a mark and squeezes the sentence after it
 _DOT_RUN = re.compile(r"\.{7,}")
 _MARK_RUN = re.compile("\u2026{3,}")
+# Google writes single Hebrew words with vowel marks, which games and ordinary texts leave out
+_HEBREW_POINTS = re.compile("[\u0591-\u05bd\u05bf\u05c1\u05c2\u05c4\u05c5\u05c7]")
 
 # Gamepad and keyboard prompts that OCR reads as a leading letter before the label
 _GLYPH = re.compile(r"^(LB|RB|LT|RT|ZL|ZR|L[123]|R[123]|[ABXYEFTLR])[ \t]+(?=\S)")
@@ -19,7 +21,7 @@ _GLYPH = re.compile(r"^(LB|RB|LT|RT|ZL|ZR|L[123]|R[123]|[ABXYEFTLR])[ \t]+(?=\S)
 _GLYPH_TAIL = re.compile(r"[ \t]+(LB|RB|LT|RT|ZL|ZR|L[123]|R[123]|[A-Z])$")
 _TAIL_WORDS = {
     "en": "AI", "es": "AEOUY", "fr": "AY", "it": "AEIO", "pt": "AEO", "ro": "AEO", "ca": "AIO", "pl": "AIOUWZ",
-    "cs": "AIKOSUVZ", "sk": "AIKOSUVZ", "hr": "AIKOSU", "sl": "AIKOSUVZ", "hu": "AS", "nl": "U", "sv": "I", "da": "I", "no": "I", "tr": "O",
+    "cs": "AIKOSUVZ", "sk": "AIKOSUVZ", "hr": "AIKOSU", "bs": "AIKOSU", "sl": "AIKOSUVZ", "hu": "AS", "nl": "U", "sv": "I", "da": "I", "no": "I", "tr": "O",
 }
 
 # Scripts written without spaces glue the prompt to a short caption, at either end
@@ -32,7 +34,7 @@ _GLUED_SENTENCE = re.compile(r"^(で|を|さん|ボタン|キー|スティック
 
 # Single letters that are real words in these source languages stay untouched there
 _GLYPH_WORD_LANGS = {
-    "A": {"en", "es", "it", "pt", "fr", "ro", "ca", "hu", "hr", "sk", "cs", "pl", "sr", "sl", "ru", "uk", "bg"},
+    "A": {"en", "es", "it", "pt", "fr", "ro", "ca", "hu", "hr", "bs", "sk", "cs", "pl", "sr", "sl", "ru", "uk", "bg"},
     "E": {"it", "pt", "es"},
     "Y": {"es", "fr"},
 }
@@ -108,6 +110,7 @@ def finalize(source: str, translation: str) -> str:
     if not _DOT_RUN.search(source or ""):
         out = _DOT_RUN.sub("......", out)
     out = _MARK_RUN.sub("\u2026\u2026", out)
+    out = _HEBREW_POINTS.sub("", out)
     if not out:
         return translation
     return _match_case(source or "", out)
@@ -373,7 +376,7 @@ def marked_words(answer: str) -> List[str]:
     found = [(int(n), inner) for n, inner in _MARKED.findall(answer)]
     words = [""] * (max((n for n, _ in found), default=-1) + 1)
     for n, inner in found:
-        words[n] = words[n] or html.unescape(re.sub(r"<[^>]*>", "", inner)).strip(" \t\r\n.,;:!?\u3001\u3002")
+        words[n] = words[n] or _HEBREW_POINTS.sub("", html.unescape(re.sub(r"<[^>]*>", "", inner))).strip(" \t\r\n.,;:!?\u3001\u3002")
     return words
 
 

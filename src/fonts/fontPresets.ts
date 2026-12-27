@@ -18,7 +18,7 @@ const FONT_STYLE_CSS: Record<FontStyleOption, { fontWeight: string; fontStyle: s
 
 // Steam's own font has Latin letters only, and a word set in two fonts looks broken. Noto Sans comes with SteamOS and looks closest to it.
 const AUTO_FONTS: [string, RegExp][] = [
-    ['Motiva Sans', /^(en|de|fr|es|it|pt|nl|pl|cs|hr|da|fi|hu|id|no|ro|sv|tr|vi)$/],
+    ['Motiva Sans', /^(en|de|fr|es|it|pt|nl|pl|cs|hr|bs|da|fi|hu|id|no|ro|sv|tr|vi)$/],
     ['Noto Sans', /^(ru|uk|bg|el)$/],
 ];
 

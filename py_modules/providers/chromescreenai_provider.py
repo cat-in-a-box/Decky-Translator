@@ -39,7 +39,7 @@ class ChromeScreenAIProvider(OCRProvider):
     # Engine auto-detects across 77+ scripts; we just advertise what the
     # rest of the plugin supports plus 'auto'.
     SUPPORTED_LANGUAGES = [
-        'auto', 'ar', 'bg', 'zh-CN', 'zh-TW', 'hr', 'cs', 'da', 'nl', 'no', 'en',
+        'auto', 'ar', 'bs', 'bg', 'zh-CN', 'zh-TW', 'hr', 'cs', 'da', 'nl', 'no', 'en',
         'fi', 'fr', 'de', 'el', 'hi', 'hu', 'id', 'it', 'ja', 'ko', 'pl', 'pt',
         'ro', 'ru', 'es', 'sv', 'th', 'tr', 'uk', 'vi',
     ]

@@ -10,10 +10,12 @@ import { languageOptions } from "./cacheFormat";
 // Languages RapidOCR able to work with
 const rapidocrLanguages = new Set([
     'en', 'zh-CN', 'zh-TW', 'ja', 'ko',
-    'de', 'fr', 'es', 'it', 'pt', 'nl', 'no', 'pl', 'tr', 'ro', 'vi', 'fi', 'hr',
+    'de', 'fr', 'es', 'it', 'pt', 'nl', 'no', 'pl', 'tr', 'ro', 'vi', 'fi', 'hr', 'bs',
     'cs', 'hu', 'sv', 'da', 'id',
     'ru', 'uk', 'el', 'th', 'bg'
 ]);
+
+const isTargetOnly = (code: string) => languageOptions.some(l => l.data === code && l.targetOnly);
 
 const useEngineRules = () => {
     const { settings } = useSettings();
@@ -49,7 +51,7 @@ const useLanguageSwap = (): (() => void) | undefined => {
     const { settings, updateSetting } = useSettings();
     const { rapidocr, sugoi } = useEngineRules();
     const { inputLanguage: from, targetLanguage: to } = settings;
-    if (sugoi || !from || from === 'auto' || !to || (rapidocr && !rapidocrLanguages.has(to))) return undefined;
+    if (sugoi || !from || from === 'auto' || !to || isTargetOnly(to) || (rapidocr && !rapidocrLanguages.has(to))) return undefined;
     return () => {
         updateSetting('inputLanguage', to, 'Input language');
         updateSetting('targetLanguage', from, 'Output language');
@@ -79,7 +81,7 @@ export const FromLanguageRow: VFC<{ plain?: boolean; engine?: EngineLine }> = ({
             hint={plain ? engine && <Engine {...engine} /> : sugoi ? 'Fixed by Sugoi' : !chosen && exact ? 'This engine has no auto-detect' : 'Language of the game'}
             value={sugoi ? locked('ja') : languageName(settings.inputLanguage)}
             valueTone={chosen ? undefined : 'warn'}
-            choices={languageOptions.filter(l => !(exact && l.data === 'auto') && !(rapidocr && !rapidocrLanguages.has(l.data)))}
+            choices={languageOptions.filter(l => !l.targetOnly && !(exact && l.data === 'auto') && !(rapidocr && !rapidocrLanguages.has(l.data)))}
             selected={settings.inputLanguage}
             disabled={sugoi}
             onChange={(code) => updateSetting('inputLanguage', code, 'Input language')}

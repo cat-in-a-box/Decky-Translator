@@ -59,6 +59,8 @@ class OCRSpaceProvider(OCRProvider):
         'ro': 'rum',
         'bg': 'bul',
         'hr': 'hrv',
+        # OCR.space has no Bosnian code, Croatian has the same letters
+        'bs': 'hrv',
         'cs': 'cze',
         'hu': 'hun',
         'sv': 'swe',

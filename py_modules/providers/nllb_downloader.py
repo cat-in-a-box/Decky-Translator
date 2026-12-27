@@ -19,6 +19,7 @@ NLLB_LANG_MAP = {
     "pt": "por_Latn",
     "ru": "rus_Cyrl",
     "ar": "arb_Arab",
+    "he": "heb_Hebr",
     "nl": "nld_Latn",
     "no": "nob_Latn",  # Norwegian Bokmål
     "pl": "pol_Latn",
@@ -33,6 +34,7 @@ NLLB_LANG_MAP = {
     "hi": "hin_Deva",
     "id": "ind_Latn",
     "hr": "hrv_Latn",
+    "bs": "bos_Latn",
     "cs": "ces_Latn",
     "hu": "hun_Latn",
     "sv": "swe_Latn",

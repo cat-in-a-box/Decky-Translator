@@ -36,6 +36,8 @@ const DYSLEXIA_FONT_DEFS: DyslexiaFontDef[] = [
     { name: 'Noto Sans Devanagari', source: 'google', availableFor: 'Hindi' },
     // Arabic
     { name: 'Noto Sans Arabic', source: 'google', availableFor: 'Arabic' },
+    // Hebrew
+    { name: 'Noto Sans Hebrew', source: 'google', availableFor: 'Hebrew' },
 ];
 
 /**
@@ -61,6 +63,8 @@ const LANGUAGE_DYSLEXIA_FONTS: Record<string, string[]> = {
     hi: ['Noto Sans Devanagari'],
     // Arabic
     ar: ['Noto Sans Arabic'],
+    // Hebrew
+    he: ['Noto Sans Hebrew'],
     // Greek – Atkinson Hyperlegible Next & Lexend cover Greek glyphs
     el: ['Atkinson Hyperlegible Next', 'Lexend'],
 };

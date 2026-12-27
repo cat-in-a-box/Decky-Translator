@@ -1,6 +1,7 @@
 export const languageOptions = [
     { label: "🌐 Auto-detect", data: "auto" },
     { label: "🇸🇦 Arabic", data: "ar" },
+    { label: "🇧🇦 Bosnian", data: "bs" },
     { label: "🇧🇬 Bulgarian", data: "bg" },
     { label: "🇨🇳 Chinese (Simplified)", data: "zh-CN" },
     { label: "🇹🇼 Chinese (Traditional)", data: "zh-TW" },
@@ -13,6 +14,8 @@ export const languageOptions = [
     { label: "🇫🇷 French", data: "fr" },
     { label: "🇩🇪 German", data: "de" },
     { label: "🇬🇷 Greek", data: "el" },
+    // Not every engine reads it, so it is never the language of the game.
+    { label: "🇮🇱 Hebrew", data: "he", targetOnly: true },
     { label: "🇮🇳 Hindi", data: "hi" },
     { label: "🇭🇺 Hungarian", data: "hu" },
     { label: "🇮🇩 Indonesian", data: "id" },
