@@ -15,11 +15,14 @@ const SLOTS = {
 type Slot = keyof typeof SLOTS;
 const ALL_SLOTS = Object.keys(SLOTS) as Slot[];
 
+// Ctrl, Alt, Shift and Meta work with either side, so the right one counts as the left one.
+const LEFT_SIDE: Record<number, number> = { 97: 29, 100: 56, 54: 42, 126: 125 };
+
 // Tokens a custom binding occupies: controller names as-is, keyboard codes namespaced so they never collide with buttons.
 const bindingTokens = (b: CustomBinding | null): string[] => {
     if (!b) return [];
     if (b.kind === 'tokens') return b.names ?? [];
-    if (b.kind === 'evdev') return (b.codes ?? []).map(c => `kbd:${c}`);
+    if (b.kind === 'evdev') return (b.codes ?? []).map(c => `kbd:${LEFT_SIDE[c] ?? c}`);
     return [];
 };
 

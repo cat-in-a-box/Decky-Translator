@@ -1024,7 +1024,10 @@ class EvdevGamepadMonitor:
 
 class CustomBindingMonitor:
     # One monitor for all custom bindings; each reports its own token (CUSTOM_SHORTCUT / CUSTOM_PAUSE / CUSTOM_TOGGLE / CUSTOM_RETRY).
-    SCAN_INTERVAL = 5.0
+    SCAN_INTERVAL = 1.0
+
+    # The settings call both sides just Ctrl, Alt, Shift or Meta, so either one has to work.
+    OTHER_SIDE = {29: 97, 97: 29, 56: 100, 100: 56, 42: 54, 54: 42, 125: 126, 126: 125}
 
     def __init__(self, controller_state_fn=None):
         self.running = False
@@ -1035,6 +1038,7 @@ class CustomBindingMonitor:
         self._bindings_dirty = True
         self._evdev_devices = {}
         self._last_scan = 0
+        self._seen_nodes = None
         self._controller_state_fn = controller_state_fn
         logger.debug("CustomBindingMonitor initialized")
 
@@ -1073,6 +1077,7 @@ class CustomBindingMonitor:
                 pass
         self._evdev_devices = {}
         self._last_scan = 0
+        self._seen_nodes = None
 
     def _monitor_loop(self):
         logger.info("CustomBindingMonitor loop started")
@@ -1104,7 +1109,8 @@ class CustomBindingMonitor:
     def _poll_evdev(self, evdev_bindings):
         all_codes = set()
         for d in evdev_bindings.values():
-            all_codes |= set(d.get("codes", []))
+            for code in d.get("codes", []):
+                all_codes |= {code, self.OTHER_SIDE.get(code, code)}
         if not all_codes or not EVDEV_AVAILABLE:
             time.sleep(0.2)
             return set()
@@ -1143,9 +1149,14 @@ class CustomBindingMonitor:
         matched = set()
         for token, d in evdev_bindings.items():
             codes = set(d.get("codes", []))
-            if codes and codes.issubset(held):
+            if codes and all(self._is_down(code, codes, held) for code in codes):
                 matched.add(token)
         return matched
+
+    # A binding made of both sides, like the two Shift keys together, still needs both.
+    def _is_down(self, code, codes, held):
+        other = self.OTHER_SIDE.get(code)
+        return code in held or (other in held and other not in codes)
 
     def _poll_tokens(self, token_bindings):
         if self._controller_state_fn is None:
@@ -1166,15 +1177,20 @@ class CustomBindingMonitor:
     def _scan_evdev(self, codes):
         open_paths = {dev.path for dev in self._evdev_devices.values()}
         try:
-            paths = evdev.list_devices()
+            # The inode tells a new device from the one that had the same path before.
+            nodes = {(path, os.stat(path).st_ino) for path in evdev.list_devices()}
         except Exception:
             return
-        for path in paths:
+        if nodes == self._seen_nodes:
+            return
+        self._seen_nodes = nodes
+        for path, _ in nodes:
             if path in open_paths:
                 continue
             try:
                 dev = evdev.InputDevice(path)
             except Exception:
+                self._seen_nodes = None
                 continue
             try:
                 caps = set(dev.capabilities().get(evdev.ecodes.EV_KEY, []))
@@ -1190,6 +1206,7 @@ class CustomBindingMonitor:
                     pass
 
     def _drop_evdev(self, fd):
+        self._seen_nodes = None
         dev = self._evdev_devices.pop(fd, None)
         if dev:
             try:
@@ -1220,9 +1237,17 @@ class ButtonCalibrator:
     RELEASE_SEC = 0.12
     DEBOUNCE_SEC = 0.15
     KEEPALIVE_SEC = 5.0
+    RESCAN_SEC = 1.0
 
     MODS = {29: "Ctrl", 97: "Ctrl", 56: "Alt", 100: "Alt",
             42: "Shift", 54: "Shift", 125: "Meta", 126: "Meta"}
+
+    # Keys whose system name says little to a reader, like KP1 or 102ND.
+    KEY_NAMES = {12: "-", 13: "=", 26: "[", 27: "]", 39: ";", 40: "'", 41: "`", 43: "\\", 51: ",", 52: ".", 53: "/", 86: "<",
+                 71: "Num 7", 72: "Num 8", 73: "Num 9", 75: "Num 4", 76: "Num 5", 77: "Num 6", 79: "Num 1", 80: "Num 2",
+                 81: "Num 3", 82: "Num 0", 55: "Num *", 74: "Num -", 78: "Num +", 83: "Num .", 96: "Num Enter", 98: "Num /",
+                 58: "Caps Lock", 69: "Num Lock", 70: "Scroll Lock", 99: "Print Screen", 104: "Page Up", 109: "Page Down",
+                 113: "Mute", 114: "Volume Down", 115: "Volume Up", 127: "Menu"}
 
     # Controller token set -> frontend InputMode value
     TOKEN_SET_TO_MODE = {
@@ -1320,7 +1345,10 @@ class ButtonCalibrator:
             paths = evdev.list_devices()
         except Exception:
             return
+        open_paths = {d.path for d in self._evdev_devices.values()}
         for p in paths:
+            if p in open_paths:
+                continue
             try:
                 d = evdev.InputDevice(p)
             except Exception:
@@ -1342,7 +1370,12 @@ class ButtonCalibrator:
         held_since = 0
         last_seen = 0
         release_since = None
+        last_scan = time.time()
         while self.running:
+            # A Bluetooth keyboard that was asleep connects only after a key on it is pressed.
+            if time.time() - last_scan >= self.RESCAN_SEC:
+                last_scan = time.time()
+                self._open_keyboards()
             cand, pressed_label = self._sample()
             now = time.time()
             with self.lock:
@@ -1376,7 +1409,8 @@ class ButtonCalibrator:
                     with self.lock:
                         self.progress = 0.0
             elif phase == "DETECTED":
-                if cand is None:
+                # A thumb still resting on a pad must not hold up the saving.
+                if cand is None or not cand[1] & held_cand[1]:
                     if release_since is None:
                         release_since = now
                     elif now - release_since >= self.RELEASE_SEC:
@@ -1419,10 +1453,10 @@ class ButtonCalibrator:
         # A thumb that was already on a pad when the window opened is not a choice, so the pad counts only once it was let go.
         self._resting_pads &= tokens
         tokens -= self._resting_pads
-        # A thumb resting on a pad during calibration would otherwise end up inside the binding.
-        if tokens - self._PAD_TOUCH_TOKENS:
-            tokens -= self._PAD_TOUCH_TOKENS
         keys = {k for k in (self._held_keys() - self._baseline_keys) if k < 0x100}
+        # A thumb resting on a pad during calibration would otherwise end up inside the binding, or win over the key.
+        if keys or tokens - self._PAD_TOUCH_TOKENS:
+            tokens -= self._PAD_TOUCH_TOKENS
 
         labels = []
         if tokens:
@@ -1490,6 +1524,8 @@ class ButtonCalibrator:
             if c in self.MODS:
                 if self.MODS[c] not in mod_parts:
                     mod_parts.append(self.MODS[c])
+            elif c in self.KEY_NAMES:
+                other_parts.append(self.KEY_NAMES[c])
             else:
                 nm = self._code_name(c)
                 for pfx in ("KEY_", "BTN_"):
