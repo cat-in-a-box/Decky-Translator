@@ -1,6 +1,7 @@
 # providers/hf_downloader.py
 # Generic HuggingFace model download, storage, and lifecycle management
 
+import hashlib
 import logging
 import os
 import shutil
@@ -11,18 +12,19 @@ logger = logging.getLogger(__name__)
 
 
 class HFModelDownloader:
-    def __init__(self, models_dir: str, repo: str, model_dir_name: str,
-                 required_files: list, optional_files: list,
+    def __init__(self, models_dir: str, repo: str, revision: str, model_dir_name: str,
+                 required_files: Dict[str, str], optional_files: Dict[str, str],
                  approx_mb: int, display_name: str, legacy_dirs: tuple = ()):
         self._models_dir = models_dir
         self._repo = repo
         self._model_dir_name = model_dir_name
         self._required_files = list(required_files)
         self._optional_files = list(optional_files)
+        self._sha256 = {**required_files, **optional_files}
         self._approx_mb = approx_mb
         self._display_name = display_name
         self._legacy_dirs = tuple(legacy_dirs)
-        self._base_url = f"https://huggingface.co/{repo}/resolve/main/{{filename}}"
+        self._base_url = f"https://huggingface.co/{repo}/resolve/{revision}/{{filename}}"
 
         self._downloading = False
         self._download_progress = 0.0
@@ -140,17 +142,22 @@ class HFModelDownloader:
 
                     total_size = int(resp.headers.get('content-length', 0))
                     downloaded = 0
+                    digest = hashlib.sha256()
 
                     with open(dest, 'wb') as f:
                         for chunk in resp.iter_content(chunk_size=1024 * 256):
                             if self._download_cancel:
                                 raise Exception("Download cancelled")
                             f.write(chunk)
+                            digest.update(chunk)
                             downloaded += len(chunk)
 
                             if filename == "model.bin" and total_size > 0:
                                 with self._lock:
                                     self._download_progress = downloaded / total_size
+
+                    if digest.hexdigest() != self._sha256[filename]:
+                        raise Exception(f"The downloaded file is damaged. {filename} has SHA256 {digest.hexdigest()}")
 
                 except requests.ConnectionError:
                     raise Exception("Cannot reach model server. Check internet connection.")

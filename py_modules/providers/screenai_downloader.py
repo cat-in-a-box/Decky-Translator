@@ -1,6 +1,7 @@
 # Fetches libchromescreenai.so + TFLite models from Google's CIPD server.
 # Threading and progress shape mirror NLLBDownloader so the UI treats both alike.
 
+import hashlib
 import json
 import logging
 import os
@@ -375,6 +376,8 @@ class ScreenAIDownloader:
 
             total = int(resp.headers.get("content-length") or 0)
             downloaded = 0
+            # CIPD names a build by the hash of its zip.
+            digest = hashlib.new(instance["hashAlgo"])
             with self._lock:
                 self._total_bytes = total
 
@@ -386,6 +389,7 @@ class ScreenAIDownloader:
                         if not chunk:
                             continue
                         f.write(chunk)
+                        digest.update(chunk)
                         downloaded += len(chunk)
                         if total > 0:
                             with self._lock:
@@ -399,6 +403,9 @@ class ScreenAIDownloader:
 
             if self._download_cancel:
                 raise Exception("Download cancelled")
+
+            if digest.hexdigest() != instance["hexDigest"]:
+                raise Exception(f"The downloaded file is damaged. The package has {instance['hashAlgo']} {digest.hexdigest()}")
 
             if os.path.exists(staging_dir):
                 shutil.rmtree(staging_dir, ignore_errors=True)
