@@ -15,7 +15,6 @@ import { FromLanguageRow, ToLanguageRow, useLanguageRules } from "./LanguageRows
 import { engineName, engineReady, hasProblem, missingFiles, missingKey, updateIsOut, useEngineStatus } from "./engines";
 import { askForKey } from "./KeyModal";
 import { openSettings } from "./SettingsPage";
-import { FirstRun, firstRunStep } from "./FirstRun";
 import { SleepingCat } from "./SleepingCat";
 
 const CORNER = 'transparent 8.6px, var(--dt-mode) 9px';
@@ -106,8 +105,6 @@ export const TabMain: VFC<{ logic: GameTranslatorLogic; overlayVisible: boolean 
     const { settings, updateSetting } = useSettings();
     const mode = useModeClass();
     const [liveActive, setLiveActive] = useState<boolean>(logic.isLiveLoopActive());
-    const [firstRun, setFirstRun] = useState(() => firstRunStep(settings) !== null);
-    const [justSetUp, setJustSetUp] = useState(false);
     const { due: dictDue, refresh: refreshDictDue } = useDictionaryDue(settings.dictionaryEnabled);
     const { status } = useEngineStatus(settings, useQuickAccessVisible());
     useLanguageRules();
@@ -121,10 +118,6 @@ export const TabMain: VFC<{ logic: GameTranslatorLogic; overlayVisible: boolean 
         setLiveActive(logic.isLiveLoopActive());
         return () => logic.offLiveModeChanged(cb);
     }, [logic]);
-
-    if (firstRun) {
-        return <SettingsLook mode={mode} className="dt-home"><FirstRun onDone={() => { setJustSetUp(true); setFirstRun(false); }} /></SettingsLook>;
-    }
 
     const live = settings.translationMode === 'live';
     const files = missingFiles(settings, status);
@@ -163,7 +156,7 @@ export const TabMain: VFC<{ logic: GameTranslatorLogic; overlayVisible: boolean 
             return <ActButton preferred kind="quiet" progress={files.progress} onActivate={() => openSettings(true)}>{`Downloading ${Math.round(files.progress * 100)}%`}</ActButton>;
         }
         if (files) {
-            return <ActButton preferred autoFocus={justSetUp} kind="amber" icon={<BsCloudArrowDownFill size={18} />} onActivate={() => openSettings(true)}>Download engine</ActButton>;
+            return <ActButton preferred kind="amber" icon={<BsCloudArrowDownFill size={18} />} onActivate={() => openSettings(true)}>Download engine</ActButton>;
         }
         if (key) {
             return <ActButton preferred kind="amber" icon={<BsKeyFill size={18} />} onActivate={() => askForKey(key, settings, updateSetting)}>Add API key</ActButton>;
@@ -171,7 +164,7 @@ export const TabMain: VFC<{ logic: GameTranslatorLogic; overlayVisible: boolean 
         if (live) {
             return <ActButton preferred icon={<BsBroadcast size={17} />} onActivate={() => afterClosing(() => logic.startLiveLoop(), 'startLiveLoop')}>Start Live</ActButton>;
         }
-        return <ActButton preferred autoFocus={justSetUp} icon={<BsTranslate size={17} />} onActivate={() => afterClosing(() => logic.takeScreenshotAndTranslate(), 'Screenshot')}>Translate</ActButton>;
+        return <ActButton preferred icon={<BsTranslate size={17} />} onActivate={() => afterClosing(() => logic.takeScreenshotAndTranslate(), 'Screenshot')}>Translate</ActButton>;
     };
 
     return (
@@ -183,7 +176,7 @@ export const TabMain: VFC<{ logic: GameTranslatorLogic; overlayVisible: boolean 
                 <>
                     <div className="dt-card dt-langs">
                         <FromLanguageRow plain engine={{ name: engineName(settings, 'ocr'), ready: engineReady(settings, status, 'ocr'), locked: live }} />
-                        <ToLanguageRow plain engine={{ name: engineName(settings, 'translation'), ready: engineReady(settings, status, 'translation') }} />
+                        <ToLanguageRow engine={{ name: engineName(settings, 'translation'), ready: engineReady(settings, status, 'translation') }} />
                     </div>
                     <Focusable className="dt-acts" flow-children="horizontal" navEntryPreferPosition={NavEntryPositionPreferences.PREFERRED_CHILD}>
                         {mainButton()}

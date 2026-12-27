@@ -67,7 +67,7 @@ const Engine: VFC<EngineLine> = ({ name, ready, locked }) => (
     <span className="dt-engine"><i className={`dt-dot ${ready === false ? 'dt-warn' : ready === null ? 'dt-dim' : ''}`} />{name}{locked && <HiLockClosed size={9} />}</span>
 );
 
-// The menu shows the engine under the language rows, the first run and the Engines page a hint.
+// The menu shows the engine under the language, the Engines page a hint.
 export const FromLanguageRow: VFC<{ plain?: boolean; engine?: EngineLine }> = ({ plain, engine }) => {
     const { settings, updateSetting } = useSettings();
     const { rapidocr, sugoi, exact } = useEngineRules();
@@ -89,21 +89,21 @@ export const FromLanguageRow: VFC<{ plain?: boolean; engine?: EngineLine }> = ({
     );
 };
 
-export const ToLanguageRow: VFC<{ plain?: boolean; engine?: EngineLine }> = ({ plain, engine }) => {
+export const ToLanguageRow: VFC<{ engine: EngineLine }> = ({ engine }) => {
     const { settings, updateSetting } = useSettings();
     const { sugoi } = useEngineRules();
     const swap = useLanguageSwap();
     return (
         <SelectRow
             label="To"
-            hint={plain ? engine && <Engine {...engine} /> : sugoi ? 'Fixed by Sugoi' : 'Your language'}
+            hint={<Engine {...engine} />}
             value={sugoi ? locked('en') : languageName(settings.targetLanguage)}
             valueTone={settings.targetLanguage === '' ? 'warn' : undefined}
             choices={languageOptions.filter(l => l.data !== 'auto')}
             selected={settings.targetLanguage}
             disabled={sugoi}
             onChange={(code) => updateSetting('targetLanguage', code, 'Output language')}
-            onSecondary={plain ? swap : undefined}
+            onSecondary={swap}
             secondaryName={SWAP_NAME}
         />
     );
