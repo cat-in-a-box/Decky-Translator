@@ -81,6 +81,8 @@ const SHORTER_KEPT = 400;
 const INK_WORDS_KEPT = 400;
 
 // Main app logic
+const isTranslated = (r: TranslatedRegion): boolean => !!r.translatedText && !r.silent && !r.pending && !r.failed;
+
 export class GameTranslatorLogic {
     private isProcessing = false;
     public imageState: ImageState;
@@ -139,6 +141,9 @@ export class GameTranslatorLogic {
 
     // Live loads during the hold but stays hidden until the hold commits; renders buffer here meanwhile.
     private liveCommitted: boolean = true;
+    // Set from a start with the button until its first labels are up.
+    private liveShortcutUsed: boolean = false;
+    private onShortcutUsed: () => void = () => {};
     private livePendingRender: { regions: TranslatedRegion[]; frameDims: { width: number; height: number } } | null = null;
 
     private selectionModeActive: boolean = false;
@@ -208,7 +213,7 @@ export class GameTranslatorLogic {
                     return;
                 }
                 if (this.imageState.isVisible()) return;
-                this.takeScreenshotAndTranslate().catch(err => logger.error('Translator', 'Screenshot failed', err));
+                this.takeScreenshotAndTranslate(true).catch(err => logger.error('Translator', 'Screenshot failed', err));
             }
         });
 
@@ -672,6 +677,7 @@ export class GameTranslatorLogic {
         this.liveLoopActive = true;
         // Prewarm keeps labels buffered and the pill on "starting" until the hold commits.
         this.liveCommitted = !prewarm;
+        this.liveShortcutUsed = false;
         this.livePendingRender = null;
         this.liveHasBootstrapped = false;
         this.liveSuspectedMotionAt = null;
@@ -767,12 +773,20 @@ export class GameTranslatorLogic {
     private commitLive = (): void => {
         if (!this.liveLoopActive || this.liveCommitted) return;
         this.liveCommitted = true;
+        this.liveShortcutUsed = true;
         if (this.livePendingRender) {
             const { regions, frameDims } = this.livePendingRender;
             this.livePendingRender = null;
             this.imageState.showTranslatedImage("", regions, true, frameDims);
+            this.countLiveShortcut(regions);
         }
         this.imageState.setLiveStatus(this.liveHasBootstrapped ? 'on' : 'starting');
+    }
+
+    private countLiveShortcut(shown: TranslatedRegion[]): void {
+        if (!this.liveShortcutUsed || !shown.some(isTranslated)) return;
+        this.liveShortcutUsed = false;
+        this.onShortcutUsed();
     }
 
     private withInkWords(regions: TranslatedRegion[]): TranslatedRegion[] {
@@ -807,6 +821,7 @@ export class GameTranslatorLogic {
         // A tick that was already in flight when selection started must not move the labels under the highlight.
         if (this.selectionModeActive) return;
         this.imageState.showTranslatedImage("", regions, true, frameDims);
+        this.countLiveShortcut(regions);
         // A placeholder that went up after this read's capture marks text the read has not seen.
         if (this.liveHintAt <= this.liveLastPhase2At) this.imageState.setLiveHint(null);
     }
@@ -1237,7 +1252,7 @@ export class GameTranslatorLogic {
         }
     }
 
-    takeScreenshotAndTranslate = async (): Promise<void> => {
+    takeScreenshotAndTranslate = async (byShortcut = false): Promise<void> => {
         // If already processing or disabled, return
         if (this.isProcessing || !this.enabled) {
             logger.debug('Translator', 'Already processing a screenshot or plugin disabled, skipping');
@@ -1314,6 +1329,7 @@ export class GameTranslatorLogic {
                 }
                 this.imageState.showTranslatedImage(result.base64, translated.labels);
                 this.lastShot = { image: result.base64, regions: textRegions };
+                if (byShortcut && translated.labels.some(isTranslated)) this.onShortcutUsed();
             } else {
                 this.showError("No text found", 2000);
             }
@@ -1592,6 +1608,10 @@ export class GameTranslatorLogic {
     setDictionaryEnabled = (enabled: boolean): void => {
         this.imageState.setDictionaryEnabled(enabled);
         this.syncAssignedButtons();
+    }
+
+    setOnShortcutUsed = (cb: () => void): void => {
+        this.onShortcutUsed = cb;
     }
 
     setControlKeys = (keys: ControlKeys): void => {

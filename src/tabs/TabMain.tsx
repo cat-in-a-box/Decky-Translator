@@ -6,11 +6,12 @@ import { ReactNode, VFC, useEffect, useLayoutEffect, useRef, useState } from "re
 import { BsArrowRepeat, BsBook, BsBroadcast, BsGearFill, BsKeyFill, BsPower, BsQrCode, BsTranslate, BsXLg } from "react-icons/bs";
 import { SiKofi } from "react-icons/si";
 import showQrModal from "../showQrModal";
-import { useSettings } from "../SettingsContext";
+import { SHORTCUT_LEARNED, useSettings } from "../SettingsContext";
+import { shortcutButtons } from "../Input";
 import { GameTranslatorLogic } from "../Translator";
 import { logger } from "../Logger";
 import { DictionaryModal, useDictionaryDue } from "./DictionaryModal";
-import { ActButton, DownloadRing, PluginMark, SettingsLook, useModeClass } from "./Rows";
+import { ActButton, DownloadRing, KeyCaps, PluginMark, SettingsLook, useModeClass } from "./Rows";
 import { FromLanguageRow, ToLanguageRow, useLanguageRules } from "./LanguageRows";
 import { engineName, engineReady, hasProblem, missingFiles, missingKey, updateIsOut, useEngineStatus } from "./engines";
 import { askForKey } from "./KeyModal";
@@ -32,6 +33,8 @@ const CSS = `
     .dt-focus > .dt-mode-tab::before, .dt-focus > .dt-mode-tab::after { display: none; }
     .dt-langs > .dt-row { min-height: 44px; }
     .dt-acts { display: flex; gap: 8px; margin: 12px 0; }
+    .dt-tip { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px 5px; min-height: 28px; font-size: 12px; line-height: 20px; color: #aab0b6; }
+    .dt-tip > .dt-key { height: 18px; font-size: 11px; line-height: 18px; }
     .dt-kofi { display: flex; align-items: center; width: fit-content; height: 28px; margin: 0 auto; padding: 0 10px; border-radius: 6px; background: var(--dt-btn); font-size: 12px; white-space: nowrap; cursor: pointer; }
     .dt-kofi.dt-focus { background: #ffffff; color: var(--dt-ink); }
     .dt-kofi-more { display: grid; grid-template-columns: 0fr; transition: grid-template-columns 0.2s ease-out; }
@@ -122,6 +125,7 @@ export const TabMain: VFC<{ logic: GameTranslatorLogic; overlayVisible: boolean 
     const live = settings.translationMode === 'live';
     const files = missingFiles(settings, status);
     const key = missingKey(settings);
+    const tellsShortcut = settings.enabled && !files && !key && settings.shortcutUses < SHORTCUT_LEARNED;
 
     // Close menu first, then wait for UI to fully close before acting
     const afterClosing = (act: () => Promise<any>, name: string) => {
@@ -193,7 +197,11 @@ export const TabMain: VFC<{ logic: GameTranslatorLogic; overlayVisible: boolean 
                 <SleepingCat />
             )}
 
-            {!settings.hideKofi && <KofiButton />}
+            {tellsShortcut ? (
+                <div className="dt-tip">Hold <KeyCaps names={shortcutButtons(settings.inputMode, settings.customBinding)} /> to translate in-game</div>
+            ) : (
+                !settings.hideKofi && <KofiButton />
+            )}
         </SettingsLook>
     );
 };

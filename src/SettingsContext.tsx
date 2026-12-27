@@ -64,7 +64,11 @@ export interface Settings {
     translationMode: 'screenshot' | 'live';
     dictionaryEnabled: boolean;
     hideKofi: boolean;
+    shortcutUses: number; // Translations started with the button, counted up to SHORTCUT_LEARNED
 }
+
+// After this many the menu stops telling which button to hold.
+export const SHORTCUT_LEARNED = 3;
 
 // Define action types
 type SettingsAction =
@@ -122,6 +126,7 @@ const initialSettings: Settings = {
     translationMode: 'screenshot',
     dictionaryEnabled: false,
     hideKofi: false,
+    shortcutUses: SHORTCUT_LEARNED,
 };
 
 // Buttons the hints at the bottom of the screen show next to each action.
@@ -237,6 +242,7 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                     translationMode: serverSettings.translation_mode ?? 'screenshot',
                     dictionaryEnabled: serverSettings.dictionary_enabled ?? false,
                     hideKofi: serverSettings.hide_kofi ?? false,
+                    shortcutUses: serverSettings.shortcut_uses ?? 0,
                 };
 
                 // Update settings in context
@@ -351,7 +357,8 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
                 customBinding: 'custom_binding',
                 translationMode: 'translation_mode',
                 dictionaryEnabled: 'dictionary_enabled',
-                hideKofi: 'hide_kofi'
+                hideKofi: 'hide_kofi',
+                shortcutUses: 'shortcut_uses'
             };
 
             // Skip settings that don't need to be saved to backend
@@ -487,6 +494,10 @@ export const SettingsProvider: React.FC<SettingsProviderProps> = ({
     useEffect(() => {
         providers.add(dispatch);
         if (!known) loadAllSettings();
+        // There is room for one listener, so several providers still count a translation once.
+        logic.setOnShortcutUsed(() => {
+            if (known && known.shortcutUses < SHORTCUT_LEARNED) updateSetting('shortcutUses', known.shortcutUses + 1);
+        });
         return () => { providers.delete(dispatch); };
     }, []);
 

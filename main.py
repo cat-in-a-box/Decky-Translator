@@ -1973,7 +1973,7 @@ class Plugin:
                 pass  # frontend-only, just persist to settings file
             elif key == "show_button_hints":
                 pass  # frontend-only, just persist to settings file
-            elif key == "hide_kofi":
+            elif key in ("hide_kofi", "shortcut_uses"):
                 pass  # frontend-only, just persist to settings file
             elif key == "label_opacity":
                 pass  # frontend-only, just persist to settings file
@@ -2152,6 +2152,7 @@ class Plugin:
                 # No UI toggle and no default written to the file: the dictionary stays hidden unless set by hand.
                 "dictionary_enabled": self._settings.get_setting("dictionary_enabled", False),
                 "hide_kofi": self._settings.get_setting("hide_kofi", False),
+                "shortcut_uses": self._settings.get_setting("shortcut_uses", 0),
             }
             return settings
         except Exception as e:
