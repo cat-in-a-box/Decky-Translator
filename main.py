@@ -1592,20 +1592,6 @@ class SettingsManager:
         return value
 
 
-def get_cmd_output(cmd, log=True):
-    if log:
-        logger.debug(f"Executing command: {cmd}")
-
-    try:
-        output = subprocess.getoutput(cmd).strip()
-        logger.debug(f"Command output: {output[:100]}{'...' if len(output) > 100 else ''}")
-        return output
-    except Exception as e:
-        logger.error(f"Command execution failed: {str(e)}")
-        logger.error(traceback.format_exc())
-        return f"Error: {str(e)}"
-
-
 def get_all_children(pid: int) -> list[str]:
     try:
         # One listing for all, because asking ps about every process on its own would delay the pause.
@@ -2975,30 +2961,6 @@ class Plugin:
         resumed = signal_pids(pids, signal.SIGCONT)
         logger.info(f"Resumed the paused game: {resumed} of {len(pids)} processes")
         return resumed > 0
-
-    async def terminate(self, pid: int) -> bool:
-        pids = get_all_children(pid)
-        if pids:
-            command = ["kill", "-SIGTERM"]
-            command.extend(pids)
-            try:
-                return subprocess.run(command, stderr=sys.stderr, stdout=sys.stdout).returncode == 0
-            except:
-                return False
-        else:
-            return False
-
-    async def kill(self, pid: int) -> bool:
-        pids = get_all_children(pid)
-        if pids:
-            command = ["kill", "-SIGKILL"]
-            command.extend(pids)
-            try:
-                return subprocess.run(command, stderr=sys.stderr, stdout=sys.stdout).returncode == 0
-            except:
-                return False
-        else:
-            return False
 
     async def pid_from_appid(self, appid: int) -> int:
         pid = ""
