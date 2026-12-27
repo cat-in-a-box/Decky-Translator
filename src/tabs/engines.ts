@@ -201,6 +201,11 @@ function formatCheckDay(seconds: number): string {
     return day === yesterday.toDateString() ? 'checked yesterday' : `checked on ${new Date(seconds * 1000).toLocaleDateString(undefined, { day: "numeric", month: "long" })}`;
 }
 
+// Only Chrome Screen AI counts the bytes, the others just show the full size.
+function withLoaded(status: any, total: string): string {
+    return status.downloading && status.downloaded_bytes ? `${Math.round(status.downloaded_bytes / (1024 * 1024))} of ${total}` : total;
+}
+
 function formatApproxSize(mb: number): string {
     return mb >= 1000 ? `${(mb / 1024).toFixed(1)} GB` : `${Math.round(mb)} MB`;
 }
@@ -215,17 +220,17 @@ interface ModelUpdate {
 }
 
 const CANCELLED = 'Download cancelled';
+const OFFLINE = 'No connection to Google';
 
 function describeUpdate(status: any): ModelUpdate {
     const { installed_version: old, latest_version: latest, updating } = status;
     const versions = !!old && !!latest && latest.localeCompare(old, 'en', { numeric: true }) > 0;
     const total = (updating && status.total_bytes) || status.update_size;
-    const loaded = updating ? `${Math.round((status.downloaded_bytes || 0) / (1024 * 1024))} of ` : '';
-    const reason = status.error_offline ? 'No connection to Google' : 'The update failed';
+    const reason = status.error_offline ? OFFLINE : 'The update failed';
     return {
         from: versions ? old : formatBuildDate(status.installed_build_date, 'short'),
         to: versions ? latest : formatBuildDate(status.latest_build_date, 'short') || 'a newer build',
-        size: total ? loaded + formatBytes(total) : '',
+        size: total ? withLoaded(status, formatBytes(total)) : '',
         running: !!updating,
         problem: !updating && status.error && status.error !== CANCELLED ? `${reason}, ${versions ? old : 'the old build'} still works` : null,
     };
@@ -298,15 +303,16 @@ export function useModelDownload(id: string): ModelDownload | null {
 
     if (!status) return null;
 
-    const busy = { downloading: true, progress: 0, error: null, update_available: false };
+    const busy = { downloading: true, progress: 0, downloaded_bytes: 0, error: null, update_available: false };
     const update = !!calls.update && !!status.downloaded && (status.updating || (status.update_available && !status.downloading));
     const onDisk = status.size ? formatBytes(status.size) : '';
     return {
         downloading: !!status.downloading,
         downloaded: !!status.downloaded,
         progress: status.progress || 0,
-        error: status.downloading || status.error === CANCELLED ? null : status.error || null,
-        size: formatApproxSize(status.approx_size_mb || calls.approxMb),
+        // One line has room for the first sentence only.
+        error: status.downloading || !status.error || status.error === CANCELLED ? null : status.error_offline ? OFFLINE : status.error.split('. ')[0],
+        size: withLoaded(status, status.total_bytes ? formatBytes(status.total_bytes) : formatApproxSize(status.approx_size_mb || calls.approxMb)),
         installed: ['Installed', onDisk, formatBuildDate(status.installed_build_date)].filter(Boolean).join(', '),
         newest: !update && status.update_checked_at ? ['Newest version', formatCheckDay(status.update_checked_at), onDisk].filter(Boolean).join(', ') : null,
         update: update ? describeUpdate(status) : null,
@@ -319,7 +325,7 @@ export function useModelDownload(id: string): ModelDownload | null {
         startUpdate: async () => {
             await call(calls.clearError);
             const res = await call<[], any>(calls.update ?? '');
-            if (res?.ok) setStatus((prev: any) => ({ ...prev, ...busy, updating: true, downloaded_bytes: 0 }));
+            if (res?.ok) setStatus((prev: any) => ({ ...prev, ...busy, updating: true }));
             else toaster.toast({ title: "Update not started", body: res?.error || "Unknown error", duration: 3000 });
         },
     };

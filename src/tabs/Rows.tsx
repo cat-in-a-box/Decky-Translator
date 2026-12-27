@@ -19,7 +19,7 @@ const CSS = `
     .dt-ui svg { display: block; flex: none; }
     .dt-home { padding: 0 16px 16px; }
     .dt-group { margin-bottom: 12px; }
-    .dt-group:has(> .dt-card:empty) { display: none; }
+    .dt-group:has(> .dt-card:empty):not(:has(> .dt-tile)) { display: none; }
     .dt-title { display: flex; align-items: center; gap: 6px; padding: 3px 12px 4px; font-size: 13px; line-height: 16px; font-weight: 600; color: rgba(255, 255, 255, 0.62); }
     .dt-card { border-radius: 8px; overflow: hidden; background: var(--dt-card); }
     .dt-card > * + * { position: relative; }
@@ -47,7 +47,6 @@ const CSS = `
     .dt-toggle::after { content: ""; position: absolute; top: 0; left: 0; width: 22px; height: 22px; border-radius: 50%; background: #ffffff; transition: transform 0.15s ease; }
     .dt-toggle.dt-on { background: var(--dt-on); }
     .dt-toggle.dt-on::after { transform: translateX(16px); }
-    .dt-step { padding-bottom: 13px; }
     .dt-slide { padding-bottom: 24px; }
     .dt-track { position: absolute; left: 0; right: 0; bottom: 5px; height: 20px; padding: 12px 12px 0; touch-action: pan-y; cursor: pointer; }
     .dt-track > div { height: 4px; border-radius: 2px; background: rgba(255, 255, 255, 0.15); }
@@ -78,7 +77,6 @@ const CSS = `
     .dt-act.dt-focus { background: #ffffff; color: var(--dt-ink); }
     .dt-act .dt-dot { position: absolute; top: 7px; right: 7px; }
     .dt-badge { position: absolute; top: 3px; right: 3px; min-width: 15px; height: 15px; padding: 0 3px; border-radius: 8px; background: #f2c94c; color: #0a0a0a; font-size: 9px; line-height: 15px; font-weight: 700; text-align: center; }
-    .dt-fill { position: absolute; left: 0; bottom: 0; height: 4px; background: var(--dt-on); transition: width 0.3s ease; }
     .dt-chip { display: inline-flex; align-items: center; height: 18px; padding: 0 7px 1px; border-radius: 0 0 7px 7px; background: #2479bf; color: #ffffff; font-size: 9.5px; line-height: 14px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; white-space: nowrap; }
     .dt-chip.dt-live-chip { background: #23894a; }
     .dt-part { --dt-mode: #2479bf; --dt-on: #2479bf; border: 1.5px solid color-mix(in srgb, var(--dt-mode) 60%, transparent); border-radius: 8px; background: var(--dt-card); }
@@ -94,10 +92,11 @@ const CSS = `
     .contextMenuItem > .dt-menu-mark { flex: none; width: 14px; height: 14px; margin: 0 0 0 auto; color: #ffcf5c; }
     .contextMenuItem.gpfocus > .dt-menu-mark { color: #9a6b00; }
     .dt-part-best > .dt-part-tab { display: flex; align-items: center; gap: 4px; color: #2a1d00; }
-    .dt-update { margin-bottom: 8px; }
-    .dt-update > .dt-card { background: linear-gradient(100deg, #1d4468, #1a2530 70%); }
-    .dt-update > .dt-card > .dt-row:first-child { padding-top: 7px; padding-bottom: 7px; }
-    .dt-update > .dt-card > .dt-row.dt-focus { background: linear-gradient(100deg, #34709f, #465260 70%); }
+    .dt-tile { margin-bottom: 8px; }
+    .dt-tile:has(+ .dt-card:empty) { margin-bottom: 0; }
+    .dt-tile > .dt-card { background: linear-gradient(100deg, #1d4468, #1a2530 70%); }
+    .dt-tile > .dt-card > .dt-row:first-child { padding-top: 7px; padding-bottom: 7px; }
+    .dt-tile > .dt-card > .dt-row.dt-focus { background: linear-gradient(100deg, #34709f, #465260 70%); }
     .dt-old { color: #98a1ab; }
     .dt-focus .dt-old { color: #c3c9cf; }
     .dt-to { display: inline-block; margin: 0 7px; color: #4db5ff; vertical-align: -1px; }
@@ -107,8 +106,8 @@ const CSS = `
     .dt-focus .dt-go { background: #ffffff; color: var(--dt-ink); }
     .dt-ring { color: #7cc9ff; }
     .dt-ring circle { stroke: #4db5ff; }
-    .dt-go .dt-ring { color: inherit; }
-    .dt-go .dt-ring circle { stroke: currentColor; }
+    .dt-go .dt-ring, .dt-amber .dt-ring, .dt-act.dt-focus .dt-ring { color: inherit; }
+    .dt-go .dt-ring circle, .dt-amber .dt-ring circle, .dt-act.dt-focus .dt-ring circle { stroke: currentColor; }
 `;
 
 export const modeClass = (settings: Settings): string =>
@@ -141,6 +140,15 @@ export const PluginMark: VFC<{ size: number }> = ({ size }) => {
         </svg>
     );
 };
+
+// An arrow in a ring that fills up while something is downloading.
+export const DownloadRing: VFC<{ size: number; progress?: number }> = ({ size, progress }) => (
+    <svg className="dt-ring" width={size} height={size} viewBox="0 0 26 26" fill="none" strokeLinecap="round" strokeLinejoin="round">
+        <circle cx="13" cy="13" r="11.6" strokeOpacity="0.34" strokeWidth="2" />
+        {!!progress && <circle cx="13" cy="13" r="11.6" pathLength="100" strokeWidth="2.4" strokeDasharray={`${progress * 100} 100`} transform="rotate(-90 13 13)" />}
+        <path d="M13 7.6v10.2M8.6 13.6l4.4 4.4 4.4-4.4" stroke="currentColor" strokeWidth="2.1" />
+    </svg>
+);
 
 // The tab of a mode in that mode's colour, whatever mode is on.
 export const ModeChip: VFC<{ live?: boolean }> = ({ live }) => (
@@ -190,13 +198,11 @@ export const ActionRow: VFC<RowProps & {
     valueTone?: Tone;
     onActivate?: () => void;
     actionName?: string;
-    // How far the thing this row is about has come, 0 to 1.
-    progress?: number;
     rowRef?: RefObject<HTMLDivElement>;
-}> = ({ icon, value, valueTone, onActivate, actionName, progress, rowRef, ...text }) => (
+}> = ({ icon, value, valueTone, onActivate, actionName, rowRef, ...text }) => (
     <Focusable
         ref={rowRef}
-        className={`dt-row ${progress !== undefined ? 'dt-step' : ''}`}
+        className="dt-row"
         focusClassName="dt-focus"
         noFocusRing
         onActivate={onActivate}
@@ -205,7 +211,6 @@ export const ActionRow: VFC<RowProps & {
         {icon}
         <Label {...text} />
         {value !== undefined && <div className={`dt-value ${valueTone ? `dt-${valueTone}` : ''}`}>{value}</div>}
-        {progress !== undefined && <div className="dt-fill" style={{ width: `${Math.round(progress * 100)}%` }} />}
     </Focusable>
 );
 
@@ -415,7 +420,7 @@ export const KeyRow: VFC<RowProps & { names: string[]; onActivate: () => void; o
     );
 };
 
-export const ActButton: VFC<{ kind?: 'quiet' | 'amber' | 'square'; icon?: ReactNode; children?: ReactNode; onActivate?: () => void; actionName?: string; preferred?: boolean; autoFocus?: boolean; progress?: number; badge?: number; warn?: boolean; news?: boolean }> = ({ kind, icon, children, onActivate, actionName, preferred, autoFocus, progress, badge, warn, news }) => (
+export const ActButton: VFC<{ kind?: 'quiet' | 'amber' | 'square'; icon?: ReactNode; children?: ReactNode; onActivate?: () => void; actionName?: string; preferred?: boolean; autoFocus?: boolean; badge?: number; warn?: boolean; news?: boolean }> = ({ kind, icon, children, onActivate, actionName, preferred, autoFocus, badge, warn, news }) => (
     <Focusable
         className={`dt-act ${kind ? `dt-${kind}` : ''}`}
         focusClassName="dt-focus"
@@ -429,6 +434,5 @@ export const ActButton: VFC<{ kind?: 'quiet' | 'amber' | 'square'; icon?: ReactN
         {children !== undefined && <span>{children}</span>}
         {(warn || news) && <div className={`dt-dot ${warn ? 'dt-warn' : 'dt-news'}`} />}
         {!!badge && <div className="dt-badge">{badge > 99 ? '99+' : badge}</div>}
-        {progress !== undefined && <div className="dt-fill" style={{ width: `${Math.round(progress * 100)}%` }} />}
     </Focusable>
 );

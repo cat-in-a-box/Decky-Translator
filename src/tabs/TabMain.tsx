@@ -3,14 +3,14 @@
 import { Focusable, NavEntryPositionPreferences, Navigation, Router, showModal } from "@decky/ui";
 import { useQuickAccessVisible } from "@decky/api";
 import { ReactNode, VFC, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { BsArrowRepeat, BsBook, BsBroadcast, BsCloudArrowDownFill, BsGearFill, BsKeyFill, BsPower, BsQrCode, BsTranslate, BsXLg } from "react-icons/bs";
+import { BsArrowRepeat, BsBook, BsBroadcast, BsGearFill, BsKeyFill, BsPower, BsQrCode, BsTranslate, BsXLg } from "react-icons/bs";
 import { SiKofi } from "react-icons/si";
 import showQrModal from "../showQrModal";
 import { useSettings } from "../SettingsContext";
 import { GameTranslatorLogic } from "../Translator";
 import { logger } from "../Logger";
 import { DictionaryModal, useDictionaryDue } from "./DictionaryModal";
-import { ActButton, PluginMark, SettingsLook, useModeClass } from "./Rows";
+import { ActButton, DownloadRing, PluginMark, SettingsLook, useModeClass } from "./Rows";
 import { FromLanguageRow, ToLanguageRow, useLanguageRules } from "./LanguageRows";
 import { engineName, engineReady, hasProblem, missingFiles, missingKey, updateIsOut, useEngineStatus } from "./engines";
 import { askForKey } from "./KeyModal";
@@ -153,10 +153,10 @@ export const TabMain: VFC<{ logic: GameTranslatorLogic; overlayVisible: boolean 
             return <ActButton preferred icon={<BsXLg size={15} />} onActivate={() => { logic.dismiss(); Router.CloseSideMenus(); }}>Close</ActButton>;
         }
         if (files?.downloading) {
-            return <ActButton preferred kind="quiet" progress={files.progress} onActivate={() => openSettings(true)}>{`Downloading ${Math.round(files.progress * 100)}%`}</ActButton>;
+            return <ActButton preferred kind="quiet" icon={<DownloadRing size={20} progress={files.progress} />} onActivate={() => openSettings(true)}>{`Downloading ${Math.round(files.progress * 100)}%`}</ActButton>;
         }
         if (files) {
-            return <ActButton preferred kind="amber" icon={<BsCloudArrowDownFill size={18} />} onActivate={() => openSettings(true)}>Download engine</ActButton>;
+            return <ActButton preferred kind="amber" icon={<DownloadRing size={20} />} onActivate={() => openSettings(true)}>Download engine</ActButton>;
         }
         if (key) {
             return <ActButton preferred kind="amber" icon={<BsKeyFill size={18} />} onActivate={() => askForKey(key, settings, updateSetting)}>Add API key</ActButton>;

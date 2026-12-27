@@ -6,7 +6,7 @@ import { ReactNode, RefObject, VFC, useCallback, useEffect, useLayoutEffect, use
 import { BsArrowRepeat, BsArrowRight, BsCheckLg, BsCurrencyDollar, BsDownload, BsKeyFill, BsStarFill, BsTrash, BsWifi, BsWifiOff } from "react-icons/bs";
 import { HiLockClosed } from "react-icons/hi2";
 import { Settings, useSettings } from "../SettingsContext";
-import { ActionRow, Chevron, Choice, Group, Part, SelectRow, SettingsLook, StepRow, ToggleRow, useModeClass } from "./Rows";
+import { ActionRow, Chevron, Choice, DownloadRing, Group, Part, SelectRow, SettingsLook, StepRow, ToggleRow, useModeClass } from "./Rows";
 import { CacheEntriesModal } from "./CacheEntriesModal";
 import { askForKey } from "./KeyModal";
 import { FromLanguageRow } from "./LanguageRows";
@@ -129,39 +129,35 @@ const LockedEngineRow: VFC<{ engine: Engine; ready: boolean }> = ({ engine, read
 const UPDATED_MS = 2500;
 const UPDATED = <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#5fc487' }}><BsCheckLg size={13} />Updated</div>;
 
-// An arrow in a ring that fills up while something is downloading.
-const DownloadRing: VFC<{ size: number; progress?: number }> = ({ size, progress }) => (
-    <svg className="dt-ring" width={size} height={size} viewBox="0 0 26 26" fill="none" strokeLinecap="round" strokeLinejoin="round">
-        <circle cx="13" cy="13" r="11.6" strokeOpacity="0.34" strokeWidth="2" />
-        {!!progress && <circle cx="13" cy="13" r="11.6" pathLength="100" strokeWidth="2.4" strokeDasharray={`${progress * 100} 100`} transform="rotate(-90 13 13)" />}
-        <path d="M13 7.6v10.2M8.6 13.6l4.4 4.4 4.4-4.4" stroke="currentColor" strokeWidth="2.1" />
-    </svg>
-);
-
-const UpdateTile: VFC<{ engine: Engine; files: ModelDownload; rowRef: RefObject<HTMLDivElement> }> = ({ engine, files, rowRef }) => {
-    const shown = useRef(files.update);
-    if (files.update) shown.current = files.update;
-    if (!shown.current) return null;
-    const { from, to, size, running, problem } = shown.current;
+// Files to get or to update. They download inside the tile, where the button was.
+const FilesTile: VFC<{ engine: Engine; files: ModelDownload; blocked?: string; rowRef: RefObject<HTMLDivElement> }> = ({ engine, files, blocked, rowRef }) => {
+    const lastUpdate = useRef(files.update);
+    if (files.update) lastUpdate.current = files.update;
+    const update = files.downloaded ? lastUpdate.current : null;
+    const running = update ? update.running : files.downloading;
+    const problem = update ? update.problem : files.error ?? blocked;
+    const size = update ? update.size : files.size;
+    const button = blocked ? 'Download' : problem ? 'Try again' : update ? 'Update' : 'Download';
+    const state = update ? (running ? 'Updating, press to cancel' : engine.name) : running ? 'Downloading, press to cancel' : 'Not downloaded yet';
     return (
-        <div className="dt-part dt-update">
+        <div className="dt-part dt-tile">
             <div className="dt-card">
                 <ActionRow
                     rowRef={rowRef}
                     icon={<Logo src={engine.logo} />}
                     label={(
                         <>
-                            <div className={`dt-hint ${problem ? 'dt-warn' : ''}`} style={{ margin: 0 }}>{problem ?? (running ? 'Updating, press to cancel' : engine.name)}</div>
-                            {from && <><span className="dt-old">{from}</span><span className="dt-to"><BsArrowRight size={13} /></span></>}
-                            {to}
+                            <div className={`dt-hint ${problem ? 'dt-warn' : ''}`} style={{ margin: 0 }}>{problem ?? state}</div>
+                            {update?.from && <><span className="dt-old">{update.from}</span><span className="dt-to"><BsArrowRight size={13} /></span></>}
+                            {update ? update.to : engine.name}
                             {size && <span className="dt-bytes">({size})</span>}
                         </>
                     )}
                     value={running
                         ? <div style={{ display: 'flex', alignItems: 'center', gap: '9px' }}>{Math.round(files.progress * 100)}%<DownloadRing size={20} progress={files.progress} /></div>
-                        : <div className="dt-go"><DownloadRing size={16} />{problem ? 'Try again' : 'Update'}</div>}
-                    onActivate={running ? files.cancel : files.startUpdate}
-                    actionName={running ? 'Cancel' : problem ? 'Try again' : 'Update'}
+                        : <div className="dt-go" style={{ opacity: blocked ? 0.45 : 1 }}><DownloadRing size={16} />{button}</div>}
+                    onActivate={running ? files.cancel : update ? files.startUpdate : blocked ? undefined : files.start}
+                    actionName={running ? 'Cancel' : button}
                 />
             </div>
         </div>
@@ -174,17 +170,32 @@ const FilesGroup: VFC<{ engine: Engine; blocked?: string; focus: boolean; onFocu
     const row = useRef<HTMLDivElement>(null);
     const tile = useRef<HTMLDivElement>(null);
     const updating = useRef(false);
+    const removing = useRef(false);
     const known = files !== null;
     const outdated = !!files?.update;
-    const [showsTile, setShowsTile] = useState(false);
+    const needsRow = !!files?.downloaded;
+    const needsTile = known && (outdated || !needsRow);
+    const [kept, setKept] = useState({ tile: false, row: false });
     const [updated, setUpdated] = useState(false);
 
     if (files?.update) updating.current = files.update.running;
     useLayoutEffect(() => {
-        setShowsTile(outdated);
+        // Steam loses the focus with an element that goes away, so that one hands it on first.
+        const [leaving, staying] = needsTile ? [row, tile] : [tile, row];
+        if (needsTile !== needsRow && leaving.current?.contains(leaving.current.ownerDocument.activeElement)) staying.current?.focus();
+        setKept({ tile: needsTile, row: needsRow });
+    }, [needsTile, needsRow]);
+
+    useEffect(() => {
+        if (needsRow || !removing.current) return undefined;
+        removing.current = false;
+        // Steam may still be closing the question and would then put the focus on a neighbour.
+        const id = setTimeout(() => tile.current?.focus(), 100);
+        return () => clearTimeout(id);
+    }, [needsRow]);
+
+    useLayoutEffect(() => {
         if (outdated) return;
-        // Steam loses the focus with an element that goes away, so the tile hands it on first.
-        if (tile.current?.contains(tile.current.ownerDocument.activeElement)) row.current?.focus();
         setUpdated(updating.current && !!files?.downloaded);
         updating.current = false;
     }, [outdated]);
@@ -199,7 +210,7 @@ const FilesGroup: VFC<{ engine: Engine; blocked?: string; focus: boolean; onFocu
         if (!focus || !known) return;
         // Steam puts the focus on the list of pages after the page has opened, so this has to come later.
         const id = setTimeout(() => {
-            row.current?.focus();
+            (tile.current ?? row.current)?.focus();
             onFocused();
         }, 400);
         return () => clearTimeout(id);
@@ -216,26 +227,16 @@ const FilesGroup: VFC<{ engine: Engine; blocked?: string; focus: boolean; onFocu
             strDescription={`The downloaded files will be deleted. To use ${engine.name} again, download them once more.`}
             strOKButtonText="Remove"
             bDestructiveWarning={true}
-            onOK={files.remove}
+            onOK={() => {
+                removing.current = true;
+                files.remove();
+            }}
         />
     );
     return (
-        <Group title={engine.name} top={(outdated || showsTile) && <UpdateTile engine={engine} files={files} rowRef={tile} />}>
-            {files.downloading && !outdated ? (
-                <ActionRow rowRef={row} label={`Downloading ${engine.name}`} hint="Press to cancel" value={`${Math.round(files.progress * 100)}%`} progress={files.progress} onActivate={files.cancel} actionName="Cancel" />
-            ) : files.downloaded ? (
+        <Group title={engine.name} top={(needsTile || kept.tile) && <FilesTile engine={engine} files={files} blocked={blocked} rowRef={tile} />}>
+            {(needsRow || kept.row) && (
                 <ActionRow rowRef={row} label={`${engine.name} files`} hint={error ?? (updated ? files.installed : files.newest ?? files.installed)} tone={error ? 'bad' : undefined} value={updated ? UPDATED : <BsTrash size={15} />} onActivate={askRemove} actionName="Remove" />
-            ) : (
-                <ActionRow
-                    rowRef={row}
-                    label={`Download ${engine.name}`}
-                    hint={files.error ?? blocked ?? `${files.size}, only once`}
-                    tone={files.error ? 'bad' : blocked ? 'warn' : undefined}
-                    value={<BsDownload size={16} />}
-                    valueTone="warn"
-                    onActivate={blocked ? undefined : files.start}
-                    actionName="Download"
-                />
             )}
             {engine.id === 'chromescreenai' && (
                 <div className="dt-note"><i>Downloaded on demand from Google's public server</i><i>This plugin is not affiliated with or endorsed by Google</i></div>
