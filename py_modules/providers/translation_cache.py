@@ -25,8 +25,8 @@ _WHITESPACE = re.compile(r"\s+")
 # Some games put a space before punctuation; the key ignores it so the same line hits either way
 _SPACE_BEFORE_PUNCT = re.compile(r" ([,.!?;:])")
 
-# Bumped when cache_key changes shape, so an existing database gets its keys rebuilt once
-KEY_VERSION = 1
+# Bumped when cache_key changes shape or saved translations went bad, so an existing database is put right once
+KEY_VERSION = 2
 
 
 def _fold(text):
@@ -87,6 +87,8 @@ class TranslationCache:
     def _rebuild_keys(self):
         if self._conn.execute("PRAGMA user_version").fetchone()[0] >= KEY_VERSION:
             return
+        # Free Google used to translate wrapped sentences row by row
+        self._conn.execute("DELETE FROM translations WHERE provider='freegoogle' AND instr(source_text, char(10)) > 0")
         rows = self._conn.execute("SELECT rowid, source_text, norm_text FROM translations").fetchall()
         changed = dropped = 0
         for rowid, source_text, old_key in rows:

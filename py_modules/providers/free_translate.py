@@ -13,6 +13,7 @@ import requests
 from urllib3.exceptions import ProtocolError
 
 from .base import TranslationProvider, ProviderType, NetworkError, RateLimitError
+from .translation_postprocess import join_wrapped
 
 logger = logging.getLogger(__name__)
 
@@ -252,7 +253,7 @@ class FreeTranslateProvider(TranslationProvider):
         """Other translations of each text, None where no answer came. A block here never stops normal translation."""
         if not texts:
             return []
-        return await asyncio.to_thread(self._run_versions, texts, self._map_language(source_lang), self._map_language(target_lang), 5.0)
+        return await asyncio.to_thread(self._run_versions, [join_wrapped(t) for t in texts], self._map_language(source_lang), self._map_language(target_lang), 5.0)
 
     def _run_marked(self, texts: List[str], source_lang: str, target_lang: str, timeout: float) -> List[Optional[str]]:
         if self._extras_wait():
@@ -354,7 +355,8 @@ class FreeTranslateProvider(TranslationProvider):
         tgt = self._map_language(target_lang)
         logger.debug(f"Batch translating {len(texts)} texts: {src} -> {tgt}")
 
-        results = await asyncio.to_thread(self._run_ladder, texts, src, tgt)
+        # Google translates every row on its own, so a wrapped sentence has to reach it as one line
+        results = await asyncio.to_thread(self._run_ladder, [join_wrapped(t) for t in texts], src, tgt)
 
         logger.debug(f"Batch translation complete: {len(results)} results")
         return results

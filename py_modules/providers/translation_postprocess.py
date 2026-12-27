@@ -211,6 +211,68 @@ def split_option_list(text: str) -> List[str]:
     return lines
 
 
+# Japanese and Chinese wrap after any letter, and a comma or a particle at the end shows that the sentence goes on
+_UNSPACED = re.compile("[\u3040-\u30ff\u3400-\u9fff]")
+_GOES_ON = set("\u3001\uff0cをがはにでとのへもてば")
+_UNSPACED_ROW_MIN = 20
+_LIST_MARK = re.compile(r"[-\u2022\u25cf\u2713]|(?:[*\u00b7\u25aa\u2023\u25e6\u203a\u00bb]|::|\d{1,3}[.)])(?:\s|$)")
+_NAMED_VALUE = re.compile(r"[^:.!?\uff1a]{1,30}[:\uff1a](?:\s|$)")
+_CLAUSE_MARK = re.compile(r"[,.!?\u2026\u060c\u3001\u3002\uff0c\uff01\uff1f]")
+_ROW_END = _SENTENCE_END | set(":\uff1a\u2026\u061f\u0964")
+
+
+def _ends_small(row: str) -> bool:
+    """Whether the row stops at a word like "the" or "und", which seldom ends a sentence."""
+    last = row.split()[-1]
+    return last.isalpha() and len(last) <= 3 and any(c.islower() for c in last)
+
+
+def _row_joiner(row: str, following: str, longest: int, prose: bool, marked: bool) -> Optional[str]:
+    """What to put between two rows of one sentence, None when the next row stands on its own."""
+    if row[-1] in _ROW_END or _LIST_MARK.match(following):
+        return None
+    if _UNSPACED.search(row[-2:]) and _UNSPACED.match(following):
+        goes_on = row[-1] in _GOES_ON or len(row) >= _UNSPACED_ROW_MIN
+        return "" if goes_on and len(row) >= 0.8 * longest else None
+    if row[-1] == "-":
+        return "" if row[-2:-1].isalnum() else " "
+    if following[0].islower():
+        return " "
+    words, first = row.split(), following.split()[0]
+    if words[0] == first or (_NAMED_VALUE.match(row) and _NAMED_VALUE.match(following)):
+        return None
+    if row[-1] in ",\u060c":
+        return " "
+    # A row that had room for the next word was not wrapped
+    if len(words) < 3 or not row[-1].isalpha() or len(row) + 1 + len(first) < 0.75 * longest:
+        return None
+    last = words[-1]
+    if not any(c.islower() for c in row + following):
+        return " " if following[0].isalpha() and (marked or len(words) > 4) else None
+    # German nouns and names start a row with a capital, so the small word before them has to show the wrap
+    return " " if _ends_small(row) or (prose and last.isalpha() and last[0].islower()) else None
+
+
+def join_wrapped(text: str) -> str:
+    """Rows of one wrapped sentence as one line, while the rows of a list or a menu stay rows."""
+    rows = [r.strip() for r in (text or "").split("\n") if r.strip()]
+    if len(rows) < 2:
+        return text
+    marked = bool(_CLAUSE_MARK.search(text))
+    # A menu in small letters only looks like a sentence
+    if not marked and any(c.islower() for c in text) and not any(c.isupper() for c in text) and all(len(r.split()) <= 3 for r in rows):
+        return text
+    longest = max(map(len, rows))
+    prose = any(len(a.split()) >= 3 and (b[0].islower() or _ends_small(a)) for a, b in zip(rows, rows[1:]))
+    out = title = rows[0]
+    # A short title over a text is no part of its sentence
+    titled = title[0].isupper() and title[-1].isalpha() and len(title.split()) <= 2 and len(title) + 1 + len(rows[1].split()[0]) < 0.9 * longest
+    for i, (row, following) in enumerate(zip(rows, rows[1:])):
+        joiner = None if titled and i == 0 else _row_joiner(row, following, longest, prose, marked)
+        out += ("\n" if joiner is None else joiner) + following
+    return out
+
+
 def _glued_glyph(text: str):
     head, tail = _GLUED_HEAD.match(text), _GLUED_TAIL.search(text)
     rest = text[head.end():] if head else text[:tail.start()] if tail else ""
@@ -296,7 +358,7 @@ _MARKED = re.compile(r'<b id="?(\d+)"?>(.*?)</b>', re.S)
 
 def marked_text(region: Dict) -> str:
     """The text as html with the words in colours of their own in tags, which the translator carries along. Empty when it has none."""
-    text = region["text"]
+    text = join_wrapped(region["text"])
     out, at = [], 0
     for n, mark in enumerate(region.get("marks") or []):
         found = re.compile(r"\s*".join(map(re.escape, mark.split()))).search(text, at) if mark.strip() else None
