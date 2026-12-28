@@ -10,7 +10,7 @@
 <a href="https://github.com/cat-in-a-box/Decky-Translator/actions/workflows/build.yml"><img alt="Build Status" src="https://img.shields.io/github/actions/workflow/status/cat-in-a-box/Decky-Translator/build.yml"></a>
 </p>
 
-<p align="center"><a href="#examples">Examples</a> · <a href="#how-to-use-it">How to use</a> · <a href="#plugin-screens">Screens</a> · <a href="#installation">Install</a> · <a href="#how-does-it-work">Engines</a> · <a href="#questions-and-answers">Questions</a> · <a href="#to-do">To-Do</a></p>
+<p align="center"><a href="#how-to-use-it">How to use</a> · <a href="#examples">Examples</a> · <a href="#plugin-screens">Screens</a> · <a href="#installation">Install</a> · <a href="#how-does-it-work">Engines</a> · <a href="#questions-and-answers">Questions</a> · <a href="#to-do">To-Do</a></p>
 
 A [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader) plugin that lets you translate any text on your Steam Deck screen.
 
@@ -21,19 +21,6 @@ Might be helpful for learning a new language by playing games or some other purp
 <p><picture><source media="(max-width: 767px)" srcset="assets/readme/facts-phone.svg"><source media="(prefers-color-scheme: light)" srcset="assets/readme/facts-light.svg"><img width="100%" align="top" alt="32 languages from Arabic to Vietnamese. Free, by and for the community. Works offline with downloaded engines. Live mode translates while you play. Emulator support, retro games too. Custom fonts with dyslexia support" src="assets/readme/facts-dark.svg"></picture></p>
 
 <p><picture><source media="(max-width: 767px)" type="image/avif" srcset="assets/readme/games-phone.avif"><source media="(max-width: 767px)" srcset="assets/readme/games-phone.svg"><source media="(prefers-color-scheme: light)" type="image/avif" srcset="assets/readme/games-light.avif"><source type="image/avif" srcset="assets/readme/games-dark.avif"><img width="100%" align="top" alt="Thirteen games translated one after another: Hades, A Space for the Unbound, Mass Effect, Persona 5 Royal, Final Fantasy Tactics, Animal Crossing, Cyberpunk 2077, Slay the Spire 2, Minecraft, Hollow Knight, Star Wars: KOTOR, Skyrim and Citizen Sleeper" src="assets/readme/games.svg"></picture></p>
-
-<p><a name="examples"></a><picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/heading-examples-light.svg"><img width="100%" height="78" align="top" alt="Examples" src="assets/readme/heading-examples-dark.svg"></picture></p>
-
-<p>
-<picture><source media="(max-width: 767px)" srcset="assets/readme/line-ace-attorney-phone.svg"><img width="100%" align="top" alt="Ace Attorney translated from Japanese to English, before and after" src="assets/readme/line-ace-attorney.svg"></picture>
-<picture><source media="(max-width: 767px)" srcset="assets/readme/line-gta-san-andreas-phone.svg"><img width="100%" align="top" alt="GTA: San Andreas translated from English to German, before and after" src="assets/readme/line-gta-san-andreas.svg"></picture>
-<picture><source media="(max-width: 767px)" srcset="assets/readme/line-elden-ring-phone.svg"><img width="100%" align="top" alt="Elden Ring translated from English to Korean, before and after" src="assets/readme/line-elden-ring.svg"></picture>
-<picture><source media="(max-width: 767px)" srcset="assets/readme/line-hollow-knight-phone.svg"><img width="100%" align="top" alt="Hollow Knight translated from English to French, before and after" src="assets/readme/line-hollow-knight.svg"></picture>
-<picture><source media="(max-width: 767px)" srcset="assets/readme/line-call-of-duty-phone.svg"><img width="100%" align="top" alt="Call of Duty: Advanced Warfare translated from English to Spanish, before and after" src="assets/readme/line-call-of-duty.svg"></picture>
-<picture><source media="(max-width: 767px)" srcset="assets/readme/line-stardew-valley-phone.svg"><img width="100%" align="top" alt="Stardew Valley translated from Korean to English, before and after" src="assets/readme/line-stardew-valley.svg"></picture>
-</p>
-
-<p><picture><source media="(max-width: 767px)" srcset="assets/readme/examples-grid-phone.svg"><img width="100%" align="top" alt="Nine games before and after the translation: Dark Souls, Dragon Quest XI, Zero Wing, GTA: San Andreas, Zelda II, Pokémon Red, Okami HD, A Short Hike and Balatro" src="assets/readme/examples-grid.svg"></picture></p>
 
 <p><a name="how-to-use-it"></a><picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/heading-how-to-use-it-light.svg"><img width="100%" height="78" align="top" alt="How to use it?" src="assets/readme/heading-how-to-use-it-dark.svg"></picture></p>
 
@@ -58,6 +45,19 @@ Engines, buttons and the look of the text are behind <picture><source media="(pr
 </p>
 
 <p><picture><source media="(max-width: 767px)" srcset="assets/readme/anything-phone.svg"><source media="(prefers-color-scheme: light)" srcset="assets/readme/anything-light.svg"><img width="100%" align="top" alt="What can be translated? Anything! Steam games (Cuphead), non-Steam games (Warcraft III), emulators (RetroArch), browsers and programs (Wikipedia)" src="assets/readme/anything-dark.svg"></picture></p>
+
+<p><a name="examples"></a><picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/heading-examples-light.svg"><img width="100%" height="78" align="top" alt="Examples" src="assets/readme/heading-examples-dark.svg"></picture></p>
+
+<p>
+<picture><source media="(max-width: 767px)" srcset="assets/readme/line-ace-attorney-phone.svg"><img width="100%" align="top" alt="Ace Attorney translated from Japanese to English, before and after" src="assets/readme/line-ace-attorney.svg"></picture>
+<picture><source media="(max-width: 767px)" srcset="assets/readme/line-gta-san-andreas-phone.svg"><img width="100%" align="top" alt="GTA: San Andreas translated from English to German, before and after" src="assets/readme/line-gta-san-andreas.svg"></picture>
+<picture><source media="(max-width: 767px)" srcset="assets/readme/line-elden-ring-phone.svg"><img width="100%" align="top" alt="Elden Ring translated from English to Korean, before and after" src="assets/readme/line-elden-ring.svg"></picture>
+<picture><source media="(max-width: 767px)" srcset="assets/readme/line-hollow-knight-phone.svg"><img width="100%" align="top" alt="Hollow Knight translated from English to French, before and after" src="assets/readme/line-hollow-knight.svg"></picture>
+<picture><source media="(max-width: 767px)" srcset="assets/readme/line-call-of-duty-phone.svg"><img width="100%" align="top" alt="Call of Duty: Advanced Warfare translated from English to Spanish, before and after" src="assets/readme/line-call-of-duty.svg"></picture>
+<picture><source media="(max-width: 767px)" srcset="assets/readme/line-stardew-valley-phone.svg"><img width="100%" align="top" alt="Stardew Valley translated from Korean to English, before and after" src="assets/readme/line-stardew-valley.svg"></picture>
+</p>
+
+<p><picture><source media="(max-width: 767px)" srcset="assets/readme/examples-grid-phone.svg"><img width="100%" align="top" alt="Nine games before and after the translation: Dark Souls, Dragon Quest XI, Zero Wing, GTA: San Andreas, Zelda II, Pokémon Red, Okami HD, A Short Hike and Balatro" src="assets/readme/examples-grid.svg"></picture></p>
 
 <p><a name="plugin-screens"></a><picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/heading-plugin-screens-light.svg"><img width="100%" height="78" align="top" alt="Plugin screens" src="assets/readme/heading-plugin-screens-dark.svg"></picture></p>
 
