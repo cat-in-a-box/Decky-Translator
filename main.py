@@ -1182,6 +1182,7 @@ class Plugin:
     _chromescreenai_persistent_mode: bool = False  # Keep Chrome Screen AI worker alive between requests
     _ct2_persistent_mode: bool = False  # Keep CT2/NLLB worker alive between requests
     _pause_game_on_overlay: bool = False  # Default to not pausing game on overlay
+    _paused_pids: dict = {}  # appid -> list of PIDs paused by this plugin
     _quick_toggle_enabled: bool = False  # Default to disabled for quick toggle
 
     # Hidraw button monitor
@@ -1995,16 +1996,212 @@ class Plugin:
             logger.error(traceback.format_exc())
             return False
 
-    async def is_paused(self, pid: int) -> bool:
+    _PAUSE_EXCLUDED_COMMS = frozenset({
+        "steam",
+        "steamwebhelper",
+        "gamescope",
+        "gamescope-wl",
+        "PluginLoader",
+        "reaper",
+        "bwrap",
+        "srt-bwrap",
+        "pv-adverb",
+        "pressure-vessel",
+        "steam-launch-wrapper",
+        "fossilize_replay",
+    })
+
+    def _find_game_pids(self, appid: int) -> list[int]:
+        """Find all pauseable process IDs belonging to a Steam game by AppId.
+
+        Uses /proc directly so it works reliably across:
+        - SteamOS systemd scopes (app-steam_app_<appid>-*.scope)
+        - Proton / Wine / pressure-vessel / bwrap reparented processes
+        - Native Linux games and non-Steam shortcuts
+        """
+        appid_str = str(appid)
+        cgroup_token = f"steam_app_{appid_str}"
+        env_tokens = (
+            f"SteamAppId={appid_str}".encode(),
+            f"SteamGameId={appid_str}".encode(),
+            f"STEAM_COMPAT_APP_ID={appid_str}".encode(),
+        )
+        cmd_re = re.compile(rf"(?:^|\s|/)(?:AppId|GameId)={re.escape(appid_str)}(?:\s|$)")
+
+        my_pid = os.getpid()
+        matched_pids: set[int] = set()
+        seed_pids: set[int] = set()
+        ppid_children: dict[int, list[int]] = {}
+        pid_comm: dict[int, str] = {}
+
         try:
-            cmd = ["ps", "--pid", str(pid), "-o", "stat="]
-            with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as p:
-                stdout, stderr = p.communicate()
-                status = stdout.lstrip().decode('utf-8')
-                return status.startswith('T')
+            proc_entries = os.listdir("/proc")
+        except OSError as e:
+            logger.error(f"_find_game_pids: Failed to list /proc: {e}")
+            return []
+
+        for entry in proc_entries:
+            if not entry.isdigit():
+                continue
+            pid = int(entry)
+            if pid <= 1 or pid == my_pid:
+                continue
+
+            proc_dir = f"/proc/{pid}"
+
+            # Read comm + PPid from /proc/<pid>/status
+            try:
+                with open(f"{proc_dir}/status", "r", errors="ignore") as f:
+                    name = ""
+                    ppid = 0
+                    for line in f:
+                        if line.startswith("Name:"):
+                            name = line.split(":", 1)[1].strip()
+                        elif line.startswith("PPid:"):
+                            ppid = int(line.split(":", 1)[1].strip())
+                            break
+                    pid_comm[pid] = name
+                    if ppid > 1:
+                        ppid_children.setdefault(ppid, []).append(pid)
+            except (OSError, ValueError):
+                continue
+
+            # 1. Check cgroup (most reliable on SteamOS / systemd user scopes)
+            try:
+                with open(f"{proc_dir}/cgroup", "r", errors="ignore") as f:
+                    cg = f.read()
+                if cgroup_token in cg:
+                    matched_pids.add(pid)
+                    seed_pids.add(pid)
+                    continue
+            except OSError:
+                pass
+
+            # 2. Check cmdline for AppId=<id> or GameId=<id>
+            try:
+                with open(f"{proc_dir}/cmdline", "rb") as f:
+                    raw_cmd = f.read()
+                if raw_cmd:
+                    cmd_str = raw_cmd.replace(b"\x00", b" ").decode("utf-8", errors="ignore")
+                    if cmd_re.search(cmd_str):
+                        seed_pids.add(pid)
+                        continue
+            except OSError:
+                pass
+
+            # 3. Check environ for SteamAppId / SteamGameId / STEAM_COMPAT_APP_ID
+            try:
+                with open(f"{proc_dir}/environ", "rb") as f:
+                    raw_env = f.read()
+                if raw_env:
+                    env_parts = raw_env.split(b"\x00")
+                    if any(tok in env_parts for tok in env_tokens):
+                        matched_pids.add(pid)
+                        seed_pids.add(pid)
+            except OSError:
+                pass
+
+        # Expand descendants of all seed processes (catches children of reaper / launch wrappers)
+        stack = list(seed_pids)
+        visited = set(seed_pids)
+        while stack:
+            curr = stack.pop()
+            for child in ppid_children.get(curr, ()):
+                if child not in visited:
+                    visited.add(child)
+                    matched_pids.add(child)
+                    stack.append(child)
+
+        # Filter out system/wrapper/Steam processes that must never be stopped
+        pauseable: list[int] = []
+        for pid in sorted(matched_pids):
+            comm = pid_comm.get(pid, "")
+            if comm in self._PAUSE_EXCLUDED_COMMS or comm.startswith("pressure-vessel"):
+                continue
+            pauseable.append(pid)
+
+        return pauseable
+
+    def _signal_pids(self, pids: list[int], sig: int) -> int:
+        """Send signal to each PID individually, ignoring processes that already exited."""
+        signaled = 0
+        for pid in pids:
+            try:
+                os.kill(pid, sig)
+                signaled += 1
+            except ProcessLookupError:
+                continue
+            except PermissionError:
+                logger.debug(f"_signal_pids: Permission denied for pid {pid}")
+            except OSError as e:
+                logger.debug(f"_signal_pids: Error signaling pid {pid}: {e}")
+        return signaled
+
+    async def pause_appid(self, appid: int) -> bool:
+        """Pause all game processes associated with a Steam AppId."""
+        if not appid:
+            return False
+
+        def _do_pause() -> bool:
+            pids = self._find_game_pids(int(appid))
+            if not pids:
+                logger.warning(f"pause_appid: No pauseable processes found for AppId={appid}")
+                return False
+            signaled = self._signal_pids(pids, signal.SIGSTOP)
+            if signaled > 0:
+                if not isinstance(self._paused_pids, dict):
+                    self._paused_pids = {}
+                self._paused_pids[int(appid)] = pids
+                logger.info(f"pause_appid: Paused {signaled}/{len(pids)} processes for AppId={appid}")
+                return True
+            logger.warning(f"pause_appid: Failed to signal any process for AppId={appid}")
+            return False
+
+        try:
+            return await asyncio.to_thread(_do_pause)
+        except Exception as e:
+            logger.error(f"pause_appid: Error pausing AppId={appid}: {e}")
+            return False
+
+    async def resume_appid(self, appid: int) -> bool:
+        """Resume all game processes previously paused for a Steam AppId."""
+        if not appid:
+            return False
+
+        def _do_resume() -> bool:
+            key = int(appid)
+            stored = self._paused_pids.pop(key, []) if isinstance(self._paused_pids, dict) else []
+            live = self._find_game_pids(key)
+            pids = sorted(set(stored) | set(live))
+            if not pids:
+                logger.debug(f"resume_appid: No processes to resume for AppId={appid}")
+                return False
+            signaled = self._signal_pids(pids, signal.SIGCONT)
+            logger.info(f"resume_appid: Resumed {signaled}/{len(pids)} processes for AppId={appid}")
+            return signaled > 0
+
+        try:
+            return await asyncio.to_thread(_do_resume)
+        except Exception as e:
+            logger.error(f"resume_appid: Error resuming AppId={appid}: {e}")
+            return False
+
+    async def is_paused(self, pid: int) -> bool:
+        def _check() -> bool:
+            try:
+                with open(f"/proc/{pid}/status", "r", errors="ignore") as f:
+                    for line in f:
+                        if line.startswith("State:"):
+                            state = line.split(":", 1)[1].strip()
+                            return state.startswith("T")
+            except OSError:
+                pass
+            return False
+
+        try:
+            return await asyncio.to_thread(_check)
         except Exception as e:
             logger.error(f"is_paused: Error checking pause status: {e}")
-            logger.error(traceback.format_exc())
             return False
 
     async def pause(self, pid: int) -> bool:
@@ -2012,50 +2209,30 @@ class Plugin:
         if not pid:
             return False
 
-        pids = get_all_children(pid)
-        if pids:
-            pids.insert(0, str(pid))
-            command = ["kill", "-SIGSTOP"]
-            command.extend(pids)
-            try:
-                result = subprocess.run(command, stderr=subprocess.PIPE, stdout=subprocess.PIPE)
-                return result.returncode == 0
-            except Exception as e:
-                logger.error(f"Error pausing process {pid}: {e}")
-                return False
-        else:
-            try:
-                command = ["kill", "-SIGSTOP", str(pid)]
-                result = subprocess.run(command, stderr=subprocess.PIPE, stdout=subprocess.PIPE)
-                return result.returncode == 0
-            except Exception as e:
-                logger.error(f"Error pausing process {pid}: {e}")
-                return False
+        def _do() -> bool:
+            pids = [int(pid)] + [int(p) for p in get_all_children(int(pid)) if str(p).isdigit()]
+            return self._signal_pids(pids, signal.SIGSTOP) > 0
+
+        try:
+            return await asyncio.to_thread(_do)
+        except Exception as e:
+            logger.error(f"Error pausing process {pid}: {e}")
+            return False
 
     async def resume(self, pid: int) -> bool:
         logger.debug(f"Resuming process {pid}")
         if not pid:
             return False
 
-        pids = get_all_children(pid)
-        if pids:
-            pids.insert(0, str(pid))
-            command = ["kill", "-SIGCONT"]
-            command.extend(pids)
-            try:
-                result = subprocess.run(command, stderr=subprocess.PIPE, stdout=subprocess.PIPE)
-                return result.returncode == 0
-            except Exception as e:
-                logger.error(f"Error resuming process {pid}: {e}")
-                return False
-        else:
-            try:
-                command = ["kill", "-SIGCONT", str(pid)]
-                result = subprocess.run(command, stderr=subprocess.PIPE, stdout=subprocess.PIPE)
-                return result.returncode == 0
-            except Exception as e:
-                logger.error(f"Error resuming process {pid}: {e}")
-                return False
+        def _do() -> bool:
+            pids = [int(pid)] + [int(p) for p in get_all_children(int(pid)) if str(p).isdigit()]
+            return self._signal_pids(pids, signal.SIGCONT) > 0
+
+        try:
+            return await asyncio.to_thread(_do)
+        except Exception as e:
+            logger.error(f"Error resuming process {pid}: {e}")
+            return False
 
     async def terminate(self, pid: int) -> bool:
         pids = [str(pid)] + get_all_children(pid)
@@ -2085,20 +2262,9 @@ class Plugin:
 
     async def pid_from_appid(self, appid: int) -> int:
         def _find_pid() -> int:
-            pid = b""
-            cmd = ["pgrep", "--full", "--oldest", f"/reaper\\s.*\\bAppId={appid}\\b"]
-            with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as p:
-                stdout, _ = p.communicate()
-                pid = stdout.strip()
-
-            if not pid:
-                cmd = ["pgrep", "-f", rf"\bGameId={appid}\b"]
-                with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as p:
-                    stdout, _ = p.communicate()
-                    pid = stdout.strip()
-
-            if pid:
-                return int(pid)
+            pids = self._find_game_pids(int(appid))
+            if pids:
+                return pids[0]
             logger.debug(f"No process found for AppId={appid}")
             return 0
 
@@ -2892,6 +3058,16 @@ class Plugin:
     async def _unload(self):
         logger.info("Unloading plugin")
         try:
+            # Never leave a game frozen if the plugin unloads while overlay is open
+            if isinstance(self._paused_pids, dict) and self._paused_pids:
+                for appid, pids in list(self._paused_pids.items()):
+                    try:
+                        self._signal_pids(pids, signal.SIGCONT)
+                        logger.info(f"_unload: Resumed paused game AppId={appid}")
+                    except Exception:
+                        pass
+                self._paused_pids.clear()
+
             if self._provider_manager:
                 self._provider_manager.shutdown()
 

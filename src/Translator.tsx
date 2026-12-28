@@ -25,6 +25,7 @@ export class GameTranslatorLogic {
     private enabled: boolean = true; // Add enabled state
     private confidenceThreshold: number = 0.6; // Default confidence threshold
     private pauseGameOnOverlay: boolean = false;
+    private pausedAppId: number | null = null;
     private hideIdenticalTranslations: boolean = false;
     private currentRunId: number = 0;
     private hideOverlayTimer: ReturnType<typeof setTimeout> | null = null;
@@ -76,10 +77,6 @@ export class GameTranslatorLogic {
                 if (this.isProcessing) return;
                 if (!this.canStartTranslation()) return;
 
-                // Pause first so the game freezes before the screenshot
-                if (this.pauseGameOnOverlay) {
-                    this.pauseCurrentGame().catch(err => logger.error('Translator', 'Pause failed', err));
-                }
                 this.takeScreenshotAndTranslate().catch(err => logger.error('Translator', 'Screenshot failed', err));
             }
         };
@@ -88,9 +85,7 @@ export class GameTranslatorLogic {
         this.handleImageStateBound = (snapshot: OverlaySnapshot) => {
             this.shortcutInput.setOverlayVisible(snapshot.visible);
 
-            if (!this.enabled) return;
-
-            if (this.pauseGameOnOverlay && !snapshot.visible) {
+            if (!snapshot.visible && this.pausedAppId !== null) {
                 this.resumeCurrentGame();
             }
         };
@@ -215,28 +210,22 @@ export class GameTranslatorLogic {
     // Method to pause the current game
     async pauseCurrentGame(): Promise<void> {
         try {
-            // Get the current running app ID
             const mainApp = Router.MainRunningApp;
             if (!mainApp || !mainApp.appid) {
                 logger.debug('Translator', 'No game running to pause');
                 return;
             }
 
-            // Use the pid_from_appid function to get the process ID
-            const pid = await call<[number], number>('pid_from_appid', Number(mainApp.appid));
+            const appid = Number(mainApp.appid);
+            if (!Number.isFinite(appid) || appid <= 0) return;
 
-            if (pid) {
-                logger.info('Translator', `Pausing game with appid ${mainApp.appid}, pid ${pid}`);
-
-                // Call the pause function in the backend
-                const pauseResult = await call<[number], boolean>('pause', pid);
-                if (pauseResult) {
-                    logger.info('Translator', 'Game paused successfully');
-                } else {
-                    logger.error('Translator', 'Failed to pause game');
-                }
+            logger.info('Translator', `Pausing game with appid ${appid}`);
+            const pauseResult = await call<[number], boolean>('pause_appid', appid);
+            if (pauseResult) {
+                this.pausedAppId = appid;
+                logger.info('Translator', 'Game paused successfully');
             } else {
-                logger.error('Translator', 'Failed to get PID for game');
+                logger.error('Translator', `Failed to pause game (appid ${appid})`);
             }
         } catch (error) {
             logger.error('Translator', 'Error pausing game', error);
@@ -246,28 +235,19 @@ export class GameTranslatorLogic {
     // Method to resume the current game
     async resumeCurrentGame(): Promise<void> {
         try {
-            // Get the current running app ID
-            const mainApp = Router.MainRunningApp;
-            if (!mainApp || !mainApp.appid) {
-                logger.debug('Translator', 'No game running to resume');
+            const appid = this.pausedAppId ?? (Router.MainRunningApp?.appid ? Number(Router.MainRunningApp.appid) : 0);
+            if (!appid) {
+                logger.debug('Translator', 'No paused game to resume');
                 return;
             }
 
-            // Use the pid_from_appid function to get the process ID
-            const pid = await call<[number], number>('pid_from_appid', Number(mainApp.appid));
-
-            if (pid) {
-                logger.info('Translator', `Resuming game with appid ${mainApp.appid}, pid ${pid}`);
-
-                // Call the resume function in the backend
-                const resumeResult = await call<[number], boolean>('resume', pid);
-                if (resumeResult) {
-                    logger.info('Translator', 'Game resumed successfully');
-                } else {
-                    logger.error('Translator', 'Failed to resume game');
-                }
+            this.pausedAppId = null;
+            logger.info('Translator', `Resuming game with appid ${appid}`);
+            const resumeResult = await call<[number], boolean>('resume_appid', appid);
+            if (resumeResult) {
+                logger.info('Translator', 'Game resumed successfully');
             } else {
-                logger.error('Translator', 'Failed to get PID for game');
+                logger.error('Translator', `Failed to resume game (appid ${appid})`);
             }
         } catch (error) {
             logger.error('Translator', 'Error resuming game', error);
@@ -311,6 +291,9 @@ export class GameTranslatorLogic {
 
     // Clean up resources when plugin is unmounted
     cleanup(): void {
+        if (this.pausedAppId !== null) {
+            this.resumeCurrentGame().catch(() => {});
+        }
         this.clearHideOverlayTimer();
         this.imageState.offStateChanged(this.handleImageStateBound);
         if (this.shortcutInput) {
@@ -342,6 +325,8 @@ export class GameTranslatorLogic {
         if (this.imageState.isVisible()) {
             this.imageState.hideImage();
             this.shortcutInput.setOverlayVisible(false);
+        } else if (this.pausedAppId !== null) {
+            this.resumeCurrentGame();
         }
     }
 
@@ -361,9 +346,25 @@ export class GameTranslatorLogic {
         try {
             this.isProcessing = true;
 
+            // Pause before capture (works from both shortcut and QAM Translate button)
+            if (this.pauseGameOnOverlay) {
+                await this.pauseCurrentGame();
+                if (isCancelled()) {
+                    if (this.pausedAppId !== null) {
+                        this.resumeCurrentGame();
+                    }
+                    return;
+                }
+            }
+
             // Brief wait so the hold indicator fully clears from Gamescope before capture
             await new Promise(resolve => setTimeout(resolve, 120));
-            if (isCancelled()) return;
+            if (isCancelled()) {
+                if (this.pausedAppId !== null) {
+                    this.resumeCurrentGame();
+                }
+                return;
+            }
 
             // Take screenshot FIRST while screen is clean (no overlay visible)
             const appName = Router.MainRunningApp?.display_name || "";
@@ -377,6 +378,9 @@ export class GameTranslatorLogic {
 
             if (!result || !result.path || !result.base64) {
                 logger.warn('Translator', 'Screenshot capture failed, not opening overlay');
+                if (this.pausedAppId !== null) {
+                    this.resumeCurrentGame();
+                }
                 this.notify('Screen capture failed', 2500, 'Try pressing the shortcut again');
                 return;
             }
