@@ -1,8 +1,7 @@
 <p align="center"><picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/header-light.svg"><img width="500" alt="Decky Translator: translate any text on your Steam Deck screen" src="assets/readme/header-dark.svg"></picture></p>
 
 <p align="center">
-<a href="https://github.com/cat-in-a-box/Decky-Translator/releases/latest/download/Decky.Translator.zip"><img height="42" alt="Download" src="assets/readme/button-download.svg"></a>&nbsp;
-<a href="https://ko-fi.com/alexanderdev"><picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/button-ko-fi-light.svg"><img height="42" alt="Ko-fi" src="assets/readme/button-ko-fi-dark.svg"></picture></a>
+<a href="https://github.com/cat-in-a-box/Decky-Translator/releases/latest/download/Decky.Translator.zip"><picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/button-download-light.svg"><img height="58" alt="Download" src="assets/readme/button-download-dark.svg"></picture></a><a href="https://ko-fi.com/alexanderdev"><picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/button-ko-fi-light.svg"><img height="58" alt="Ko-fi" src="assets/readme/button-ko-fi-dark.svg"></picture></a>
 </p>
 
 <p align="center">
