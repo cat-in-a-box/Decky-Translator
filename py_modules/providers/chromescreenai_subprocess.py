@@ -136,14 +136,19 @@ class ScreenAIEngine:
         bitmap.fPixmap.fInfo.fDimensions.fHeight = height
 
         out_len = ctypes.c_uint32(0)
-        ptr = self.lib.PerformOCR(ctypes.byref(bitmap), ctypes.byref(out_len))
-        if not ptr:
-            return None
         try:
-            data = ctypes.string_at(ptr, out_len.value)
+            ptr = self.lib.PerformOCR(ctypes.byref(bitmap), ctypes.byref(out_len))
+            if not ptr:
+                return None
+            try:
+                data = ctypes.string_at(ptr, out_len.value)
+            finally:
+                self.lib.FreeLibraryAllocatedCharArray(ptr)
+            return data
         finally:
-            self.lib.FreeLibraryAllocatedCharArray(ptr)
-        return data
+            # Release RGBA frame buffer so worker doesn't retain 4-33 MB between calls
+            self._buffer_bytes = None
+            self._buffer = None
 
 
 def _load_image_rgba(image_path, max_dim):

@@ -95,6 +95,7 @@ export class Input {
     private touchStartTime: number | null = null;
 
     private pollingInterval: ReturnType<typeof setInterval> | null = null;
+    private pollInFlight = false;
     private pollingRate = 100; // 10Hz polling
 
     // Health tracking
@@ -140,16 +141,31 @@ export class Input {
         this.startHealthCheck();
     }
 
-    // Start polling the backend for hidraw button state
+    // Start non-overlapping polling of the backend for hidraw button state
     private startHidrawPolling(): void {
+        if (this.pollingInterval !== null) return;
         logger.info('Input', 'Starting hidraw button state polling');
+        this.inputHealthy = true;
 
         this.pollingInterval = setInterval(async () => {
-            await this.pollButtonState();
+            if (!this.enabled || this.pollInFlight) return;
+            this.pollInFlight = true;
+            try {
+                await this.pollButtonState();
+            } finally {
+                this.pollInFlight = false;
+            }
         }, this.pollingRate);
 
-        this.inputHealthy = true;
         logger.info('Input', 'Hidraw polling started');
+    }
+
+    private stopHidrawPolling(): void {
+        if (this.pollingInterval !== null) {
+            clearInterval(this.pollingInterval);
+            this.pollingInterval = null;
+        }
+        this.pollInFlight = false;
     }
 
     // Poll the backend for complete button state (not individual events)
@@ -299,9 +315,9 @@ export class Input {
 
         if (enabled) {
             this.lastInputTime = Date.now();
-        }
-
-        if (!enabled) {
+            this.startHidrawPolling();
+        } else {
+            this.stopHidrawPolling();
             this.stopProgressAnimation();
             this.inCooldown = false;
             this.waitingForRelease = false;
@@ -309,6 +325,7 @@ export class Input {
             this.leftTouchpadTouched = false;
             this.rightTouchpadTouched = false;
             this.currentlyPressedButtons.clear();
+            this.previousButtons = [];
         }
     }
 
@@ -349,14 +366,20 @@ export class Input {
         }
 
         // Stop polling
-        if (this.pollingInterval) {
-            clearInterval(this.pollingInterval);
-            this.pollingInterval = null;
-        }
+        this.stopHidrawPolling();
 
-        if (this.timeoutId) clearTimeout(this.timeoutId);
-        if (this.animationFrameId) cancelAnimationFrame(this.animationFrameId);
-        if (this.clearCooldownTimeoutId) clearTimeout(this.clearCooldownTimeoutId);
+        if (this.timeoutId) {
+            clearTimeout(this.timeoutId);
+            this.timeoutId = null;
+        }
+        if (this.animationFrameId) {
+            cancelAnimationFrame(this.animationFrameId);
+            this.animationFrameId = null;
+        }
+        if (this.clearCooldownTimeoutId) {
+            clearTimeout(this.clearCooldownTimeoutId);
+            this.clearCooldownTimeoutId = null;
+        }
     }
 
     setInputMode(mode: InputMode): void {
@@ -367,9 +390,18 @@ export class Input {
         this.touchStartTime = null;
         this.leftTouchpadTouched = false;
         this.rightTouchpadTouched = false;
-        if (this.timeoutId) clearTimeout(this.timeoutId);
-        if (this.animationFrameId) cancelAnimationFrame(this.animationFrameId);
-        if (this.clearCooldownTimeoutId) clearTimeout(this.clearCooldownTimeoutId);
+        if (this.timeoutId) {
+            clearTimeout(this.timeoutId);
+            this.timeoutId = null;
+        }
+        if (this.animationFrameId) {
+            cancelAnimationFrame(this.animationFrameId);
+            this.animationFrameId = null;
+        }
+        if (this.clearCooldownTimeoutId) {
+            clearTimeout(this.clearCooldownTimeoutId);
+            this.clearCooldownTimeoutId = null;
+        }
         this.notifyProgressListeners({ active: false, progress: 0, forDismiss: this.overlayVisible });
     }
 
@@ -441,24 +473,26 @@ export class Input {
         const now = Date.now();
         const elapsed = now - this.touchStartTime;
         const required = this.overlayVisible ? this.dismissHoldTime : this.translateHoldTime;
-        const progress = Math.min(elapsed / required, 1);
+        const progress = required <= 0 ? 1 : Math.min(elapsed / required, 1);
         this.notifyProgressListeners({ active: true, progress, forDismiss: this.overlayVisible });
         if (progress < 1) {
             this.animationFrameId = requestAnimationFrame(() => this.updateProgressAnimation());
         } else {
-            this.notifyProgressListeners({ active: false, progress: 0, forDismiss: this.overlayVisible });
+            // Keep active: true, progress: 1 so HoldActivationIndicator's anti-flash delay can run
             if (this.animationFrameId) cancelAnimationFrame(this.animationFrameId);
             this.animationFrameId = null;
         }
     }
 
-    private stopProgressAnimation(): void {
+    private stopProgressAnimation(emitHide: boolean = true): void {
         this.touchStartTime = null;
         if (this.timeoutId) clearTimeout(this.timeoutId);
         if (this.animationFrameId) cancelAnimationFrame(this.animationFrameId);
         this.timeoutId = null;
         this.animationFrameId = null;
-        this.notifyProgressListeners({ active: false, progress: 0, forDismiss: this.overlayVisible });
+        if (emitHide) {
+            this.notifyProgressListeners({ active: false, progress: 0, forDismiss: this.overlayVisible });
+        }
     }
 
     private OnButtonsPressed(buttons: Button[]): void {
@@ -517,6 +551,7 @@ export class Input {
                 // Set a brief cooldown to prevent rapid toggling
                 this.inCooldown = true;
                 this.lastActionTime = Date.now();
+                if (this.clearCooldownTimeoutId) clearTimeout(this.clearCooldownTimeoutId);
                 this.clearCooldownTimeoutId = setTimeout(() => {
                     this.inCooldown = false;
                     this.clearCooldownTimeoutId = null;
@@ -631,8 +666,8 @@ export class Input {
                         this.lastActionTime = Date.now();
                         const actionType = this.overlayVisible ? ActionType.DISMISS : ActionType.TRANSLATE;
                         logger.info('Input', `Action triggered: ${ActionType[actionType]}`);
+                        this.stopProgressAnimation(true);
                         this.onButtonsPressedListeners.forEach(cb => cb(actionType));
-                        this.stopProgressAnimation();
                         this.waitingForRelease = true;
                         if (this.clearCooldownTimeoutId) clearTimeout(this.clearCooldownTimeoutId);
                         this.clearCooldownTimeoutId = setTimeout(() => {

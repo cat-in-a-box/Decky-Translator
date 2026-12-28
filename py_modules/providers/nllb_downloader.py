@@ -146,50 +146,52 @@ class NLLBDownloader:
         final_dir = self.get_model_dir()
 
         try:
+            if os.path.exists(temp_dir):
+                shutil.rmtree(temp_dir, ignore_errors=True)
             os.makedirs(temp_dir, exist_ok=True)
 
             all_files = REQUIRED_MODEL_FILES + OPTIONAL_MODEL_FILES
 
-            for filename in all_files:
-                if self._download_cancel:
-                    raise Exception("Download cancelled")
+            with requests.Session() as session:
+                for filename in all_files:
+                    if self._download_cancel:
+                        raise Exception("Download cancelled")
 
-                url = HF_BASE_URL.format(filename=filename)
-                dest = os.path.join(temp_dir, filename)
-                is_required = filename in REQUIRED_MODEL_FILES
+                    url = HF_BASE_URL.format(filename=filename)
+                    dest = os.path.join(temp_dir, filename)
+                    is_required = filename in REQUIRED_MODEL_FILES
 
-                try:
-                    resp = requests.get(url, stream=True, timeout=30)
+                    try:
+                        with session.get(url, stream=True, timeout=30) as resp:
+                            if resp.status_code == 404:
+                                if is_required:
+                                    raise Exception(f"Required file not found: {filename}")
+                                continue
+                            elif resp.status_code == 429:
+                                raise Exception("Too many requests. Try again later.")
+                            elif resp.status_code != 200:
+                                if is_required:
+                                    raise Exception(f"HTTP {resp.status_code} downloading {filename}")
+                                continue
 
-                    if resp.status_code == 404:
-                        if is_required:
-                            raise Exception(f"Required file not found: {filename}")
-                        continue
-                    elif resp.status_code == 429:
-                        raise Exception("Too many requests. Try again later.")
-                    elif resp.status_code != 200:
-                        if is_required:
-                            raise Exception(f"HTTP {resp.status_code} downloading {filename}")
-                        continue
+                            total_size = int(resp.headers.get('content-length', 0))
+                            downloaded = 0
 
-                    total_size = int(resp.headers.get('content-length', 0))
-                    downloaded = 0
+                            with open(dest, 'wb') as f:
+                                for chunk in resp.iter_content(chunk_size=1024 * 256):
+                                    if self._download_cancel:
+                                        raise Exception("Download cancelled")
+                                    f.write(chunk)
+                                    downloaded += len(chunk)
 
-                    with open(dest, 'wb') as f:
-                        for chunk in resp.iter_content(chunk_size=1024 * 256):
-                            if self._download_cancel:
-                                raise Exception("Download cancelled")
-                            f.write(chunk)
-                            downloaded += len(chunk)
+                                    if filename == "model.bin" and total_size > 0:
+                                        with self._lock:
+                                            self._download_progress = downloaded / total_size
 
-                            if filename == "model.bin" and total_size > 0:
-                                with self._lock:
-                                    self._download_progress = downloaded / total_size
-
-                except requests.ConnectionError:
-                    raise Exception("Cannot reach model server. Check internet connection.")
-                except requests.Timeout:
-                    raise Exception("Download timed out. Check internet connection.")
+                    except requests.ConnectionError:
+                        raise Exception("Cannot reach model server. Check internet connection.")
+                    except requests.Timeout:
+                        raise Exception("Download timed out. Check internet connection.")
 
             for req_file in REQUIRED_MODEL_FILES:
                 if not os.path.exists(os.path.join(temp_dir, req_file)):

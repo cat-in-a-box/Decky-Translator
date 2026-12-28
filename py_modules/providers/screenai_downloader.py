@@ -53,16 +53,16 @@ class ScreenAIDownloader:
 
     def _cleanup_partial(self):
         try:
-            for item in os.listdir(self._base_dir):
-                if item.endswith(".downloading") or item.endswith(".tmpzip"):
-                    p = os.path.join(self._base_dir, item)
-                    if os.path.isdir(p):
-                        shutil.rmtree(p, ignore_errors=True)
-                    elif os.path.isfile(p):
-                        try:
-                            os.remove(p)
-                        except OSError:
-                            pass
+            target_name = os.path.basename(self._target_dir)
+            for suffix in (".downloading", ".tmpzip"):
+                p = os.path.join(self._base_dir, f"{target_name}{suffix}")
+                if os.path.isdir(p):
+                    shutil.rmtree(p, ignore_errors=True)
+                elif os.path.isfile(p):
+                    try:
+                        os.remove(p)
+                    except OSError:
+                        pass
         except Exception as e:
             logger.error(f"ScreenAIDownloader: cleanup error: {e}")
 
@@ -208,32 +208,31 @@ class ScreenAIDownloader:
                 raise Exception("Download cancelled")
 
             try:
-                resp = requests.get(signed_url, stream=True, timeout=60)
+                with requests.get(signed_url, stream=True, timeout=60) as resp:
+                    if resp.status_code != 200:
+                        raise Exception(f"HTTP {resp.status_code} fetching package")
+
+                    total = int(resp.headers.get("content-length") or 0)
+                    downloaded = 0
+
+                    with open(zip_path, "wb") as f:
+                        for chunk in resp.iter_content(chunk_size=1024 * 256):
+                            if self._download_cancel:
+                                raise Exception("Download cancelled")
+                            if not chunk:
+                                continue
+                            f.write(chunk)
+                            downloaded += len(chunk)
+                            if total > 0:
+                                with self._lock:
+                                    # Cap at 95% so the bar isn't pinned during unzip.
+                                    self._download_progress = min(
+                                        0.95, downloaded / total * 0.95
+                                    )
             except requests.ConnectionError:
                 raise Exception("Cannot reach the remote resource. Check internet connection.")
             except requests.Timeout:
                 raise Exception("Connection timed out. Check internet connection.")
-
-            if resp.status_code != 200:
-                raise Exception(f"HTTP {resp.status_code} fetching package")
-
-            total = int(resp.headers.get("content-length") or 0)
-            downloaded = 0
-
-            with open(zip_path, "wb") as f:
-                for chunk in resp.iter_content(chunk_size=1024 * 256):
-                    if self._download_cancel:
-                        raise Exception("Download cancelled")
-                    if not chunk:
-                        continue
-                    f.write(chunk)
-                    downloaded += len(chunk)
-                    if total > 0:
-                        with self._lock:
-                            # Cap at 95% so the bar isn't pinned during unzip.
-                            self._download_progress = min(
-                                0.95, downloaded / total * 0.95
-                            )
 
             if self._download_cancel:
                 raise Exception("Download cancelled")
@@ -243,7 +242,12 @@ class ScreenAIDownloader:
             os.makedirs(staging_dir, exist_ok=True)
 
             try:
+                staging_real = os.path.realpath(staging_dir)
                 with zipfile.ZipFile(zip_path, "r") as zf:
+                    for member in zf.namelist():
+                        dest_path = os.path.realpath(os.path.join(staging_real, member))
+                        if not (dest_path == staging_real or dest_path.startswith(staging_real + os.sep)):
+                            raise Exception(f"Unsafe path in archive: {member}")
                     zf.extractall(staging_dir)
             except zipfile.BadZipFile:
                 raise Exception("Downloaded package is not a valid zip")

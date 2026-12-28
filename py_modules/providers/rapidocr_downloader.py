@@ -72,11 +72,10 @@ class RapidOCRDownloader:
 
     def _cleanup_partial(self):
         try:
-            for item in os.listdir(self._base_dir):
-                if item.endswith(".downloading"):
-                    p = os.path.join(self._base_dir, item)
-                    if os.path.isdir(p):
-                        shutil.rmtree(p, ignore_errors=True)
+            target_name = os.path.basename(self._target_dir)
+            p = os.path.join(self._base_dir, f"{target_name}.downloading")
+            if os.path.isdir(p):
+                shutil.rmtree(p, ignore_errors=True)
         except Exception as e:
             logger.error(f"RapidOCRDownloader: cleanup error: {e}")
 
@@ -173,7 +172,30 @@ class RapidOCRDownloader:
                 dest = os.path.join(staging_dir, filename)
 
                 try:
-                    resp = requests.get(url, stream=True, timeout=30)
+                    with requests.get(url, stream=True, timeout=30) as resp:
+                        if resp.status_code == 404:
+                            raise Exception(f"Required file not found: {filename}")
+                        if resp.status_code == 429:
+                            raise Exception("Too many requests. Try again later.")
+                        if resp.status_code != 200:
+                            raise Exception(
+                                f"HTTP {resp.status_code} downloading {filename}"
+                            )
+
+                        with open(dest, "wb") as f:
+                            for chunk in resp.iter_content(chunk_size=1024 * 256):
+                                if self._download_cancel:
+                                    raise Exception("Download cancelled")
+                                if not chunk:
+                                    continue
+                                f.write(chunk)
+                                downloaded_global += len(chunk)
+                                with self._lock:
+                                    # Cap at 0.99 so the bar isn't pinned during the
+                                    # final required-files check + atomic rename.
+                                    self._download_progress = min(
+                                        0.99, downloaded_global / TOTAL_EXPECTED_BYTES
+                                    )
                 except requests.ConnectionError:
                     raise Exception(
                         "Cannot reach model server. Check internet connection."
@@ -182,30 +204,6 @@ class RapidOCRDownloader:
                     raise Exception(
                         "Download timed out. Check internet connection."
                     )
-
-                if resp.status_code == 404:
-                    raise Exception(f"Required file not found: {filename}")
-                if resp.status_code == 429:
-                    raise Exception("Too many requests. Try again later.")
-                if resp.status_code != 200:
-                    raise Exception(
-                        f"HTTP {resp.status_code} downloading {filename}"
-                    )
-
-                with open(dest, "wb") as f:
-                    for chunk in resp.iter_content(chunk_size=1024 * 256):
-                        if self._download_cancel:
-                            raise Exception("Download cancelled")
-                        if not chunk:
-                            continue
-                        f.write(chunk)
-                        downloaded_global += len(chunk)
-                        with self._lock:
-                            # Cap at 0.99 so the bar isn't pinned during the
-                            # final required-files check + atomic rename.
-                            self._download_progress = min(
-                                0.99, downloaded_global / TOTAL_EXPECTED_BYTES
-                            )
 
             for req in REQUIRED_FILES:
                 if not os.path.exists(os.path.join(staging_dir, req)):

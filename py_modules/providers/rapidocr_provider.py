@@ -2,11 +2,12 @@
 # Local RapidOCR provider - runs entirely on device without internet
 # Uses ONNX Runtime for fast inference with PaddleOCR models
 
+import asyncio
 import json
 import logging
 import os
+import select
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -170,7 +171,7 @@ class RapidOCRProvider(OCRProvider):
                 "RapidOCR models not downloaded. Open the plugin settings, "
                 "select the RapidOCR provider, and download the models."
             )
-            logger.warning(self._init_error)
+            logger.debug(self._init_error)
             return False
 
         # Find Python 3.13 interpreter (bundled, then system fallback)
@@ -267,6 +268,8 @@ class RapidOCRProvider(OCRProvider):
     def set_persistent_mode(self, enabled: bool) -> None:
         enabled = bool(enabled)
         if enabled == self._persistent_mode:
+            if enabled and not self._is_worker_alive():
+                threading.Thread(target=self._warmup_worker, daemon=True).start()
             return
         self._persistent_mode = enabled
         logger.info(f"RapidOCR persistent mode: {enabled}")
@@ -414,6 +417,11 @@ class RapidOCRProvider(OCRProvider):
             try:
                 self._worker_proc.stdin.write((json.dumps(init_msg) + "\n").encode())
                 self._worker_proc.stdin.flush()
+                ready_fds, _, _ = select.select([self._worker_proc.stdout], [], [], OCR_TIMEOUT_SECONDS)
+                if not ready_fds:
+                    logger.error(f"RapidOCR worker init timed out after {OCR_TIMEOUT_SECONDS}s")
+                    self._kill_worker_unlocked()
+                    return False
                 ready_line = self._worker_proc.stdout.readline()
                 if not ready_line:
                     logger.error("RapidOCR worker died before ready response")
@@ -490,25 +498,23 @@ class RapidOCRProvider(OCRProvider):
             return []
 
         if self._persistent_mode:
-            result = self._recognize_via_worker(image_data, language)
+            result = await asyncio.to_thread(self._recognize_via_worker, image_data, language)
             if result is not None:
                 return result
             logger.warning("RapidOCR worker unavailable, falling back to oneshot")
 
-        return self._recognize_oneshot(image_data, language)
+        return await asyncio.to_thread(self._recognize_oneshot, image_data, language)
 
     def _recognize_via_worker(self, image_data: bytes, language: str) -> Optional[List[TextRegion]]:
         if not self._is_worker_alive():
             if not self.start_worker():
                 return None
 
-        temp_path = os.path.join(
-            tempfile.gettempdir(),
-            f"rapidocr_input_{os.getpid()}.png"
-        )
+        temp_path = None
         try:
-            with open(temp_path, 'wb') as f:
+            with tempfile.NamedTemporaryFile(prefix="rapidocr_input_", suffix=".png", delete=False) as f:
                 f.write(image_data)
+                temp_path = f.name
 
             lang_family = self.LANGUAGE_MAP.get(language, 'ch')
             request = {
@@ -525,6 +531,11 @@ class RapidOCRProvider(OCRProvider):
                 try:
                     self._worker_proc.stdin.write((json.dumps(request) + "\n").encode())
                     self._worker_proc.stdin.flush()
+                    ready_fds, _, _ = select.select([self._worker_proc.stdout], [], [], OCR_TIMEOUT_SECONDS)
+                    if not ready_fds:
+                        logger.error(f"RapidOCR worker timed out after {OCR_TIMEOUT_SECONDS}s")
+                        self._kill_worker_unlocked()
+                        return None
                     response_line = self._worker_proc.stdout.readline()
                 except Exception as e:
                     logger.error(f"RapidOCR worker I/O error: {e}")
@@ -559,7 +570,7 @@ class RapidOCRProvider(OCRProvider):
             return text_regions
         finally:
             try:
-                if os.path.exists(temp_path):
+                if temp_path and os.path.exists(temp_path):
                     os.remove(temp_path)
             except Exception:
                 pass
@@ -570,13 +581,10 @@ class RapidOCRProvider(OCRProvider):
             start_time = time.time()
             logger.debug("RapidOCR: Starting oneshot subprocess OCR...")
 
-            # Save image to temp file
-            temp_image_path = os.path.join(
-                tempfile.gettempdir(),
-                f"rapidocr_input_{os.getpid()}.png"
-            )
-            with open(temp_image_path, 'wb') as f:
+            # Save image to unique temp file
+            with tempfile.NamedTemporaryFile(prefix="rapidocr_input_", suffix=".png", delete=False) as f:
                 f.write(image_data)
+                temp_image_path = f.name
 
             # Build environment with py_modules as ONLY Python path
             # This ensures we use our bundled packages, not the standalone Python's

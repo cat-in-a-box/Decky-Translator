@@ -388,16 +388,17 @@ class CT2TranslateProvider(TranslationProvider):
                     [self._worker_process.stdout], [], [], timeout
                 )
                 if not ready:
+                    self._kill_worker_unlocked()
                     return {"ok": False, "error": "Worker timed out"}
 
                 response_line = self._worker_process.stdout.readline()
                 if not response_line:
+                    self._kill_worker_unlocked()
                     return {"ok": False, "error": "Worker closed unexpectedly"}
 
                 return json.loads(response_line.decode('utf-8'))
             except BrokenPipeError:
-                self._worker_process = None
-                self._loaded_model_dir = None
+                self._kill_worker_unlocked()
                 return {"ok": False, "error": "Worker crashed"}
             except Exception as e:
                 return {"ok": False, "error": str(e)}
@@ -655,20 +656,33 @@ class CT2TranslateProvider(TranslationProvider):
 
         return translations
 
-    def _kill_worker(self):
-        with self._worker_lock:
-            if self._worker_process:
+    def _kill_worker_unlocked(self):
+        proc = self._worker_process
+        self._worker_process = None
+        self._loaded_model_dir = None
+        if proc:
+            try:
+                if proc.poll() is None:
+                    proc.kill()
+                proc.wait(timeout=5)
+            except Exception:
+                pass
+            for pipe in (proc.stdin, proc.stdout, proc.stderr):
                 try:
-                    self._worker_process.kill()
-                    self._worker_process.wait(timeout=5)
+                    if pipe:
+                        pipe.close()
                 except Exception:
                     pass
-                self._worker_process = None
-                self._loaded_model_dir = None
+
+    def _kill_worker(self):
+        with self._worker_lock:
+            self._kill_worker_unlocked()
 
     def set_persistent_mode(self, enabled: bool) -> None:
         enabled = bool(enabled)
         if enabled == self._persistent_mode:
+            if enabled and (not self._worker_process or self._worker_process.poll() is not None):
+                threading.Thread(target=self._warmup_worker, daemon=True).start()
             return
         self._persistent_mode = enabled
         logger.info(f"CT2 persistent mode: {enabled}")
@@ -691,20 +705,28 @@ class CT2TranslateProvider(TranslationProvider):
 
     def shutdown(self):
         with self._worker_lock:
-            if self._worker_process and self._worker_process.poll() is None:
-                try:
-                    line = json.dumps({"cmd": "shutdown"}) + "\n"
-                    self._worker_process.stdin.write(line.encode('utf-8'))
-                    self._worker_process.stdin.flush()
-                    self._worker_process.wait(timeout=5)
-                except Exception:
+            proc = self._worker_process
+            self._worker_process = None
+            self._loaded_model_dir = None
+            if proc:
+                if proc.poll() is None:
                     try:
-                        self._worker_process.kill()
-                        self._worker_process.wait(timeout=5)
+                        line = json.dumps({"cmd": "shutdown"}) + "\n"
+                        proc.stdin.write(line.encode('utf-8'))
+                        proc.stdin.flush()
+                        proc.wait(timeout=5)
+                    except Exception:
+                        try:
+                            proc.kill()
+                            proc.wait(timeout=5)
+                        except Exception:
+                            pass
+                for pipe in (proc.stdin, proc.stdout, proc.stderr):
+                    try:
+                        if pipe:
+                            pipe.close()
                     except Exception:
                         pass
-                self._worker_process = None
-                self._loaded_model_dir = None
                 logger.info("CT2 translation worker shut down")
 
     def unload_current_model(self):

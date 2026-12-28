@@ -5,7 +5,7 @@ import { Router } from "@decky/ui";
 import { TextRecognizer, NetworkError, ApiKeyError, RateLimitError, ModelNotAvailableError } from "./TextRecognizer";
 import { TextTranslator } from "./TextTranslator";
 import { Input, InputMode, ActionType, ProgressInfo } from "./Input";
-import { ImageState } from "./Overlay";
+import { ImageState, OverlaySnapshot } from "./Overlay";
 import { logger } from "./Logger";
 
 // Screenshot response interface
@@ -25,11 +25,18 @@ export class GameTranslatorLogic {
     private enabled: boolean = true; // Add enabled state
     private confidenceThreshold: number = 0.6; // Default confidence threshold
     private pauseGameOnOverlay: boolean = false;
+    private pausedAppId: number | null = null;
     private hideIdenticalTranslations: boolean = false;
     private currentRunId: number = 0;
+    private hideOverlayTimer: ReturnType<typeof setTimeout> | null = null;
+
+    // Listener refs for proper cleanup
+    private handleShortcutBound: (actionType: ActionType) => void;
+    private handleImageStateBound: (snapshot: OverlaySnapshot) => void;
+    private handleProgressBound: (progressInfo: ProgressInfo) => void;
 
     // Provider settings for upfront validation
-    private ocrProvider: string = "rapidocr";
+    private ocrProvider: string = "chromescreenai";
     private translationProvider: string = "freegoogle";
     private hasGoogleApiKey: boolean = false;
     private hasGeminiApiKey: boolean = false;
@@ -52,7 +59,7 @@ export class GameTranslatorLogic {
         this.shortcutInput = new Input();
 
         // Set up listener for translate, dismiss, and toggle actions
-        this.shortcutInput.onShortcutPressed((actionType: ActionType) => {
+        this.handleShortcutBound = (actionType: ActionType) => {
             // Only process inputs if the plugin is enabled
             if (!this.enabled) return;
 
@@ -70,28 +77,25 @@ export class GameTranslatorLogic {
                 if (this.isProcessing) return;
                 if (!this.canStartTranslation()) return;
 
-                // Pause first so the game freezes before the screenshot
-                if (this.pauseGameOnOverlay) {
-                    this.pauseCurrentGame().catch(err => logger.error('Translator', 'Pause failed', err));
-                }
                 this.takeScreenshotAndTranslate().catch(err => logger.error('Translator', 'Screenshot failed', err));
             }
-        });
+        };
+        this.shortcutInput.onShortcutPressed(this.handleShortcutBound);
 
-        imageState.onStateChanged((visible, _, __, ___, ____, _____, ______, _______, ________) => {
-            this.shortcutInput.setOverlayVisible(visible);
+        this.handleImageStateBound = (snapshot: OverlaySnapshot) => {
+            this.shortcutInput.setOverlayVisible(snapshot.visible);
 
-            if (!this.enabled) return;
-
-            if (this.pauseGameOnOverlay && !visible) {
+            if (!snapshot.visible && this.pausedAppId !== null) {
                 this.resumeCurrentGame();
             }
-        });
+        };
+        imageState.onStateChanged(this.handleImageStateBound);
 
         // Set up progress listener
-        this.shortcutInput.onProgress((progressInfo: ProgressInfo) => {
+        this.handleProgressBound = (progressInfo: ProgressInfo) => {
             this.notifyProgressListeners(progressInfo);
-        });
+        };
+        this.shortcutInput.onProgress(this.handleProgressBound);
 
         // Load enabled state from server
         this.loadInitialState();
@@ -121,32 +125,33 @@ export class GameTranslatorLogic {
     }
 
     // Add method to enable/disable the plugin
-    setEnabled(enabled: boolean): void {
+    setEnabled(enabled: boolean, persist: boolean = true): void {
+        const changed = this.enabled !== enabled;
         this.enabled = enabled;
 
         if (this.shortcutInput) {
             this.shortcutInput.setEnabled(enabled);
         }
 
-        // Save to server settings file
-        call('set_setting', 'enabled', enabled).catch(error => {
-            logger.error('Translator', 'Failed to save enabled state to server', error);
-        });
+        if (persist) {
+            call('set_setting', 'enabled', enabled).catch(error => {
+                logger.error('Translator', 'Failed to save enabled state to server', error);
+            });
+        }
 
         if (!enabled) {
             this.dismiss();
         }
 
-        // Stop or start the backend hidraw monitor based on enabled state
+        // Always ensure hidraw monitor is running when enabled (handles plugin reload race
+        // where previous frontend's onDismount stops the newly started backend monitor)
         if (enabled) {
-            // Re-start hidraw monitor when re-enabling
             call('start_hidraw_monitor').then(result => {
                 logger.info('Translator', `Hidraw monitor start result: ${JSON.stringify(result)}`);
             }).catch(error => {
                 logger.error('Translator', 'Failed to start hidraw monitor', error);
             });
-        } else {
-            // Stop hidraw monitor when disabling to save resources
+        } else if (changed || persist) {
             call('stop_hidraw_monitor').then(result => {
                 logger.info('Translator', `Hidraw monitor stop result: ${JSON.stringify(result)}`);
             }).catch(error => {
@@ -205,28 +210,22 @@ export class GameTranslatorLogic {
     // Method to pause the current game
     async pauseCurrentGame(): Promise<void> {
         try {
-            // Get the current running app ID
             const mainApp = Router.MainRunningApp;
             if (!mainApp || !mainApp.appid) {
                 logger.debug('Translator', 'No game running to pause');
                 return;
             }
 
-            // Use the pid_from_appid function to get the process ID
-            const pid = await call<[number], number>('pid_from_appid', Number(mainApp.appid));
+            const appid = Number(mainApp.appid);
+            if (!Number.isFinite(appid) || appid <= 0) return;
 
-            if (pid) {
-                logger.info('Translator', `Pausing game with appid ${mainApp.appid}, pid ${pid}`);
-
-                // Call the pause function in the backend
-                const pauseResult = await call<[number], boolean>('pause', pid);
-                if (pauseResult) {
-                    logger.info('Translator', 'Game paused successfully');
-                } else {
-                    logger.error('Translator', 'Failed to pause game');
-                }
+            logger.info('Translator', `Pausing game with appid ${appid}`);
+            const pauseResult = await call<[number], boolean>('pause_appid', appid);
+            if (pauseResult) {
+                this.pausedAppId = appid;
+                logger.info('Translator', 'Game paused successfully');
             } else {
-                logger.error('Translator', 'Failed to get PID for game');
+                logger.error('Translator', `Failed to pause game (appid ${appid})`);
             }
         } catch (error) {
             logger.error('Translator', 'Error pausing game', error);
@@ -236,28 +235,19 @@ export class GameTranslatorLogic {
     // Method to resume the current game
     async resumeCurrentGame(): Promise<void> {
         try {
-            // Get the current running app ID
-            const mainApp = Router.MainRunningApp;
-            if (!mainApp || !mainApp.appid) {
-                logger.debug('Translator', 'No game running to resume');
+            const appid = this.pausedAppId ?? (Router.MainRunningApp?.appid ? Number(Router.MainRunningApp.appid) : 0);
+            if (!appid) {
+                logger.debug('Translator', 'No paused game to resume');
                 return;
             }
 
-            // Use the pid_from_appid function to get the process ID
-            const pid = await call<[number], number>('pid_from_appid', Number(mainApp.appid));
-
-            if (pid) {
-                logger.info('Translator', `Resuming game with appid ${mainApp.appid}, pid ${pid}`);
-
-                // Call the resume function in the backend
-                const resumeResult = await call<[number], boolean>('resume', pid);
-                if (resumeResult) {
-                    logger.info('Translator', 'Game resumed successfully');
-                } else {
-                    logger.error('Translator', 'Failed to resume game');
-                }
+            this.pausedAppId = null;
+            logger.info('Translator', `Resuming game with appid ${appid}`);
+            const resumeResult = await call<[number], boolean>('resume_appid', appid);
+            if (resumeResult) {
+                logger.info('Translator', 'Game resumed successfully');
             } else {
-                logger.error('Translator', 'Failed to get PID for game');
+                logger.error('Translator', `Failed to resume game (appid ${appid})`);
             }
         } catch (error) {
             logger.error('Translator', 'Error resuming game', error);
@@ -282,11 +272,36 @@ export class GameTranslatorLogic {
         }
     }
 
+    private clearHideOverlayTimer(): void {
+        if (this.hideOverlayTimer !== null) {
+            clearTimeout(this.hideOverlayTimer);
+            this.hideOverlayTimer = null;
+        }
+    }
+
+    private scheduleHideOverlay(delayMs: number, runId: number): void {
+        this.clearHideOverlayTimer();
+        this.hideOverlayTimer = setTimeout(() => {
+            this.hideOverlayTimer = null;
+            if (runId === this.currentRunId) {
+                this.imageState.hideImage();
+            }
+        }, delayMs);
+    }
+
     // Clean up resources when plugin is unmounted
     cleanup(): void {
+        if (this.pausedAppId !== null) {
+            this.resumeCurrentGame().catch(() => {});
+        }
+        this.clearHideOverlayTimer();
+        this.imageState.offStateChanged(this.handleImageStateBound);
         if (this.shortcutInput) {
+            this.shortcutInput.offShortcutPressed(this.handleShortcutBound);
+            this.shortcutInput.offProgress(this.handleProgressBound);
             this.shortcutInput.unregister();
         }
+        this.progressListeners.length = 0;
 
         // Stop backend hidraw monitor
         call('stop_hidraw_monitor').catch(error => {
@@ -305,10 +320,13 @@ export class GameTranslatorLogic {
 
     dismiss = (): void => {
         this.currentRunId++;
+        this.clearHideOverlayTimer();
         this.isProcessing = false;
         if (this.imageState.isVisible()) {
             this.imageState.hideImage();
             this.shortcutInput.setOverlayVisible(false);
+        } else if (this.pausedAppId !== null) {
+            this.resumeCurrentGame();
         }
     }
 
@@ -321,11 +339,32 @@ export class GameTranslatorLogic {
 
         if (!this.canStartTranslation()) return;
 
+        this.clearHideOverlayTimer();
         const runId = ++this.currentRunId;
         const isCancelled = (): boolean => runId !== this.currentRunId;
 
         try {
             this.isProcessing = true;
+
+            // Pause before capture (works from both shortcut and QAM Translate button)
+            if (this.pauseGameOnOverlay) {
+                await this.pauseCurrentGame();
+                if (isCancelled()) {
+                    if (this.pausedAppId !== null) {
+                        this.resumeCurrentGame();
+                    }
+                    return;
+                }
+            }
+
+            // Brief wait so the hold indicator fully clears from Gamescope before capture
+            await new Promise(resolve => setTimeout(resolve, 120));
+            if (isCancelled()) {
+                if (this.pausedAppId !== null) {
+                    this.resumeCurrentGame();
+                }
+                return;
+            }
 
             // Take screenshot FIRST while screen is clean (no overlay visible)
             const appName = Router.MainRunningApp?.display_name || "";
@@ -339,6 +378,9 @@ export class GameTranslatorLogic {
 
             if (!result || !result.path || !result.base64) {
                 logger.warn('Translator', 'Screenshot capture failed, not opening overlay');
+                if (this.pausedAppId !== null) {
+                    this.resumeCurrentGame();
+                }
                 this.notify('Screen capture failed', 2500, 'Try pressing the shortcut again');
                 return;
             }
@@ -387,11 +429,7 @@ export class GameTranslatorLogic {
             } else {
                 // No text found, show message
                 this.imageState.updateProcessingStep("No text found");
-
-                // Hide overlay after a short delay
-                setTimeout(() => {
-                    this.imageState.hideImage();
-                }, 2000); // 2 seconds delay
+                this.scheduleHideOverlay(2000, runId);
             }
         } catch (error) {
             if (isCancelled()) {
@@ -405,27 +443,16 @@ export class GameTranslatorLogic {
             if (error instanceof NetworkError) {
                 const msg = error.message || "No internet connection";
                 this.imageState.updateProcessingStep(msg, true);
-                // Hide overlay after showing the error message
-                setTimeout(() => {
-                    this.imageState.hideImage();
-                }, 2500); // 2.5 seconds delay for network error
+                this.scheduleHideOverlay(2500, runId);
             } else if (error instanceof ApiKeyError) {
                 this.imageState.updateProcessingStep(error.message || "Invalid API key", true);
-                // Hide overlay after showing the error message
-                setTimeout(() => {
-                    this.imageState.hideImage();
-                }, 2500); // 2.5 seconds delay for API key error
+                this.scheduleHideOverlay(2500, runId);
             } else if (error instanceof ModelNotAvailableError) {
                 this.imageState.updateProcessingStep(error.message, true);
-                setTimeout(() => {
-                    this.imageState.hideImage();
-                }, 3000);
+                this.scheduleHideOverlay(3000, runId);
             } else if (error instanceof RateLimitError) {
                 this.imageState.updateProcessingStep(error.message, true);
-                // Hide overlay after showing the error message
-                setTimeout(() => {
-                    this.imageState.hideImage();
-                }, 3000); // 3 seconds delay for rate limit error
+                this.scheduleHideOverlay(3000, runId);
             } else {
                 this.imageState.hideImage();
             }
@@ -583,7 +610,7 @@ export class GameTranslatorLogic {
 
         if (inputLang !== 'auto' && inputLang === targetLang) {
             logger.warn('Translator', `Cannot start translation: input and output language are both ${inputLang}`);
-            this.notify("Input and output languages can not be the same", 3000, "Select change them in plugin settings");
+            this.notify("Input and output languages can not be the same", 3000, "Please change them in plugin settings");
             return false;
         }
 

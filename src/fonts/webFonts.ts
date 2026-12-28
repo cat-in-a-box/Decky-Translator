@@ -39,8 +39,11 @@ export function isWebFont(fontName: string): boolean {
 const GFONTS_LINK_PREFIX = 'decky-translator-gfont-';
 export const GOOGLE_FONT_TIMEOUT_MS = 6000;
 const loadedWebFonts = new Set<string>();
+const inflightStylesheets = new Map<string, Promise<boolean>>();
 
 export function injectStylesheetLink(id: string, href: string, timeoutMs: number): Promise<boolean> {
+    const inflight = inflightStylesheets.get(id);
+    if (inflight) return inflight;
     if (document.getElementById(id)) return Promise.resolve(true);
 
     const link = document.createElement('link');
@@ -49,24 +52,33 @@ export function injectStylesheetLink(id: string, href: string, timeoutMs: number
     link.href = href;
     document.head.appendChild(link);
 
-    return new Promise<boolean>((resolve) => {
+    const promise = new Promise<boolean>((resolve) => {
         let settled = false;
+        let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+        let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
+
         const finish = (ok: boolean) => {
             if (settled) return;
             settled = true;
+            if (fallbackTimer !== null) clearTimeout(fallbackTimer);
+            if (timeoutTimer !== null) clearTimeout(timeoutTimer);
+            inflightStylesheets.delete(id);
             if (!ok) link.remove();
             resolve(ok);
         };
         link.onload = () => {
             if (document.fonts?.ready) {
-                document.fonts.ready.then(() => finish(true));
+                document.fonts.ready.then(() => finish(true)).catch(() => finish(true));
             } else {
-                setTimeout(() => finish(true), 500);
+                fallbackTimer = setTimeout(() => finish(true), 500);
             }
         };
         link.onerror = () => finish(false);
-        setTimeout(() => finish(false), timeoutMs);
+        timeoutTimer = setTimeout(() => finish(false), timeoutMs);
     });
+
+    inflightStylesheets.set(id, promise);
+    return promise;
 }
 
 export function loadGoogleFont(fontName: string): Promise<boolean> {

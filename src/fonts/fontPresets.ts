@@ -32,37 +32,35 @@ export const LOCAL_FONT_CANDIDATES: string[] = [
     'Noto Sans Mono',
 ];
 
-/** Canvas-based font detection: compares pixel widths with a known fallback. */
-function isFontAvailableCanvas(fontName: string): boolean {
-    try {
-        const canvas = document.createElement('canvas');
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return false;
-
-        const testString = 'mmmmmmmmmmlli1|WMwij#@';
-        const size = '72px';
-        const baseFonts = ['monospace', 'sans-serif', 'serif'] as const;
-        const quoted = quoteFontName(fontName);
-
-        for (const base of baseFonts) {
-            ctx.font = `${size} ${base}`;
-            const baseWidth = ctx.measureText(testString).width;
-            ctx.font = `${size} ${quoted}, ${base}`;
-            const testWidth = ctx.measureText(testString).width;
-            if (Math.abs(baseWidth - testWidth) > 0.1) return true;
-        }
-        return false;
-    } catch {
-        return false;
-    }
-}
+const BASE_FONTS = ['monospace', 'sans-serif', 'serif'] as const;
+const FONT_TEST_STRING = 'mmmmmmmmmmlli1|WMwij#@';
+const FONT_TEST_SIZE = '72px';
+let cachedLocalFonts: string[] | null = null;
 
 export function detectAvailableFonts(fontCandidates: string[]): Set<string> {
     const detected = new Set<string>();
-    for (const fontName of fontCandidates) {
-        if (isFontAvailableCanvas(fontName)) {
-            detected.add(fontName);
+    try {
+        const canvas = document.createElement('canvas');
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return detected;
+
+        const baseWidths = BASE_FONTS.map((base) => {
+            ctx.font = `${FONT_TEST_SIZE} ${base}`;
+            return ctx.measureText(FONT_TEST_STRING).width;
+        });
+
+        for (const fontName of fontCandidates) {
+            const quoted = quoteFontName(fontName);
+            for (let i = 0; i < BASE_FONTS.length; i++) {
+                ctx.font = `${FONT_TEST_SIZE} ${quoted}, ${BASE_FONTS[i]}`;
+                if (Math.abs(baseWidths[i] - ctx.measureText(FONT_TEST_STRING).width) > 0.1) {
+                    detected.add(fontName);
+                    break;
+                }
+            }
         }
+    } catch {
+        // Ignore canvas errors in restricted environments
     }
     return detected;
 }
@@ -100,6 +98,7 @@ export function ensureAllFontFaces(fonts: Iterable<string>): void {
 export function cleanupFontFaces(): void {
     document.getElementById(STYLE_ID)?.remove();
     injectedFonts.clear();
+    cachedLocalFonts = null;
 }
 
 /** Build the CSS font-family string. Pure — no side-effects. */
@@ -124,12 +123,15 @@ export function ensureFontLoaded(selectedFontFamily: string): void {
 }
 
 export function useFontOptions(selectedFontFamily: string, targetLanguage: string, onFontReset?: () => void) {
-    const [availableFonts, setAvailableFonts] = useState<string[]>([]);
+    const [availableFonts, setAvailableFonts] = useState<string[]>(() => cachedLocalFonts ?? []);
 
     useEffect(() => {
-        const detected = detectAvailableFonts(LOCAL_FONT_CANDIDATES);
-        ensureAllFontFaces(detected);
-        setAvailableFonts(Array.from(detected).sort((a, b) => a.localeCompare(b)));
+        if (cachedLocalFonts === null) {
+            const detected = detectAvailableFonts(LOCAL_FONT_CANDIDATES);
+            ensureAllFontFaces(detected);
+            cachedLocalFonts = Array.from(detected).sort((a, b) => a.localeCompare(b));
+        }
+        setAvailableFonts(cachedLocalFonts);
     }, []);
 
     const webFonts = useMemo(() => getWebFontsForLanguage(targetLanguage), [targetLanguage]);

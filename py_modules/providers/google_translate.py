@@ -98,8 +98,6 @@ class GoogleTranslateProvider(TranslationProvider):
             return texts
 
         try:
-            url = f"{self._endpoint}?key={self._api_key}"
-
             request_data = {
                 "q": texts,
                 "target": target_lang,
@@ -111,7 +109,12 @@ class GoogleTranslateProvider(TranslationProvider):
                 request_data["source"] = source_lang
 
             def do_request():
-                return requests.post(url, json=request_data, timeout=10.0)
+                return requests.post(
+                    self._endpoint,
+                    json=request_data,
+                    headers={"x-goog-api-key": self._api_key},
+                    timeout=10.0,
+                )
 
             logger.debug(f"Translating {len(texts)} texts: {source_lang} -> {target_lang}")
             response = await asyncio.to_thread(do_request)
@@ -162,9 +165,13 @@ class GoogleTranslateProvider(TranslationProvider):
             return False, "API key required"
 
         def _probe():
-            url = f"{self._endpoint}/languages?key={self._api_key}"
+            url = f"{self._endpoint}/languages"
             try:
-                resp = requests.get(url, timeout=4)
+                resp = requests.get(
+                    url,
+                    headers={"x-goog-api-key": self._api_key},
+                    timeout=4,
+                )
             except (requests.ConnectionError, requests.Timeout):
                 return False, "Network unreachable"
             except Exception as e:
