@@ -1691,7 +1691,7 @@ export class GameTranslatorLogic {
 
         if (inputLang !== 'auto' && inputLang === targetLang) {
             logger.warn('Translator', `Cannot start translation: input and output language are both ${inputLang}`);
-            this.notify("Input and output languages can not be the same", 3000, "Select change them in plugin settings");
+            this.notify("Input and output languages can not be the same", 3000, "Please change them in the plugin settings");
             return false;
         }
 
