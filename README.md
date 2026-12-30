@@ -25,7 +25,7 @@ Might be helpful for learning a new language by playing games or some other purp
 
 <p><a name="how-to-use-it"></a><picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/heading-how-to-use-it-light.svg"><img width="100%" height="78" align="top" alt="How to use it?" src="assets/readme/heading-how-to-use-it-dark.svg"></picture></p>
 
-<picture><source media="(max-width: 767px)" srcset="assets/readme/menu-phone.svg"><img align="left" width="424" alt="Decky Translator in the Quick Access menu: Off, Screenshot or Live mode, two languages, the Translate button and the settings button" src="assets/readme/menu.svg"></picture>
+<picture><source media="(max-width: 767px)" srcset="assets/readme/menu-phone.svg"><img align="left" width="445" alt="Decky Translator in the Quick Access menu: Off, Screenshot or Live mode, two languages, the Translate button and the settings button" src="assets/readme/menu.svg"></picture>
 
 Press <picture><source media="(prefers-color-scheme: dark)" srcset="assets/icons/light/qam.svg"><img height="16" alt="the Quick Access button" src="assets/icons/dark/qam.svg"></picture>, go to <picture><source media="(prefers-color-scheme: dark)" srcset="assets/icons/light/plug.svg"><img height="16" alt="the Decky tab" src="assets/icons/dark/plug.svg"></picture> and open **Decky Translator**.
 
@@ -36,16 +36,15 @@ Screenshot translates one screen, Live keeps translating while you play. Set bot
 Press "Translate" and read, then press "Close". Live mode runs until you stop it.
 
 **Customize your settings when needed**<br>
-Engines, buttons and the look of the text are behind <picture><source media="(prefers-color-scheme: dark)" srcset="assets/icons/light/gear.svg"><img height="16" alt="Settings" src="assets/icons/dark/gear.svg"></picture> next to the button.
+Engines, buttons and the look of the text are behind <picture><source media="(prefers-color-scheme: dark)" srcset="assets/icons/light/gear.svg"><img height="16" alt="Settings" src="assets/icons/dark/gear.svg"></picture> next to the button.<picture><img width="1" height="26" align="top" alt="" src="assets/readme/space.svg"></picture>
 
 <p>
-<picture><source media="(max-width: 767px)" srcset="assets/readme/mode-screenshot-phone.webp"><source media="(prefers-color-scheme: light)" srcset="assets/readme/mode-screenshot-light.webp"><img width="100%" align="top" alt="Screenshot mode, one-time: a line in Genshin Impact is translated from English to German" src="assets/readme/mode-screenshot-dark.webp"></picture>
-<picture><source media="(min-width: 768px)" srcset="assets/readme/space.svg"><img width="100%" align="top" alt="" src="assets/readme/mode-screenshot-name-phone.svg"></picture>
-<picture><source media="(max-width: 767px)" srcset="assets/readme/mode-live-phone.webp"><source media="(prefers-color-scheme: light)" srcset="assets/readme/mode-live-light.webp"><img width="100%" align="top" alt="Live mode, while you play: dialogue in Celeste is translated from English to Spanish as it appears" src="assets/readme/mode-live-dark.webp"></picture>
-<picture><source media="(min-width: 768px)" srcset="assets/readme/space.svg"><img width="100%" align="top" alt="" src="assets/readme/mode-live-name-phone.svg"></picture>
+<picture><source media="(max-width: 767px)" srcset="assets/readme/mode-screenshot-phone.webp"><img width="100%" align="top" alt="Screenshot mode, one-time: a line in Genshin Impact is translated from English to German" src="assets/readme/mode-screenshot-dark.webp"></picture>
+<picture><img width="100%" align="top" alt="" src="assets/readme/space.svg"></picture>
+<picture><source media="(max-width: 767px)" srcset="assets/readme/mode-live-phone.webp"><img width="100%" align="top" alt="Live mode, while you play: dialogue in Celeste is translated from English to Spanish as it appears" src="assets/readme/mode-live-dark.webp"></picture>
+<picture><img width="100%" align="top" alt="" src="assets/readme/space.svg"></picture>
+<picture><source media="(max-width: 767px)" srcset="assets/readme/anything-phone.svg"><source media="(prefers-color-scheme: light)" srcset="assets/readme/anything-light.svg"><img width="100%" align="top" alt="What can be translated? Anything! Steam games (Cuphead), non-Steam games (Warcraft III), emulators (RetroArch), browsers and programs (Wikipedia)" src="assets/readme/anything-dark.svg"></picture>
 </p>
-
-<p><picture><source media="(max-width: 767px)" srcset="assets/readme/anything-phone.svg"><source media="(prefers-color-scheme: light)" srcset="assets/readme/anything-light.svg"><img width="100%" align="top" alt="What can be translated? Anything! Steam games (Cuphead), non-Steam games (Warcraft III), emulators (RetroArch), browsers and programs (Wikipedia)" src="assets/readme/anything-dark.svg"></picture></p>
 
 <p><a name="examples"></a><picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/heading-examples-light.svg"><img width="100%" height="78" align="top" alt="Examples" src="assets/readme/heading-examples-dark.svg"></picture></p>
 
@@ -496,11 +495,7 @@ This plugin uses the following third-party components. None of the heavy models 
 </tr>
 </table>
 
-<p><a name="support"></a><picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/heading-support-light.svg"><img width="100%" height="78" align="top" alt="Support" src="assets/readme/heading-support-dark.svg"></picture></p>
-
-If you find this plugin useful - feel free to buy me a cup of coffee ❤️
-
-[![Ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/alexanderdev)
+<p><a name="support"></a><a href="https://ko-fi.com/alexanderdev"><picture><source media="(max-width: 767px)" srcset="assets/readme/support-card-phone.svg"><source media="(prefers-color-scheme: light)" srcset="assets/readme/support-card-light.svg"><img width="100%" align="top" alt="Support: If you like the plugin - feel free to buy me a cup of coffee" src="assets/readme/support-card-dark.svg"></picture></a></p>
 
 <p><a name="thanks-to"></a><picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/heading-thanks-to-light.svg"><img width="100%" height="78" align="top" alt="Thanks to" src="assets/readme/heading-thanks-to-dark.svg"></picture></p>
 
