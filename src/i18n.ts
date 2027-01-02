@@ -2,25 +2,43 @@
 
 export type Locale = "en" | "zh-TW";
 
+let cachedAsyncLocale: Locale | null = null;
+
+function mapLocaleStr(lang: unknown): Locale | null {
+    if (typeof lang !== "string") return null;
+    const norm = lang.trim().toLowerCase().replace(/_/g, "-");
+    if (norm === "tchinese" || norm === "zh-tw" || norm === "zh-hant" || norm.startsWith("zh-tw") || norm.startsWith("zh-hant")) {
+        return "zh-TW";
+    }
+    return norm ? "en" : null;
+}
+
 export function detectLocale(): Locale {
+    try {
+        const lm = (globalThis as any)?.LocalizationManager?.m_rgLocalesToUse?.[0];
+        const m = mapLocaleStr(lm);
+        if (m) return m;
+    } catch {}
     try {
         const lang = typeof SteamClient !== "undefined"
             ? (SteamClient as any)?.Settings?.GetCurrentLanguage?.()
             : undefined;
-        if (typeof lang === "string") {
-            const norm = lang.trim().toLowerCase();
-            if (norm === "tchinese" || norm === "zh-tw" || norm === "zh-hant") {
-                return "zh-TW";
-            }
+        const m = mapLocaleStr(lang);
+        if (m) return m;
+        if (lang && typeof lang.then === "function" && !cachedAsyncLocale) {
+            lang.then((v: unknown) => {
+                const resolved = mapLocaleStr(v);
+                if (resolved) cachedAsyncLocale = resolved;
+            }).catch(() => {});
         }
     } catch {
         // Ignore detection errors and fall back to English
     }
-    return "en";
+    return cachedAsyncLocale ?? "en";
 }
 
 export const currentLocale: Locale = detectLocale();
-export const isZhTW = (): boolean => currentLocale === "zh-TW";
+export const isZhTW = (): boolean => detectLocale() === "zh-TW";
 
 const en = {
     // Common
