@@ -3,6 +3,7 @@ import { createElement, ReactNode, useCallback, useEffect, useMemo, useRef, useS
 import { HiLockClosed } from "react-icons/hi2";
 import { isDyslexiaFont, getDyslexiaFontsForLanguage, getAllDyslexiaFontNames, getDyslexiaFontAvailableFor, loadDyslexiaFont, preloadDyslexiaFonts } from "./dyslexiaFonts";
 import { getWebFontsForLanguage, isWebFont, loadGoogleFont, preloadWebFontList } from "./webFonts";
+import { t } from "../i18n";
 
 export const DEFAULT_TRANSLATED_FONT_FAMILY = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
 
@@ -180,7 +181,7 @@ export function useFontOptions(selectedFontFamily: string, targetLanguage: strin
             );
 
         const options: DropdownOption[] = [
-            { label: `Auto (${autoFont('', targetLanguage) || 'System Default'})`, data: "" },
+            { label: t('font.autoPrefix', { name: autoFont('', targetLanguage) || t('font.systemDefault') }), data: "" },
         ];
 
         if (selectedFontFamily && !localSet.has(selectedFontFamily) && !webOnly.includes(selectedFontFamily) && !allDyslexiaSet.has(selectedFontFamily)) {
@@ -189,13 +190,13 @@ export function useFontOptions(selectedFontFamily: string, targetLanguage: strin
 
         if (availableFonts.length > 0) {
             options.push({
-                label: "Local Fonts",
+                label: t('font.localFonts'),
                 options: availableFonts.map(f => ({ label: styledLabel(f, f), data: f })),
             });
         }
 
         options.push({
-            label: "Dyslexia-Friendly",
+            label: t('font.dyslexia'),
             options: orderedDyslexiaFonts.map(f => ({
                 label: unavailableDyslexiaFonts.has(f) ? unavailableLabel(f) : styledLabel(f, f),
                 data: f,
@@ -204,7 +205,7 @@ export function useFontOptions(selectedFontFamily: string, targetLanguage: strin
 
         if (webOnly.length > 0) {
             options.push({
-                label: "Web Fonts",
+                label: t('font.webFonts'),
                 options: webOnly.map(f => ({ label: styledLabel(f, f), data: f })),
             });
         }

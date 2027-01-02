@@ -6,6 +6,7 @@ import { call, toaster } from "@decky/api";
 import { BsChevronRight, BsStarFill, BsTrash } from "react-icons/bs";
 import { FOCUSABLE, SettingsLook } from "./Rows";
 import { cacheProviderLabel, cacheLangFlag, cacheSameText } from "./cacheFormat";
+import { isZhTW, t } from "../i18n";
 
 // matches the backend MAX_ROWS eviction cap, so we load every cached entry
 const CACHE_ENTRY_LIMIT = 50000;
@@ -40,7 +41,7 @@ const CSS = `
     .dt-focus > .dt-lines-meta { color: #dcdedf; }
 `;
 
-const FILTERS = [{ id: 'all', name: 'All' }, { id: 'changed', name: 'Changed' }, { id: 'same', name: 'Same' }] as const;
+const FILTERS = [{ id: 'all', name: t('cache.filter.all') }, { id: 'changed', name: t('cache.filter.changed') }, { id: 'same', name: t('cache.filter.same') }] as const;
 type Filter = typeof FILTERS[number]['id'];
 
 const DAY_MS = 86400000;
@@ -49,9 +50,10 @@ const savedAt = (seconds: number): string => {
     const at = new Date(seconds * 1000);
     const now = new Date();
     const days = Math.round((new Date(now).setHours(0, 0, 0, 0) - new Date(at).setHours(0, 0, 0, 0)) / DAY_MS);
-    const day = days === 0 ? 'Today' : days === 1 ? 'Yesterday'
-        : at.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: at.getFullYear() === now.getFullYear() ? undefined : 'numeric' });
-    return `${day}, ${at.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
+    const loc = isZhTW() ? 'zh-TW' : 'en-GB';
+    const day = days === 0 ? t('cache.today') : days === 1 ? t('cache.yesterday')
+        : at.toLocaleDateString(loc, { day: 'numeric', month: 'short', year: at.getFullYear() === now.getFullYear() ? undefined : 'numeric' });
+    return `${day}, ${at.toLocaleTimeString(loc, { hour: '2-digit', minute: '2-digit', hour12: false })}`;
 };
 
 const dictKey = (e: any) => `${e.sourceLang}|${e.targetLang}|${(e.source || "").trim().replace(/\s+/g, " ").toLowerCase()}`;
@@ -130,16 +132,16 @@ export const CacheEntriesModal: VFC<{ closeModal?: () => void; mode: string; dic
             const res = await call<[string, string, string, string, string], any>('add_dictionary_entry', entry.sourceLang, entry.targetLang, entry.source, entry.translation, entry.provider || "");
             if (res?.success) {
                 setSavedSet(prev => new Set(prev).add(key));
-                toaster.toast({ title: "Saved in dictionary", body: entry.source, duration: 1500 });
+                toaster.toast({ title: t('cache.savedInDict'), body: entry.source, duration: 1500 });
             }
         }
     };
 
     const askClear = () => showModal(
         <ConfirmModal
-            strTitle="Delete all saved translations?"
-            strDescription={`${all.length.toLocaleString('en-US')} translations will be deleted. The next time these lines come up, they are translated again.`}
-            strOKButtonText="Delete all"
+            strTitle={t('cache.deleteAllTitle')}
+            strDescription={t('cache.deleteAllDesc', { count: all.length.toLocaleString('en-US') })}
+            strOKButtonText={t('common.deleteAll')}
             bDestructiveWarning={true}
             onOK={async () => {
                 await call<[], any>('clear_translation_cache');
@@ -148,7 +150,7 @@ export const CacheEntriesModal: VFC<{ closeModal?: () => void; mode: string; dic
         />
     );
 
-    const message = entries === null ? 'Loading...' : all.length === 0 ? 'Nothing saved yet' : 'Nothing to show';
+    const message = entries === null ? t('common.loading') : all.length === 0 ? t('cache.nothingSaved') : t('cache.nothingToShow');
 
     return (
         <ModalRoot onCancel={closeModal} onEscKeypress={closeModal}>
@@ -164,13 +166,13 @@ export const CacheEntriesModal: VFC<{ closeModal?: () => void; mode: string; dic
                     }}
                 >
                     <div className="dt-lines-head">
-                        <div className="dt-lines-title">Saved Translations</div>
+                        <div className="dt-lines-title">{t('cache.title')}</div>
                         {entries !== null && shown.length.toLocaleString('en-US')}
                         {all.length > 0 && (
                             <Focusable className="dt-lines-tools" flow-children="horizontal">
                                 {totalPages > 1 && (
                                     <div className="dt-lines-pages">
-                                        <span className="dt-key" onClick={() => turn(-1)}>L1</span>{page + 1} of {totalPages}<span className="dt-key" onClick={() => turn(1)}>R1</span>
+                                        <span className="dt-key" onClick={() => turn(-1)}>L1</span>{t('cache.pageOf', { page: page + 1, total: totalPages })}<span className="dt-key" onClick={() => turn(1)}>R1</span>
                                     </div>
                                 )}
                                 <Focusable
@@ -178,13 +180,13 @@ export const CacheEntriesModal: VFC<{ closeModal?: () => void; mode: string; dic
                                     focusClassName="dt-focus"
                                     noFocusRing
                                     onActivate={() => show(FILTERS[(FILTERS.findIndex(f => f.id === filter) + 1) % FILTERS.length].id)}
-                                    onOKActionDescription="Change"
+                                    onOKActionDescription={t('common.change')}
                                 >
                                     <div className="dt-seg">
                                         {FILTERS.map(f => <span key={f.id} className={f.id === filter ? 'dt-on' : ''} onClick={(e) => { e.stopPropagation(); show(f.id); }}>{f.name}</span>)}
                                     </div>
                                 </Focusable>
-                                <Focusable className="dt-lines-clear" focusClassName="dt-focus" noFocusRing onActivate={askClear} onOKActionDescription="Delete all"><BsTrash size={13} /></Focusable>
+                                <Focusable className="dt-lines-clear" focusClassName="dt-focus" noFocusRing onActivate={askClear} onOKActionDescription={t('common.deleteAll')}><BsTrash size={13} /></Focusable>
                             </Focusable>
                         )}
                     </div>
@@ -200,9 +202,9 @@ export const CacheEntriesModal: VFC<{ closeModal?: () => void; mode: string; dic
                                         noFocusRing
                                         {...FOCUSABLE}
                                         onSecondaryButton={() => remove(i)}
-                                        onSecondaryActionDescription="Delete"
+                                        onSecondaryActionDescription={t('common.delete')}
                                         onOptionsButton={dictionaryEnabled ? () => toggleSaved(i) : undefined}
-                                        onOptionsActionDescription={dictionaryEnabled ? (savedSet.has(dictKey(e)) ? 'Remove from dictionary' : 'Save to dictionary') : undefined}
+                                        onOptionsActionDescription={dictionaryEnabled ? (savedSet.has(dictKey(e)) ? t('cache.removeFromDict') : t('cache.saveToDict')) : undefined}
                                     >
                                         <div className="dt-lines-pair"><span>{cacheLangFlag(e.sourceLang)}</span><BsChevronRight size={8} /><span>{cacheLangFlag(e.targetLang)}</span></div>
                                         <div className="dt-lines-text"><div lang={e.sourceLang}>{e.source}</div><div lang={e.targetLang}>{e.translation}</div></div>

@@ -13,6 +13,7 @@ import { ButtonsPage } from "./ButtonsPage";
 import { LookPage } from "./LookPage";
 import { LookPreview, PreviewSpot, ZOOMS } from "./LookPreview";
 import { MorePage } from "./MorePage";
+import { t } from "../i18n";
 
 export const SETTINGS_ROUTE = '/decky-translator';
 
@@ -40,10 +41,10 @@ const CSS = `
 `;
 
 const PAGES: { id: string; name: string; icon: ReactNode }[] = [
-    { id: 'engines', name: 'Engines', icon: <BsCpu size={16} /> },
-    { id: 'buttons', name: 'Buttons', icon: <BsController size={16} /> },
-    { id: 'look', name: 'Look', icon: <BsFonts size={16} /> },
-    { id: 'more', name: 'Other', icon: <BsThreeDots size={16} /> },
+    { id: 'engines', name: t('nav.engines'), icon: <BsCpu size={16} /> },
+    { id: 'buttons', name: t('nav.buttons'), icon: <BsController size={16} /> },
+    { id: 'look', name: t('nav.look'), icon: <BsFonts size={16} /> },
+    { id: 'more', name: t('nav.other'), icon: <BsThreeDots size={16} /> },
 ];
 
 export const SettingsPage: VFC<{ logic: GameTranslatorLogic }> = ({ logic }) => {

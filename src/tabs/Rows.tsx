@@ -5,6 +5,7 @@ import { CSSProperties, ReactNode, RefObject, VFC, useRef, useState } from "reac
 import { BsCaretLeftFill, BsCaretRightFill, BsChevronDown, BsChevronRight, BsXLg } from "react-icons/bs";
 import { Settings, useSettings } from "../SettingsContext";
 import { KEY_TEXT } from "../StatusTab";
+import { t } from "../i18n";
 
 // The typings of Focusable leave these two out. The first takes the focus without a press of A doing anything.
 export const FOCUSABLE: {} = { focusable: true };
@@ -152,7 +153,7 @@ export const DownloadRing: VFC<{ size: number; progress?: number }> = ({ size, p
 
 // The tab of a mode in that mode's colour, whatever mode is on.
 export const ModeChip: VFC<{ live?: boolean }> = ({ live }) => (
-    <span className={`dt-chip ${live ? 'dt-live-chip' : ''}`}>{live ? 'Live' : 'Screenshot'}</span>
+    <span className={`dt-chip ${live ? 'dt-live-chip' : ''}`}>{live ? t('mode.live') : t('mode.screenshot')}</span>
 );
 
 export const Group: VFC<{ title?: ReactNode; top?: ReactNode; children: ReactNode }> = ({ title, top, children }) => (
@@ -173,7 +174,7 @@ export const Part: VFC<{ look?: 'live' | 'best'; tab: ReactNode; children: React
 
 // The rows of a page that only work in one mode, in the colour of that mode.
 export const ModePart: VFC<{ live?: boolean; children: ReactNode }> = ({ live, children }) => (
-    <Part look={live ? 'live' : undefined} tab={live ? 'Live' : 'Screenshot'}>{children}</Part>
+    <Part look={live ? 'live' : undefined} tab={live ? t('mode.live') : t('mode.screenshot')}>{children}</Part>
 );
 
 type Tone = 'warn' | 'bad';
@@ -293,14 +294,14 @@ const useEditing = <T,>(value: T, onChange: (value: T) => void, move: (by: 1 | -
     const editing = before !== null;
     const handlers = {
         onActivate: () => setBefore(editing ? null : value),
-        onOKActionDescription: editing ? 'Done' : 'Change',
+        onOKActionDescription: editing ? t('common.done') : t('common.change'),
         onCancelButton: () => {
             if (!editing) return false;
             if (before !== value) onChange(before);
             setBefore(null);
             return true;
         },
-        onCancelActionDescription: editing ? 'Cancel' : undefined,
+        onCancelActionDescription: editing ? t('common.cancel') : undefined,
         onGamepadBlur: () => setBefore(null),
         onGamepadDirection: (e: GamepadEvent) => {
             const { button } = e.detail;
@@ -388,7 +389,12 @@ export const ChoiceRow: VFC<RowProps & { choices: { label: string; data: any }[]
 };
 
 // A pad can be touched or pressed down, and the two are different buttons.
-const PAD_TEXT: Record<string, string> = { LEFT_PAD_TOUCH: 'L pad touch', RIGHT_PAD_TOUCH: 'R pad touch', LEFT_PAD_CLICK: 'L pad click', RIGHT_PAD_CLICK: 'R pad click' };
+const PAD_TEXT: Record<string, string> = {
+    LEFT_PAD_TOUCH: t('pad.leftTouch'),
+    RIGHT_PAD_TOUCH: t('pad.rightTouch'),
+    LEFT_PAD_CLICK: t('pad.leftClick'),
+    RIGHT_PAD_CLICK: t('pad.rightClick'),
+};
 export const keyName = (name: string): string => PAD_TEXT[name] ?? KEY_TEXT[name] ?? name;
 
 const PadWord: VFC<{ text: string }> = ({ text }) => {
@@ -396,7 +402,7 @@ const PadWord: VFC<{ text: string }> = ({ text }) => {
     return how ? <>{how[1]} <em>{how[2]}</em></> : <>{text}</>;
 };
 
-export const KeyCaps: VFC<{ names: string[]; off?: boolean }> = ({ names, off }) => names.length === 0 ? <span>None</span> : (
+export const KeyCaps: VFC<{ names: string[]; off?: boolean }> = ({ names, off }) => names.length === 0 ? <span>{t('common.none')}</span> : (
     <div className={`dt-key ${off ? 'dt-disabled' : ''}`}>
         {names.map((name, i) => <span key={name}>{i > 0 && <i>+</i>}<PadWord text={keyName(name)} /></span>)}
     </div>
@@ -406,13 +412,13 @@ export const KeyRow: VFC<RowProps & { names: string[]; onActivate: () => void; o
     const row = useRef<HTMLDivElement>(null);
     return (
         <Focusable className="dt-pair" flow-children="horizontal">
-            <Focusable ref={row} className="dt-row" focusClassName="dt-focus" noFocusRing onActivate={onActivate} onOKActionDescription="Change">
+            <Focusable ref={row} className="dt-row" focusClassName="dt-focus" noFocusRing onActivate={onActivate} onOKActionDescription={t('common.change')}>
                 <Label {...text} />
                 <div className="dt-value"><KeyCaps names={names} /></div>
             </Focusable>
             {onClear && names.length > 0 && (
                 // The cross goes away with the button, so the focus moves off it first.
-                <Focusable className="dt-clear" focusClassName="dt-focus" noFocusRing onActivate={() => { row.current?.focus(); onClear(); }} onOKActionDescription="Clear">
+                <Focusable className="dt-clear" focusClassName="dt-focus" noFocusRing onActivate={() => { row.current?.focus(); onClear(); }} onOKActionDescription={t('common.clear')}>
                     <BsXLg size={11} />
                 </Focusable>
             )}

@@ -11,6 +11,7 @@ import { MIN_LABEL_OPACITY } from "../LabelLook";
 import { ModeChip } from "./Rows";
 import { asksShorter } from "./engines";
 import { FRAME_URLS, PreviewFrame, frameText } from "./previewText";
+import { t } from "../i18n";
 
 // Every frame is a whole 1280 x 800 screen, so the overlay draws it at the size it has in a game.
 const FRAME = { width: 1280, height: 800 };
@@ -173,14 +174,14 @@ export const LookPreview: VFC<{ settings: Settings; live: boolean; spot: Preview
                     )}
                     {!both && !wholeEdge && <div className="dt-pv-tab"><ModeChip live={live} /></div>}
                     {!both && <div className="dt-pv-zoom">{zoom}×</div>}
-                    {both && <div className={`dt-pv-half ${shorter ? 'dt-dim' : ''}`}><span>Full translation</span></div>}
-                    {both && <div className={`dt-pv-half ${shorter ? '' : 'dt-dim'}`}><span>Shorter one</span></div>}
+                    {both && <div className={`dt-pv-half ${shorter ? 'dt-dim' : ''}`}><span>{t('look.pv.fullTr')}</span></div>}
+                    {both && <div className={`dt-pv-half ${shorter ? '' : 'dt-dim'}`}><span>{t('look.pv.shorter')}</span></div>}
                 </div>
                 {/* L1, R1 and X reach the page from any row, and a tap works here too. */}
                 {!both && <div className="dt-pv-keys">
-                    <span className={zoom === ZOOMS[0] ? 'dt-off-key' : ''} onClick={() => step(-1)}><b>L1</b>Smaller</span>
-                    <span className={zoom === ZOOMS[ZOOMS.length - 1] ? 'dt-off-key' : ''} onClick={() => step(1)}><b>R1</b>Bigger</span>
-                    {onMode && <span className="dt-pv-mode" onClick={onMode}><b>X</b>Preview for {live ? 'Screenshot' : 'Live'} mode</span>}
+                    <span className={zoom === ZOOMS[0] ? 'dt-off-key' : ''} onClick={() => step(-1)}><b>L1</b>{t('look.pv.smaller')}</span>
+                    <span className={zoom === ZOOMS[ZOOMS.length - 1] ? 'dt-off-key' : ''} onClick={() => step(1)}><b>R1</b>{t('look.pv.bigger')}</span>
+                    {onMode && <span className="dt-pv-mode" onClick={onMode}><b>X</b>{t('look.pv.previewFor', { mode: live ? t('mode.screenshot') : t('mode.live') })}</span>}
                 </div>}
             </div>
         </div>

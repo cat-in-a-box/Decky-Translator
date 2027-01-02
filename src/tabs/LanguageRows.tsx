@@ -6,6 +6,7 @@ import { useSettings } from "../SettingsContext";
 import { SelectRow } from "./Rows";
 import { ocrEngine, translatesItself } from "./engines";
 import { languageOptions } from "./cacheFormat";
+import { t } from "../i18n";
 
 // Languages RapidOCR able to work with
 const rapidocrLanguages = new Set([
@@ -57,9 +58,9 @@ const useLanguageSwap = (): (() => void) | undefined => {
         updateSetting('targetLanguage', from, 'Output language');
     };
 };
-const SWAP_NAME = 'Switch languages';
+const SWAP_NAME = t('lang.swap');
 
-const languageName = (code: string) => languageOptions.find(l => l.data === code)?.label ?? 'Choose';
+const languageName = (code: string) => languageOptions.find(l => l.data === code)?.label ?? t('common.choose');
 const locked = (code: string) => <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}><HiLockClosed size={12} />{languageName(code)}</span>;
 
 export type EngineLine = { name: string; ready: boolean | null; locked?: boolean };
@@ -77,8 +78,8 @@ export const FromLanguageRow: VFC<{ plain?: boolean; engine?: EngineLine }> = ({
     const chosen = settings.inputLanguage !== '';
     return (
         <SelectRow
-            label="From"
-            hint={plain ? engine && <Engine {...engine} /> : sugoi ? 'Fixed by Sugoi' : !chosen && exact ? 'This engine has no auto-detect' : 'Language of the game'}
+            label={t('lang.from')}
+            hint={plain ? engine && <Engine {...engine} /> : sugoi ? t('lang.fixedBySugoi') : !chosen && exact ? t('lang.noAutoDetect') : t('lang.gameLanguage')}
             value={sugoi ? locked('ja') : languageName(settings.inputLanguage)}
             valueTone={chosen ? undefined : 'warn'}
             choices={languageOptions.filter(l => !l.targetOnly && !(exact && l.data === 'auto') && !(rapidocr && !rapidocrLanguages.has(l.data)))}
@@ -97,7 +98,7 @@ export const ToLanguageRow: VFC<{ engine: EngineLine }> = ({ engine }) => {
     const swap = useLanguageSwap();
     return (
         <SelectRow
-            label="To"
+            label={t('lang.to')}
             hint={<Engine {...engine} />}
             value={sugoi ? locked('en') : languageName(settings.targetLanguage)}
             valueTone={settings.targetLanguage === '' ? 'warn' : undefined}

@@ -4,6 +4,7 @@ import { Fragment, ReactNode, VFC, useEffect, useLayoutEffect, useRef, useState 
 import { BsExclamationTriangleFill, BsEyeSlashFill, BsTranslate, BsXLg } from "react-icons/bs";
 import { CompositionRequest, UIComposition } from "./UIComposition";
 import type { ProgressInfo } from "./Input";
+import { t } from "./i18n";
 
 // Button names per action, empty when nothing is bound to it.
 export type ControlKeys = { toggle: string[]; retry: string[]; close: string[]; closeNeedsHold: boolean };
@@ -105,8 +106,8 @@ const EDGE = FRAME_ROUND + 12;
 // How long a step may take cannot be known, so its fill slows down on the way and waits for the next step.
 const STEP_MS = 5000;
 const DONE_MS = 260;
-export const RECOGNIZING = 'Recognizing';
-export const TRANSLATING = 'Translating';
+export const RECOGNIZING = t('status.recognizing');
+export const TRANSLATING = t('status.translating');
 const HEIGHT = 20;
 // Width of the concave corner on each side, where the tab grows out of the screen edge.
 const WING = 7;
@@ -124,7 +125,7 @@ export const KEY_TEXT: Record<string, string> = {
 const hint = (names: string[], verb: string, { hold = false, lit = false } = {}): ReactNode =>
     names.length > 0 && (
         <span key={verb} className={lit ? 'dt-tab-hint dt-tab-lit' : 'dt-tab-hint'}>
-            {hold && <span className="dt-tab-hold">hold</span>}
+            {hold && <span className="dt-tab-hold">{t('status.hold')}</span>}
             <span className="dt-tab-key">
                 {names.map((name, i) => <Fragment key={name}>{i > 0 && <span className="dt-tab-plus">+</span>}{KEY_TEXT[name] ?? name}</Fragment>)}
             </span>
@@ -345,7 +346,7 @@ const darkPart = (status: TabStatus | null): number =>
     status?.kind !== 'busy' ? 0 : status.text === RECOGNIZING ? 0.4 : 0.06;
 
 // These words follow each other within seconds, so they share one width and the tab keeps its size.
-const STEADY_WORDS = [RECOGNIZING, TRANSLATING, 'Translated', 'Original'];
+const STEADY_WORDS = [RECOGNIZING, TRANSLATING, t('status.translated'), t('status.original')];
 const steady = (word: string): ReactNode => (
     <span className="dt-tab-steady">
         {STEADY_WORDS.map(w => <span key={w} style={{ visibility: w === word ? undefined : 'hidden' }}>{w}</span>)}
@@ -357,18 +358,18 @@ const tabContent = (status: TabStatus): ReactNode => {
         case 'busy':
             return <>{logoRoom}{STEADY_WORDS.includes(status.text) ? steady(status.text) : status.text}</>;
         case 'picking':
-            return <>{logoRoom}{status.live && status.frozen ? 'Paused' : 'Pick words'}</>;
+            return <>{logoRoom}{status.live && status.frozen ? t('status.paused') : t('status.pickWords')}</>;
         case 'error':
             return <><BsExclamationTriangleFill size={11} /><span className="dt-tab-text">{status.text}</span></>;
         case 'translated':
-            return <>{logoRoom}{steady('Translated')}</>;
+            return <>{logoRoom}{steady(t('status.translated'))}</>;
         case 'original':
-            return <>{logoRoom}{steady('Original')}</>;
+            return <>{logoRoom}{steady(t('status.original'))}</>;
         case 'live-starting':
-            return <>{logoRoom}Starting Live</>;
+            return <>{logoRoom}{t('status.startingLive')}</>;
         case 'live':
         case 'live-original':
-            return <>{logoRoom}Live</>;
+            return <>{logoRoom}{t('status.live')}</>;
     }
 };
 
@@ -381,13 +382,13 @@ const hintsOf = (status: TabStatus | null, keys: ControlKeys, held: HeldButton):
     const all = (): ReactNode[] => {
         switch (status?.kind) {
             case 'translated':
-                return [toggle('Original'), hint(keys.retry, 'Retry'), close('Close')];
+                return [toggle(t('status.original')), hint(keys.retry, t('status.retry')), close(t('status.close'))];
             case 'original':
-                return [toggle('Show'), hint(keys.retry, 'Retry'), close('Close')];
+                return [toggle(t('status.show')), hint(keys.retry, t('status.retry')), close(t('status.close'))];
             case 'live':
-                return [toggle('Original'), close('Stop')];
+                return [toggle(t('status.original')), close(t('status.stop'))];
             case 'live-original':
-                return [toggle('Show'), close('Stop')];
+                return [toggle(t('status.show')), close(t('status.stop'))];
         }
         return [];
     };
@@ -622,10 +623,10 @@ export const StatusTab: VFC<{
     const inLive = isLive(status);
     const view = ((): TabView | null => {
         if (holding && !inLive && !hold.forDismiss) {
-            return { kind: 'translate-hold', key: 'translate-hold', look: 'blue', content: <><BsTranslate size={12} />Hold to translate</> };
+            return { kind: 'translate-hold', key: 'translate-hold', look: 'blue', content: <><BsTranslate size={12} />{t('status.holdToTranslate')}</> };
         }
         if (holding) {
-            return { kind: 'close-hold', key: 'close-hold', look: holdLook(status), content: <><BsXLg size={9} />{inLive ? 'Hold to stop' : 'Hold to close'}</> };
+            return { kind: 'close-hold', key: 'close-hold', look: holdLook(status), content: <><BsXLg size={9} />{inLive ? t('status.holdToStop') : t('status.holdToClose')}</> };
         }
         if (!status) return null;
         const kind = tabKind(status);

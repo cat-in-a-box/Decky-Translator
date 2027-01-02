@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { call, toaster } from "@decky/api";
 import { Settings } from "../SettingsContext";
 import { logger } from "../Logger";
+import { isZhTW, t } from "../i18n";
 
 // @ts-ignore
 import ocrspaceLogo from "../../assets/ocrspace-logo.png";
@@ -32,11 +33,11 @@ export interface Engine {
 }
 
 export const OCR_ENGINES: Engine[] = [
-    { id: 'chromescreenai', name: 'Chrome Screen AI', logo: chromeLogo, facts: 'Text reader from the Chrome browser, great for most games', quality: 3, speed: 2, recommended: true },
-    { id: 'googlecloud', name: 'Google Cloud', logo: googlecloudLogo, facts: 'Fast and accurate, even with fancy fonts', quality: 3, speed: 3, recommended: true },
-    { id: 'gemini_vision', name: 'Gemini Vision', logo: geminiLogo, facts: 'AI that reads and translates in one go, but slowly', quality: 3, speed: 1 },
-    { id: 'ocrspace', name: 'OCR.space', logo: ocrspaceLogo, facts: 'Free, based in Europe, for light use: 500 screens a day', quality: 2, speed: 3 },
-    { id: 'rapidocr', name: 'RapidOCR', logo: steamdeckLogo, facts: 'Open-source reader, can be fine-tuned', quality: 1, speed: 1 },
+    { id: 'chromescreenai', name: 'Chrome Screen AI', logo: chromeLogo, facts: t('engine.ocr.chromescreenai.facts'), quality: 3, speed: 2, recommended: true },
+    { id: 'googlecloud', name: 'Google Cloud', logo: googlecloudLogo, facts: t('engine.ocr.googlecloud.facts'), quality: 3, speed: 3, recommended: true },
+    { id: 'gemini_vision', name: 'Gemini Vision', logo: geminiLogo, facts: t('engine.ocr.gemini_vision.facts'), quality: 3, speed: 1 },
+    { id: 'ocrspace', name: 'OCR.space', logo: ocrspaceLogo, facts: t('engine.ocr.ocrspace.facts'), quality: 2, speed: 3 },
+    { id: 'rapidocr', name: 'RapidOCR', logo: steamdeckLogo, facts: t('engine.ocr.rapidocr.facts'), quality: 1, speed: 1 },
 ];
 // Live reads with this engine only, so the one picked for Screenshot stays in the settings and comes back after Live.
 export const LIVE_OCR_ENGINE = 'chromescreenai';
@@ -45,10 +46,10 @@ const ocrId = (s: Settings): string => liveOn(s) ? LIVE_OCR_ENGINE : s.ocrProvid
 
 // Both offline models are one provider in the settings, while here each is an engine of its own.
 export const TRANSLATION_ENGINES: Engine[] = [
-    { id: 'googlecloud', name: 'Google Cloud', logo: googlecloudLogo, facts: 'Like Google Translate, but faster and more accurate', quality: 3, speed: 3 },
-    { id: 'freegoogle', name: 'Google Translate', logo: googletranslateLogo, facts: 'The one everybody knows, free and ready to use', quality: 2, speed: 3 },
-    { id: 'sugoi', name: 'Sugoi V4', logo: steamdeckLogo, facts: 'Only Japanese to English, trained on games and visual novels', quality: 2, speed: 2, tag: 'experimental' },
-    { id: 'nllb', name: 'NLLB-200', logo: steamdeckLogo, facts: 'Model from Meta, you choose the game language yourself', quality: 1, speed: 1, tag: 'experimental' },
+    { id: 'googlecloud', name: 'Google Cloud', logo: googlecloudLogo, facts: t('engine.tr.googlecloud.facts'), quality: 3, speed: 3 },
+    { id: 'freegoogle', name: 'Google Translate', logo: googletranslateLogo, facts: t('engine.tr.freegoogle.facts'), quality: 2, speed: 3 },
+    { id: 'sugoi', name: 'Sugoi V4', logo: steamdeckLogo, facts: t('engine.tr.sugoi.facts'), quality: 2, speed: 2, tag: t('engine.tag.experimental') },
+    { id: 'nllb', name: 'NLLB-200', logo: steamdeckLogo, facts: t('engine.tr.nllb.facts'), quality: 1, speed: 1, tag: t('engine.tag.experimental') },
 ];
 
 export const ocrEngine = (s: Settings): Engine => OCR_ENGINES.find(e => e.id === ocrId(s)) ?? OCR_ENGINES[0];
@@ -99,11 +100,11 @@ export const sizeToDownload = (id: string, { provider }: EngineStatus): string |
 export const engineProblem = (s: Settings, status: EngineStatus, kind: 'ocr' | 'translation'): string | null => {
     const reach = status.reach?.[kind];
     if (reach && !reach.ok && reach.provider === (kind === 'ocr' ? ocrId(s) : s.translationProvider)) {
-        return `Not reachable: ${reach.reason || 'no answer'}`;
+        return t('engine.notReachable', { reason: reach.reason || t('engine.noAnswer') });
     }
     const usage = kind === 'ocr' && ocrId(s) === 'ocrspace' ? status.provider?.ocr_usage : null;
-    if (usage?.rate_remaining === 0 && usage.rate_reset_seconds > 0) return `Limit reached, resets in ${Math.ceil(usage.rate_reset_seconds / 60)} min`;
-    return usage?.remaining === 0 ? 'No requests left for today' : null;
+    if (usage?.rate_remaining === 0 && usage.rate_reset_seconds > 0) return t('engine.limitReached', { min: Math.ceil(usage.rate_reset_seconds / 60) });
+    return usage?.remaining === 0 ? t('engine.noRequestsToday') : null;
 };
 
 const engineId = (s: Settings, kind: 'ocr' | 'translation'): string => kind === 'ocr' || translatesItself(s) ? ocrId(s) : translationEngineId(s);
@@ -190,20 +191,20 @@ function formatBytes(bytes: number): string {
 function formatBuildDate(iso: string, month: 'long' | 'short' = 'long'): string {
     const parts = (iso || "").split("-").map(Number);
     if (parts.length !== 3 || parts.some(n => !n)) return iso || "";
-    return new Date(parts[0], parts[1] - 1, parts[2]).toLocaleDateString(undefined, { day: "numeric", month, year: "numeric" });
+    return new Date(parts[0], parts[1] - 1, parts[2]).toLocaleDateString(isZhTW() ? 'zh-TW' : undefined, { day: "numeric", month, year: "numeric" });
 }
 
 function formatCheckDay(seconds: number): string {
     const day = new Date(seconds * 1000).toDateString();
     const yesterday = new Date();
     yesterday.setDate(yesterday.getDate() - 1);
-    if (day === new Date().toDateString()) return 'checked today';
-    return day === yesterday.toDateString() ? 'checked yesterday' : `checked on ${new Date(seconds * 1000).toLocaleDateString(undefined, { day: "numeric", month: "long" })}`;
+    if (day === new Date().toDateString()) return t('engine.checkedToday');
+    return day === yesterday.toDateString() ? t('engine.checkedYesterday') : t('engine.checkedOn', { date: new Date(seconds * 1000).toLocaleDateString(isZhTW() ? 'zh-TW' : undefined, { day: "numeric", month: "long" }) });
 }
 
 // Only Chrome Screen AI counts the bytes, the others just show the full size.
 function withLoaded(status: any, total: string): string {
-    return status.downloading && status.downloaded_bytes ? `${Math.round(status.downloaded_bytes / (1024 * 1024))} of ${total}` : total;
+    return status.downloading && status.downloaded_bytes ? t('engine.ofTotal', { loaded: Math.round(status.downloaded_bytes / (1024 * 1024)), total }) : total;
 }
 
 function formatApproxSize(mb: number): string {
@@ -220,19 +221,19 @@ interface ModelUpdate {
 }
 
 const CANCELLED = 'Download cancelled';
-const OFFLINE = 'No connection to Google';
+const OFFLINE = t('engine.noGoogleConn');
 
 function describeUpdate(status: any): ModelUpdate {
     const { installed_version: old, latest_version: latest, updating } = status;
     const versions = !!old && !!latest && latest.localeCompare(old, 'en', { numeric: true }) > 0;
     const total = (updating && status.total_bytes) || status.update_size;
-    const reason = status.error_offline ? OFFLINE : 'The update failed';
+    const reason = status.error_offline ? OFFLINE : t('engine.updateFailed');
     return {
         from: versions ? old : formatBuildDate(status.installed_build_date, 'short'),
-        to: versions ? latest : formatBuildDate(status.latest_build_date, 'short') || 'a newer build',
+        to: versions ? latest : formatBuildDate(status.latest_build_date, 'short') || t('engine.newerBuild'),
         size: total ? withLoaded(status, formatBytes(total)) : '',
         running: !!updating,
-        problem: !updating && status.error && status.error !== CANCELLED ? `${reason}, ${versions ? old : 'the old build'} still works` : null,
+        problem: !updating && status.error && status.error !== CANCELLED ? t('engine.stillWorks', { reason, build: versions ? old : t('engine.oldBuild') }) : null,
     };
 }
 
@@ -313,8 +314,8 @@ export function useModelDownload(id: string): ModelDownload | null {
         // One line has room for the first sentence only.
         error: status.downloading || !status.error || status.error === CANCELLED ? null : status.error_offline ? OFFLINE : status.error.split('. ')[0],
         size: withLoaded(status, status.total_bytes ? formatBytes(status.total_bytes) : formatApproxSize(status.approx_size_mb || calls.approxMb)),
-        installed: ['Installed', onDisk, formatBuildDate(status.installed_build_date)].filter(Boolean).join(', '),
-        newest: !update && status.update_checked_at ? ['Newest version', formatCheckDay(status.update_checked_at), onDisk].filter(Boolean).join(', ') : null,
+        installed: [t('engine.installed'), onDisk, formatBuildDate(status.installed_build_date)].filter(Boolean).join(', '),
+        newest: !update && status.update_checked_at ? [t('engine.newestVersion'), formatCheckDay(status.update_checked_at), onDisk].filter(Boolean).join(', ') : null,
         update: update ? describeUpdate(status) : null,
         start: async () => {
             await call(calls.clearError);
@@ -326,7 +327,7 @@ export function useModelDownload(id: string): ModelDownload | null {
             await call(calls.clearError);
             const res = await call<[], any>(calls.update ?? '');
             if (res?.ok) setStatus((prev: any) => ({ ...prev, ...busy, updating: true }));
-            else toaster.toast({ title: "Update not started", body: res?.error || "Unknown error", duration: 3000 });
+            else toaster.toast({ title: t('engine.updateNotStarted'), body: res?.error || t('common.unknownError'), duration: 3000 });
         },
     };
 }

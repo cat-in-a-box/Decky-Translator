@@ -15,6 +15,7 @@ import {
     HiBookOpen, HiMagnifyingGlass, HiBarsArrowDown, HiEllipsisHorizontal, HiPlay, HiChevronDown,
 } from "react-icons/hi2";
 import { cacheProviderLabel } from "./cacheFormat";
+import { isZhTW, t } from "../i18n";
 
 const DICT_ENTRY_LIMIT = 50000;
 const DICT_PAGE_SIZE = 100;
@@ -43,7 +44,7 @@ type SortMode = "newest" | "alpha" | "game";
 type Direction = "fwd" | "rev" | "mixed";
 type ReviewScope = "due" | "all" | "game";
 
-const SORT_LABEL: Record<SortMode, string> = { newest: "Newest", alpha: "A-Z", game: "By game" };
+const SORT_LABEL: Record<SortMode, string> = { newest: t('dict.sort.newest'), alpha: t('dict.sort.alpha'), game: t('dict.sort.game') };
 
 const dictKey = (e: Entry) => `${e.sourceLang}|${e.targetLang}|${e.source}`;
 const flat = (s: string) => (s || "").replace(/\s+/g, " ").trim();
@@ -58,13 +59,13 @@ const isDue = (e: Entry, eod: number) => !isLearned(e) && (e.dueAt ?? 0) <= eod;
 const relativeDate = (ts: number) => {
     if (!ts) return "";
     const days = Math.floor((Date.now() / 1000 - ts) / 86400);
-    if (days <= 0) return "today";
-    if (days === 1) return "yesterday";
-    if (days < 30) return `${days} d ago`;
-    return new Date(ts * 1000).toLocaleDateString([], { day: "numeric", month: "short" });
+    if (days <= 0) return t('dict.today');
+    if (days === 1) return t('dict.yesterday');
+    if (days < 30) return t('dict.daysAgo', { days });
+    return new Date(ts * 1000).toLocaleDateString(isZhTW() ? 'zh-TW' : [], { day: "numeric", month: "short" });
 };
 const fullDate = (ts: number) => ts
-    ? new Date(ts * 1000).toLocaleString([], { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })
+    ? new Date(ts * 1000).toLocaleString(isZhTW() ? 'zh-TW' : [], { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })
     : "";
 
 const highlightWord = (context: string, word: string): ReactNode => {
@@ -114,14 +115,14 @@ const EntryEditorModal: VFC<{ entry: Entry; onSave: (translation: string, note: 
     return (
         <ModalRoot onCancel={closeModal} onEscKeypress={closeModal}>
             <div style={{ padding: "20px", minWidth: "420px" }}>
-                <h2 style={{ marginBottom: "12px" }}>Edit entry</h2>
-                <div style={{ fontSize: "11px", color: "rgba(255,255,255,0.45)", marginBottom: "2px" }}>Original</div>
+                <h2 style={{ marginBottom: "12px" }}>{t('dict.editEntry')}</h2>
+                <div style={{ fontSize: "11px", color: "rgba(255,255,255,0.45)", marginBottom: "2px" }}>{t('dict.original')}</div>
                 <div style={{ fontSize: "15px", color: "#fff", marginBottom: "12px" }}>{entry.source}</div>
-                <TextField label="Translation" value={translation} bShowClearAction={true} onChange={(e) => setTranslation(e.target.value)} />
-                <TextField label="Note" value={note} bShowClearAction={true} onChange={(e) => setNote(e.target.value)} />
+                <TextField label={t('dict.translation')} value={translation} bShowClearAction={true} onChange={(e) => setTranslation(e.target.value)} />
+                <TextField label={t('dict.note')} value={note} bShowClearAction={true} onChange={(e) => setNote(e.target.value)} />
                 <Focusable style={{ display: "flex", gap: "10px", marginTop: "20px", justifyContent: "flex-end" }}>
-                    <DialogButton onClick={closeModal}>Cancel</DialogButton>
-                    <DialogButton onClick={() => { onSave(translation.trim(), note.trim()); closeModal?.(); }}>Save</DialogButton>
+                    <DialogButton onClick={closeModal}>{t('common.cancel')}</DialogButton>
+                    <DialogButton onClick={() => { onSave(translation.trim(), note.trim()); closeModal?.(); }}>{t('common.save')}</DialogButton>
                 </Focusable>
             </div>
         </ModalRoot>
@@ -137,10 +138,10 @@ const ExportModal: VFC<{ gameId: number; gameName: string; closeModal?: () => vo
         try {
             const res: any = await call<[string, number], any>('export_dictionary', fmt, onlyGame ? gameId : 0);
             if (res?.success) {
-                toaster.toast({ title: `Exported ${res.count} words`, body: res.path, duration: 6000 });
+                toaster.toast({ title: t('dict.exportedTitle', { count: res.count }), body: res.path, duration: 6000 });
                 closeModal?.();
             } else {
-                toaster.toast({ title: "Export failed", body: res?.error || "Unknown error", duration: 4000 });
+                toaster.toast({ title: t('dict.exportFailed'), body: res?.error || t('common.unknownError'), duration: 4000 });
             }
         } finally {
             setBusy(false);
@@ -150,25 +151,25 @@ const ExportModal: VFC<{ gameId: number; gameName: string; closeModal?: () => vo
     return (
         <ModalRoot onCancel={closeModal} onEscKeypress={closeModal}>
             <div style={{ padding: "20px", minWidth: "420px" }}>
-                <h2 style={{ marginBottom: "12px" }}>Export dictionary</h2>
+                <h2 style={{ marginBottom: "12px" }}>{t('dict.exportTitle')}</h2>
                 <Focusable style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
                     <DialogButton onClick={() => run("anki")} style={rowStyle}>
                         <span style={{ fontSize: "14px" }}>Anki (TSV)</span>
-                        <span style={{ fontSize: "11px", opacity: 0.6 }}>front, back, context, tags. Import as the Basic note type</span>
+                        <span style={{ fontSize: "11px", opacity: 0.6 }}>{t('dict.ankiDesc')}</span>
                     </DialogButton>
                     <DialogButton onClick={() => run("csv")} style={rowStyle}>
                         <span style={{ fontSize: "14px" }}>CSV</span>
-                        <span style={{ fontSize: "11px", opacity: 0.6 }}>All columns, UTF-8, for spreadsheets</span>
+                        <span style={{ fontSize: "11px", opacity: 0.6 }}>{t('dict.csvDesc')}</span>
                     </DialogButton>
                 </Focusable>
                 {gameId > 0 && (
                     <Focusable style={{ display: "flex", gap: "6px", marginTop: "12px", alignItems: "center" }}>
-                        <span style={{ fontSize: "11px", color: "rgba(255,255,255,0.45)", marginRight: "4px" }}>Scope</span>
-                        <Chip label="All words" active={!onlyGame} onActivate={() => setOnlyGame(false)} />
-                        <Chip label={`Only ${gameName}`} active={onlyGame} onActivate={() => setOnlyGame(true)} />
+                        <span style={{ fontSize: "11px", color: "rgba(255,255,255,0.45)", marginRight: "4px" }}>{t('dict.scope')}</span>
+                        <Chip label={t('dict.allWords')} active={!onlyGame} onActivate={() => setOnlyGame(false)} />
+                        <Chip label={t('dict.onlyGame', { name: gameName })} active={onlyGame} onActivate={() => setOnlyGame(true)} />
                     </Focusable>
                 )}
-                <div style={{ fontSize: "11px", color: "rgba(255,255,255,0.45)", marginTop: "12px" }}>Saved to Documents / Decky Translator on the Deck.</div>
+                <div style={{ fontSize: "11px", color: "rgba(255,255,255,0.45)", marginTop: "12px" }}>{t('dict.savedPath')}</div>
             </div>
         </ModalRoot>
     );
@@ -294,13 +295,13 @@ export const DictionaryModal: VFC<{ closeModal?: () => void }> = ({ closeModal }
     };
 
     const failed = (what: string): void => {
-        toaster.toast({ title: `Couldn't ${what}`, body: "The dictionary didn't respond. Try again.", duration: 3000 });
+        toaster.toast({ title: t('dict.couldnt', { what }), body: t('dict.didntRespond'), duration: 3000 });
     };
 
     const removeEntry = async (e: Entry) => {
         const res: any = await call<[string, string, string], any>('remove_dictionary_entry', e.sourceLang, e.targetLang, e.source).catch(() => null);
         if (!res?.success) {
-            failed("delete the word");
+            failed(t('dict.act.delete'));
             return;
         }
         setEntries(prev => prev ? prev.filter(x => dictKey(x) !== dictKey(e)) : prev);
@@ -314,7 +315,7 @@ export const DictionaryModal: VFC<{ closeModal?: () => void }> = ({ closeModal }
                 onSave={async (translation, note) => {
                     const res: any = await call<[string, string, string, string, string], any>('update_dictionary_entry', e.sourceLang, e.targetLang, e.source, translation, note).catch(() => null);
                     if (!res?.success) {
-                        failed("save the edit");
+                        failed(t('dict.act.saveEdit'));
                         return;
                     }
                     patchEntry(dictKey(e), { translation: translation || e.translation, note });
@@ -327,7 +328,7 @@ export const DictionaryModal: VFC<{ closeModal?: () => void }> = ({ closeModal }
         const learned = !isLearned(e);
         const res: any = await call<[string, string, string, boolean], any>('set_dictionary_learned', e.sourceLang, e.targetLang, e.source, learned).catch(() => null);
         if (!res?.success) {
-            failed(learned ? "mark it learned" : "move it back");
+            failed(learned ? t('dict.act.markLearned') : t('dict.act.moveBack'));
             return;
         }
         patchEntry(dictKey(e), { box: learned ? LEARNED_BOX : 0, dueAt: learned ? null : Math.floor(Date.now() / 1000) });
@@ -337,9 +338,9 @@ export const DictionaryModal: VFC<{ closeModal?: () => void }> = ({ closeModal }
     const openRowMenu = (e: Entry, ev: any) => {
         showContextMenu(
             <Menu label={flat(e.source)}>
-                <MenuItem onSelected={() => editEntry(e)}>Edit</MenuItem>
-                <MenuItem onSelected={() => toggleLearned(e)}>{isLearned(e) ? "Move back to learning" : "Mark as learned"}</MenuItem>
-                <MenuItem onSelected={() => removeEntry(e)} tone="destructive">Delete</MenuItem>
+                <MenuItem onSelected={() => editEntry(e)}>{t('common.edit')}</MenuItem>
+                <MenuItem onSelected={() => toggleLearned(e)}>{isLearned(e) ? t('dict.moveToLearning') : t('dict.markAsLearned')}</MenuItem>
+                <MenuItem onSelected={() => removeEntry(e)} tone="destructive">{t('common.delete')}</MenuItem>
             </Menu>,
             ev?.currentTarget ?? ev?.target ?? window
         );
@@ -347,8 +348,8 @@ export const DictionaryModal: VFC<{ closeModal?: () => void }> = ({ closeModal }
 
     const openGameMenu = (ev: any) => {
         showContextMenu(
-            <Menu label="Game">
-                <MenuItem onSelected={() => setGameId(0)} selected={gameId === 0}>All games</MenuItem>
+            <Menu label={t('dict.game')}>
+                <MenuItem onSelected={() => setGameId(0)} selected={gameId === 0}>{t('dict.allGames')}</MenuItem>
                 {games.map(g => (
                     <MenuItem key={g.id} onSelected={() => setGameId(g.id)} selected={gameId === g.id}>{g.name} ({g.count})</MenuItem>
                 ))}
@@ -360,9 +361,9 @@ export const DictionaryModal: VFC<{ closeModal?: () => void }> = ({ closeModal }
     const clearAll = () => {
         showModal(
             <ConfirmModal
-                strTitle="Clear dictionary?"
-                strDescription="Every saved word and all review progress will be deleted."
-                strOKButtonText="Clear"
+                strTitle={t('dict.clearTitle')}
+                strDescription={t('dict.clearDesc')}
+                strOKButtonText={t('common.clear')}
                 bDestructiveWarning={true}
                 onOK={async () => {
                     await call<[], any>('clear_dictionary');
@@ -375,9 +376,9 @@ export const DictionaryModal: VFC<{ closeModal?: () => void }> = ({ closeModal }
 
     const openMoreMenu = (ev: any) => {
         showContextMenu(
-            <Menu label="Dictionary">
-                <MenuItem onSelected={() => showModal(<ExportModal gameId={gameId} gameName={gameName} />)}>Export...</MenuItem>
-                <MenuItem onSelected={clearAll} tone="destructive">Clear all</MenuItem>
+            <Menu label={t('main.dictionary')}>
+                <MenuItem onSelected={() => showModal(<ExportModal gameId={gameId} gameName={gameName} />)}>{t('dict.exportMenu')}</MenuItem>
+                <MenuItem onSelected={clearAll} tone="destructive">{t('dict.clearAll')}</MenuItem>
             </Menu>,
             ev?.currentTarget ?? ev?.target ?? window
         );
@@ -419,7 +420,7 @@ export const DictionaryModal: VFC<{ closeModal?: () => void }> = ({ closeModal }
             pendingWrite.current = write;
             const res: any = await write;
             if (res?.success) patchEntry(dictKey(e), { box: res.box, dueAt: res.dueAt ?? null, reviews: e.reviews + 1, lapses: e.lapses + (knew ? 0 : 1) });
-            else failed("save the answer");
+            else failed(t('dict.act.saveAnswer'));
         }
         answeringRef.current = false;
         setReview(r => {
@@ -447,8 +448,8 @@ export const DictionaryModal: VFC<{ closeModal?: () => void }> = ({ closeModal }
     };
     const sample = all[0];
     const dirLabel = (d: Direction) => {
-        if (d === "mixed") return "Mixed";
-        if (!sample || multiPair) return d === "fwd" ? "Word → Meaning" : "Meaning → Word";
+        if (d === "mixed") return t('dict.mixed');
+        if (!sample || multiPair) return d === "fwd" ? t('dict.wordToMeaning') : t('dict.meaningToWord');
         return pairLabel(sample, d);
     };
 
@@ -490,7 +491,7 @@ export const DictionaryModal: VFC<{ closeModal?: () => void }> = ({ closeModal }
         return (
             <div style={{ display: "flex", flexDirection: "column", gap: "14px", padding: "4px 0" }}>
                 <div>
-                    <div style={{ fontSize: "11px", color: "rgba(255,255,255,0.45)", marginBottom: "6px" }}>Direction</div>
+                    <div style={{ fontSize: "11px", color: "rgba(255,255,255,0.45)", marginBottom: "6px" }}>{t('dict.direction')}</div>
                     <Focusable style={{ display: "flex", gap: "6px" }}>
                         {(["fwd", "rev", "mixed"] as Direction[]).map(d => (
                             <Chip key={d} label={dirLabel(d)} active={direction === d} onActivate={() => setDirection(d)} />
@@ -498,18 +499,18 @@ export const DictionaryModal: VFC<{ closeModal?: () => void }> = ({ closeModal }
                     </Focusable>
                 </div>
                 <div>
-                    <div style={{ fontSize: "11px", color: "rgba(255,255,255,0.45)", marginBottom: "6px" }}>Words</div>
+                    <div style={{ fontSize: "11px", color: "rgba(255,255,255,0.45)", marginBottom: "6px" }}>{t('dict.words')}</div>
                     <Focusable style={{ display: "flex", gap: "6px" }}>
-                        <Chip label="Due" count={dueN} active={scope === "due"} gold onActivate={() => setScope("due")} />
-                        <Chip label="All learning" count={allN} active={scope === "all"} onActivate={() => setScope("all")} />
+                        <Chip label={t('dict.due')} count={dueN} active={scope === "due"} gold onActivate={() => setScope("due")} />
+                        <Chip label={t('dict.allLearning')} count={allN} active={scope === "all"} onActivate={() => setScope("all")} />
                         {gameId > 0 && <Chip label={gameName} count={gameN} active={scope === "game"} onActivate={() => setScope("game")} />}
                     </Focusable>
                 </div>
                 <Focusable style={{ display: "flex", gap: "8px", justifyContent: "flex-end" }}>
-                    <DialogButton onClick={() => setReviewSetup(false)} style={headerBtn}>Back</DialogButton>
+                    <DialogButton onClick={() => setReviewSetup(false)} style={headerBtn}>{t('common.back')}</DialogButton>
                     {canStart
-                        ? <DialogButton onClick={startReview} style={{ ...headerBtn, color: "#6fcf97" }}><HiPlay style={{ fontSize: "16px" }} /> Start</DialogButton>
-                        : <div style={{ ...headerBtn, opacity: 0.4, background: "rgba(255,255,255,0.05)", borderRadius: "2px" }}>Nothing to review</div>}
+                        ? <DialogButton onClick={startReview} style={{ ...headerBtn, color: "#6fcf97" }}><HiPlay style={{ fontSize: "16px" }} /> {t('dict.start')}</DialogButton>
+                        : <div style={{ ...headerBtn, opacity: 0.4, background: "rgba(255,255,255,0.05)", borderRadius: "2px" }}>{t('dict.nothingToReview')}</div>}
                 </Focusable>
             </div>
         );
@@ -529,13 +530,13 @@ export const DictionaryModal: VFC<{ closeModal?: () => void }> = ({ closeModal }
             return (
                 <Focusable onCancel={onBack} style={screenStyle}>
                     <div style={cardStyle}>
-                        <div style={{ fontSize: "24px", fontWeight: 700, color: "#fff" }}>Session done</div>
+                        <div style={{ fontSize: "24px", fontWeight: 700, color: "#fff" }}>{t('dict.sessionDone')}</div>
                         <div style={{ fontSize: "14px", color: "rgba(255,255,255,0.7)" }}>
-                            <span style={{ color: "#6fcf97" }}>{r.knew} knew</span> · <span style={{ color: "#ff8a80" }}>{r.missed} missed</span>
+                            <span style={{ color: "#6fcf97" }}>{t('dict.knewCount', { count: r.knew })}</span> · <span style={{ color: "#ff8a80" }}>{t('dict.missedCount', { count: r.missed })}</span>
                         </div>
                     </div>
                     <Focusable style={{ display: "flex", justifyContent: "center" }}>
-                        <DialogButton onClick={endReview} style={headerBtn}>Back to list</DialogButton>
+                        <DialogButton onClick={endReview} style={headerBtn}>{t('dict.backToList')}</DialogButton>
                     </Focusable>
                 </Focusable>
             );
@@ -558,16 +559,16 @@ export const DictionaryModal: VFC<{ closeModal?: () => void }> = ({ closeModal }
                             <div style={{ height: "100%", width: `${Math.round(progress * 100)}%`, background: "#f2c94c" }} />
                         </div>
                     </div>
-                    <span>{pairLabel(e, r.cardDir)} · {isLearned(e) ? "learned" : `box ${e.box}`}</span>
+                    <span>{pairLabel(e, r.cardDir)} · {isLearned(e) ? t('dict.learned') : t('dict.box', { n: e.box })}</span>
                 </div>
                 <Focusable
                     focusClassName="dt-dictcardfocus"
                     onActivate={() => setReview(x => x ? { ...x, flipped: true } : x)}
                     onSecondaryButton={r.flipped ? () => answer(false) : undefined}
-                    onSecondaryActionDescription={r.flipped ? "Didn't know" : undefined}
+                    onSecondaryActionDescription={r.flipped ? t('dict.didntKnow') : undefined}
                     onOptionsButton={r.flipped ? () => answer(true) : undefined}
-                    onOptionsActionDescription={r.flipped ? "Knew it" : undefined}
-                    onCancelActionDescription="Back to list"
+                    onOptionsActionDescription={r.flipped ? t('dict.knewIt') : undefined}
+                    onCancelActionDescription={t('dict.backToList')}
                     style={cardStyle}
                 >
                     <div style={{ fontSize: bigSize(front), fontWeight: 700, color: "#fff", lineHeight: 1.15, wordBreak: "break-word" }}>{front}</div>
@@ -580,19 +581,19 @@ export const DictionaryModal: VFC<{ closeModal?: () => void }> = ({ closeModal }
                             )}
                         </>
                     ) : (
-                        <div style={{ fontSize: "12px", color: "rgba(255,255,255,0.4)", fontStyle: "italic" }}>Press A to show the answer</div>
+                        <div style={{ fontSize: "12px", color: "rgba(255,255,255,0.4)", fontStyle: "italic" }}>{t('dict.pressAToShow')}</div>
                     )}
                 </Focusable>
                 <Focusable style={{ display: "flex", gap: "8px", justifyContent: "center" }}>
                     {r.flipped ? (
                         <>
-                            <DialogButton onClick={() => answer(false)} style={{ ...headerBtn, height: "38px", color: "#ff8a80" }}>X · Didn't know</DialogButton>
-                            <DialogButton onClick={() => answer(true)} style={{ ...headerBtn, height: "38px", color: "#6fcf97" }}>Y · Knew it</DialogButton>
+                            <DialogButton onClick={() => answer(false)} style={{ ...headerBtn, height: "38px", color: "#ff8a80" }}>{t('dict.xDidntKnow')}</DialogButton>
+                            <DialogButton onClick={() => answer(true)} style={{ ...headerBtn, height: "38px", color: "#6fcf97" }}>{t('dict.yKnewIt')}</DialogButton>
                         </>
                     ) : (
-                        <DialogButton onClick={() => setReview(x => x ? { ...x, flipped: true } : x)} style={{ ...headerBtn, height: "38px" }}>Show answer</DialogButton>
+                        <DialogButton onClick={() => setReview(x => x ? { ...x, flipped: true } : x)} style={{ ...headerBtn, height: "38px" }}>{t('dict.showAnswer')}</DialogButton>
                     )}
-                    <DialogButton onClick={endReview} style={{ ...headerBtn, height: "38px", opacity: 0.7 }}>Back</DialogButton>
+                    <DialogButton onClick={endReview} style={{ ...headerBtn, height: "38px", opacity: 0.7 }}>{t('common.back')}</DialogButton>
                 </Focusable>
             </Focusable>
         );
@@ -604,10 +605,10 @@ export const DictionaryModal: VFC<{ closeModal?: () => void }> = ({ closeModal }
         const due = isDue(e, eod);
         const open = expanded === key;
         const meta = [
-            e.provider ? `Translated with ${cacheProviderLabel(e.provider)}` : "",
-            `Saved ${fullDate(e.createdAt)}`,
-            e.reviews ? `Reviewed ${e.reviews}x` : "",
-            learned ? "Learned" : `Box ${e.box}`,
+            e.provider ? t('dict.translatedWith', { provider: cacheProviderLabel(e.provider) }) : "",
+            t('dict.savedAt', { date: fullDate(e.createdAt) }),
+            e.reviews ? t('dict.reviewedTimes', { count: e.reviews }) : "",
+            learned ? t('dict.learnedCap') : t('dict.boxCap', { n: e.box }),
         ].filter(Boolean).join(" · ");
         return (
             <Focusable
@@ -621,9 +622,9 @@ export const DictionaryModal: VFC<{ closeModal?: () => void }> = ({ closeModal }
                 <Focusable
                     onActivate={() => setExpanded(open ? null : key)}
                     onSecondaryButton={() => toggleLearned(e)}
-                    onSecondaryActionDescription={learned ? "Back to learning" : "Mark learned"}
+                    onSecondaryActionDescription={learned ? t('dict.backToLearning') : t('dict.markLearned')}
                     onOptionsButton={() => editEntry(e)}
-                    onOptionsActionDescription="Edit"
+                    onOptionsActionDescription={t('common.edit')}
                     noFocusRing
                     style={{ flex: "1 1 auto", minWidth: 0, display: "flex", flexDirection: "column", gap: "2px", padding: "8px 0 8px 10px", scrollMargin: "8px" }}
                 >
@@ -641,7 +642,7 @@ export const DictionaryModal: VFC<{ closeModal?: () => void }> = ({ closeModal }
                 </Focusable>
                 <div style={{ textAlign: "right", fontSize: "11px", color: "rgba(255,255,255,0.45)", display: "flex", flexDirection: "column", alignItems: "flex-end", gap: "2px", flexShrink: 0 }}>
                     {e.appName && <span style={{ color: "rgba(255,255,255,0.7)", fontWeight: 600, maxWidth: "140px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{e.appName}</span>}
-                    <span>{learned ? "learned" : due ? "due" : relativeDate(e.createdAt)}{multiPair ? ` · ${pairLabel(e, "fwd")}` : ""}</span>
+                    <span>{learned ? t('dict.learned') : due ? t('dict.due').toLowerCase() : relativeDate(e.createdAt)}{multiPair ? ` · ${pairLabel(e, "fwd")}` : ""}</span>
                 </div>
                 <DialogButton onClick={(ev) => openRowMenu(e, ev)} style={squareBtn}>
                     <HiEllipsisHorizontal />
@@ -655,7 +656,7 @@ export const DictionaryModal: VFC<{ closeModal?: () => void }> = ({ closeModal }
         const items: ReactNode[] = [];
         for (const e of pageItems) {
             if (sort === "game") {
-                const g = e.appName || "Other";
+                const g = e.appName || t('dict.other');
                 if (g !== lastGame) {
                     lastGame = g;
                     items.push(
@@ -673,18 +674,18 @@ export const DictionaryModal: VFC<{ closeModal?: () => void }> = ({ closeModal }
             <Focusable style={{ display: "flex", flexDirection: "column", maxHeight: "70vh", boxSizing: "border-box", minWidth: "560px" }}>
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", marginBottom: "8px", flexShrink: 0 }}>
                     <div style={{ fontSize: "16px", fontWeight: "bold", display: "flex", alignItems: "center", gap: "8px" }}>
-                        <HiBookOpen /> Dictionary{entries !== null && <span style={{ color: "rgba(255,255,255,0.45)", fontWeight: 400 }}> {all.length}</span>}
+                        <HiBookOpen /> {t('main.dictionary')}{entries !== null && <span style={{ color: "rgba(255,255,255,0.45)", fontWeight: 400 }}> {all.length}</span>}
                     </div>
                     {all.length > 0 && !review && !reviewSetup && (
                         <Focusable style={{ display: "flex", gap: "8px", alignItems: "center", flex: "0 0 auto" }}>
                             {games.length > 0 && (
                                 <DialogButton onClick={openGameMenu} style={headerBtn}>
-                                    <span style={{ maxWidth: "140px", overflow: "hidden", textOverflow: "ellipsis" }}>{gameId ? gameName : "All games"}</span>
+                                    <span style={{ maxWidth: "140px", overflow: "hidden", textOverflow: "ellipsis" }}>{gameId ? gameName : t('dict.allGames')}</span>
                                     <HiChevronDown style={{ fontSize: "12px" }} />
                                 </DialogButton>
                             )}
                             <DialogButton onClick={() => setReviewSetup(true)} style={{ ...headerBtn, color: dueCount > 0 ? "#6fcf97" : undefined }}>
-                                <HiPlay style={{ fontSize: "16px" }} /> Review{dueCount > 0 ? ` ${dueCount}` : ""}
+                                <HiPlay style={{ fontSize: "16px" }} /> {t('dict.review')}{dueCount > 0 ? ` ${dueCount}` : ""}
                             </DialogButton>
                             <DialogButton onClick={openMoreMenu} style={squareBtn}>
                                 <HiEllipsisHorizontal />
@@ -696,9 +697,9 @@ export const DictionaryModal: VFC<{ closeModal?: () => void }> = ({ closeModal }
                     .dt-dictrowfocus { background: rgba(103,160,255,0.22) !important; }
                     .dt-dictcardfocus { border-color: rgba(255,255,255,0.45) !important; }
                 `}</style>
-                {entries === null && <p style={{ color: "#aaa" }}>Loading...</p>}
+                {entries === null && <p style={{ color: "#aaa" }}>{t('common.loading')}</p>}
                 {entries !== null && all.length === 0 && (
-                    <p style={{ color: "#aaa" }}>Nothing saved yet. Press your Pick Words button while the overlay is up, or star a cached translation.</p>
+                    <p style={{ color: "#aaa" }}>{t('dict.emptyHint')}</p>
                 )}
                 {all.length > 0 && review && renderReview(review)}
                 {all.length > 0 && !review && reviewSetup && renderReviewSetup()}
@@ -706,18 +707,18 @@ export const DictionaryModal: VFC<{ closeModal?: () => void }> = ({ closeModal }
                     <>
                         {stats && (
                             <div style={{ display: "flex", gap: "14px", flexWrap: "wrap", fontSize: "12px", color: "rgba(255,255,255,0.55)", marginBottom: "8px", flexShrink: 0 }}>
-                                <span><b style={{ color: "#fff" }}>{stats.total}</b> words</span>
-                                <span><b style={{ color: stats.due > 0 ? "#f2c94c" : "#fff" }}>{stats.due}</b> due today</span>
-                                <span><b style={{ color: "#fff" }}>{stats.learned}</b> learned</span>
-                                {stats.games > 0 && <span><b style={{ color: "#fff" }}>{stats.games}</b> {stats.games === 1 ? "game" : "games"}</span>}
-                                {stats.streak > 0 && <span><b style={{ color: "#fff" }}>{stats.streak}</b> {stats.streak === 1 ? "day" : "days"} streak</span>}
+                                <span><b style={{ color: "#fff" }}>{stats.total}</b> {t('dict.statsWords')}</span>
+                                <span><b style={{ color: stats.due > 0 ? "#f2c94c" : "#fff" }}>{stats.due}</b> {t('dict.statsDueToday')}</span>
+                                <span><b style={{ color: "#fff" }}>{stats.learned}</b> {t('dict.statsLearned')}</span>
+                                {stats.games > 0 && <span><b style={{ color: "#fff" }}>{stats.games}</b> {stats.games === 1 ? t('dict.statsGame') : t('dict.statsGames')}</span>}
+                                {stats.streak > 0 && <span><b style={{ color: "#fff" }}>{stats.streak}</b> {stats.streak === 1 ? t('dict.statsDayStreak') : t('dict.statsDaysStreak')}</span>}
                             </div>
                         )}
                         <Focusable style={{ display: "flex", gap: "6px", alignItems: "center", marginBottom: "8px", flexShrink: 0 }}>
-                            <Chip label="All" count={counts.all} active={filter === "all"} onActivate={() => setFilter("all")} />
-                            <Chip label="Learning" count={counts.learning} active={filter === "learning"} onActivate={() => setFilter("learning")} />
-                            <Chip label="Learned" count={counts.learned} active={filter === "learned"} onActivate={() => setFilter("learned")} />
-                            <Chip label="Due" count={counts.due} active={filter === "due"} gold onActivate={() => setFilter("due")} />
+                            <Chip label={t('dict.filter.all')} count={counts.all} active={filter === "all"} onActivate={() => setFilter("all")} />
+                            <Chip label={t('dict.filter.learning')} count={counts.learning} active={filter === "learning"} onActivate={() => setFilter("learning")} />
+                            <Chip label={t('dict.filter.learned')} count={counts.learned} active={filter === "learned"} onActivate={() => setFilter("learned")} />
+                            <Chip label={t('dict.filter.due')} count={counts.due} active={filter === "due"} gold onActivate={() => setFilter("due")} />
                             <span style={{ flex: 1 }} />
                             <DialogButton onClick={cycleSort} style={{ ...headerBtn, height: "26px", fontSize: "12px", padding: "0 10px" }}>
                                 <HiBarsArrowDown style={{ fontSize: "14px" }} /> {SORT_LABEL[sort]}
@@ -727,7 +728,7 @@ export const DictionaryModal: VFC<{ closeModal?: () => void }> = ({ closeModal }
                             <HiMagnifyingGlass style={{ fontSize: "16px", color: "rgba(255,255,255,0.45)", flexShrink: 0 }} />
                             <div style={{ flex: "1 1 auto" }}>
                                 <TextField
-                                    placeholder="Search words, translations, notes"
+                                    placeholder={t('dict.searchPlaceholder')}
                                     value={search}
                                     bShowClearAction={true}
                                     onChange={(e) => setSearch(e.target.value)}
@@ -735,7 +736,7 @@ export const DictionaryModal: VFC<{ closeModal?: () => void }> = ({ closeModal }
                             </div>
                         </div>
                         {shown.length === 0 && (
-                            <p style={{ color: "#aaa" }}>{q ? "Nothing matches your search." : filter === "due" ? "Nothing due today." : "Nothing here yet."}</p>
+                            <p style={{ color: "#aaa" }}>{q ? t('dict.noSearchMatches') : filter === "due" ? t('dict.nothingDueToday') : t('dict.nothingHereYet')}</p>
                         )}
                         {shown.length > 0 && (
                             <div ref={wrapRef} style={{ position: "relative", flex: "1 1 auto", minHeight: 0, display: "flex" }}>
@@ -749,12 +750,12 @@ export const DictionaryModal: VFC<{ closeModal?: () => void }> = ({ closeModal }
                         )}
                         {totalPages > 1 && (
                             <Focusable style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: "12px", marginTop: "8px", flexShrink: 0 }}>
-                                {pagerButton("Prev", page > 0, () => setPage(p => Math.max(0, p - 1)))}
+                                {pagerButton(t('dict.prev'), page > 0, () => setPage(p => Math.max(0, p - 1)))}
                                 <div style={{ display: "flex", flexDirection: "column", alignItems: "center", minWidth: "80px" }}>
-                                    <span style={{ fontSize: "12px", color: "#8b929a" }}>Page {page + 1} / {totalPages}</span>
-                                    <span style={{ fontSize: "9px", color: "rgba(255,255,255,0.28)" }}>{pageItems.length} of {shown.length}</span>
+                                    <span style={{ fontSize: "12px", color: "#8b929a" }}>{t('dict.pageOf', { page: page + 1, total: totalPages })}</span>
+                                    <span style={{ fontSize: "9px", color: "rgba(255,255,255,0.28)" }}>{t('dict.itemsOf', { shown: pageItems.length, total: shown.length })}</span>
                                 </div>
-                                {pagerButton("Next", page < totalPages - 1, () => setPage(p => Math.min(totalPages - 1, p + 1)))}
+                                {pagerButton(t('dict.next'), page < totalPages - 1, () => setPage(p => Math.min(totalPages - 1, p + 1)))}
                             </Focusable>
                         )}
                     </>
