@@ -7,11 +7,12 @@ import { BsArrowRepeat, BsCheckLg, BsExclamationLg, BsEyeFill, BsEyeSlashFill, B
 import { QRCodeSVG } from "qrcode.react";
 import { Settings, useSettings } from "../SettingsContext";
 import { ActButton, SettingsLook, modeClass } from "./Rows";
+import { t } from "../i18n";
 
 const GUIDES = 'https://github.com/cat-in-a-box/Decky-Translator/blob/main/guides';
 const KEYS = {
-    google: { engine: 'googlecloud', setting: 'googleApiKey', name: 'Google Cloud API key', hint: 'For recognition and translation', guide: `${GUIDES}/google-cloud-key.md` },
-    gemini: { engine: 'gemini_vision', setting: 'geminiApiKey', name: 'Gemini API key', hint: '', guide: `${GUIDES}/gemini-key.md` },
+    google: { engine: 'googlecloud', setting: 'googleApiKey', name: t('key.googleName'), hint: t('engine.forRecAndTr'), guide: `${GUIDES}/google-cloud-key.md` },
+    gemini: { engine: 'gemini_vision', setting: 'geminiApiKey', name: t('key.geminiName'), hint: '', guide: `${GUIDES}/gemini-key.md` },
 } as const;
 type KeyKind = keyof typeof KEYS;
 
@@ -51,10 +52,10 @@ const MARKS = { wait: BsArrowRepeat, good: BsCheckLg, warn: BsExclamationLg };
 const askGoogle = async (engine: string): Promise<Verdict> => {
     try {
         const reach = await call<[], any>('check_web_reachability');
-        const parts = [{ name: 'Recognition', ...reach?.ocr }, { name: 'Translation', ...reach?.translation }].filter(p => p.provider === engine);
+        const parts = [{ name: t('engine.recognition'), ...reach?.ocr }, { name: t('engine.pickerTrTitle'), ...reach?.translation }].filter(p => p.provider === engine);
         const failed = parts.filter(p => !p.ok);
         if (failed.length) {
-            const reason = failed[0].reason || 'No answer from Google';
+            const reason = failed[0].reason || t('key.noAnswerGoogle');
             const refused = failed.some(p => p.reason === 'Invalid API key');
             return { tone: 'warn', text: failed.length < parts.length ? `${failed[0].name}: ${reason}` : reason, refused };
         }
@@ -62,7 +63,7 @@ const askGoogle = async (engine: string): Promise<Verdict> => {
     } catch {
         // said below
     }
-    return { tone: 'warn', text: 'Could not check the key' };
+    return { tone: 'warn', text: t('key.couldNotCheck') };
 };
 
 const KeyModal: VFC<{ kind: KeyKind; current: string; mode: string; onSave: (key: string) => Promise<unknown>; closeModal?: () => void }> = ({ kind, current, mode, onSave, closeModal }) => {
@@ -124,16 +125,16 @@ const KeyModal: VFC<{ kind: KeyKind; current: string; mode: string; onSave: (key
         if (!refused) keyToKeep.current = key;
         else if (keyToKeep.current !== key) {
             await onSave(keyToKeep.current);
-            if (keyToKeep.current && open.current) setVerdict({ tone, text: `${text}, the old key is kept`, key });
+            if (keyToKeep.current && open.current) setVerdict({ tone, text: t('key.oldKept', { text }), key });
         }
         if (tone === 'good' && open.current) closeTimer.current = setTimeout(() => closeModal?.(), DONE_MS);
     };
 
     const askRemove = () => showModal(
         <ConfirmModal
-            strTitle={`Remove the ${name}?`}
-            strDescription="To use this engine again, enter the key once more."
-            strOKButtonText="Remove"
+            strTitle={t('key.removeTitle', { name })}
+            strDescription={t('key.removeDesc')}
+            strOKButtonText={t('common.remove')}
             bDestructiveWarning={true}
             onOK={() => { lastSaved.current = ''; onSave(''); closeModal?.(); }}
         />
@@ -154,7 +155,7 @@ const KeyModal: VFC<{ kind: KeyKind; current: string; mode: string; onSave: (key
                                 <TextField
                                     {...fieldType(shown)}
                                     className="dt-key-field"
-                                    placeholder={current ? `${'\u2022'.repeat(12)} ${current.slice(-4)}` : 'Paste the key here'}
+                                    placeholder={current ? `${'\u2022'.repeat(12)} ${current.slice(-4)}` : t('key.pasteHere')}
                                     value={typed}
                                     onChange={(e) => setTyped(e.target.value)}
                                 />
@@ -165,17 +166,17 @@ const KeyModal: VFC<{ kind: KeyKind; current: string; mode: string; onSave: (key
                                     kind="square"
                                     icon={shown ? <BsEyeSlashFill size={18} /> : <BsEyeFill size={18} />}
                                     onActivate={toggleShown}
-                                    actionName={shown ? 'Hide API key' : 'Show API key'}
+                                    actionName={shown ? t('key.hideKey') : t('key.showKey')}
                                 />
                             )}
                         </Focusable>
                         <Focusable className="dt-key-acts" flow-children="horizontal">
-                            <ActButton onActivate={save}>Save</ActButton>
-                            <ActButton kind="quiet" onActivate={closeModal}>Cancel</ActButton>
-                            {current && <ActButton kind="square" icon={<BsTrash size={16} />} onActivate={askRemove} actionName="Remove key" />}
+                            <ActButton onActivate={save}>{t('common.save')}</ActButton>
+                            <ActButton kind="quiet" onActivate={closeModal}>{t('common.cancel')}</ActButton>
+                            {current && <ActButton kind="square" icon={<BsTrash size={16} />} onActivate={askRemove} actionName={t('key.removeKey')} />}
                         </Focusable>
                     </div>
-                    <div className="dt-key-guide"><QRCodeSVG value={guide} size={QR_PX} includeMargin /><div>How to get API key</div></div>
+                    <div className="dt-key-guide"><QRCodeSVG value={guide} size={QR_PX} includeMargin /><div>{t('key.howToGet')}</div></div>
                 </div>
             </SettingsLook>
         </ModalRoot>

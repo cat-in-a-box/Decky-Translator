@@ -6,6 +6,7 @@ import { ReactNode, VFC, useEffect, useState } from "react";
 import { BsCheckLg, BsHeartFill } from "react-icons/bs";
 import { QRCodeSVG } from "qrcode.react";
 import { SettingsLook } from "./Rows";
+import { t } from "../i18n";
 
 const ISSUE_URL = 'https://github.com/cat-in-a-box/Decky-Translator/issues/new';
 
@@ -56,29 +57,29 @@ export const FeedbackModal: VFC<{ mode: string; debugMode: boolean; closeModal?:
         <ModalRoot onCancel={closeModal} onEscKeypress={closeModal}>
             <SettingsLook mode={mode} className="dt-feedback">
                 <style>{CSS}</style>
-                <div className="dt-feedback-title">Send feedback</div>
+                <div className="dt-feedback-title">{t('feedback.title')}</div>
                 <div className="dt-feedback-columns">
                     <div className="dt-todo">
                         {debugMode
-                            ? <Step mark={<BsCheckLg size={11} />} tone="good">Debug mode is on</Step>
-                            : <Step mark={1} tone="warn">Turn on Debug mode, it is off now</Step>}
-                        <Step mark={2}>Repeat the problem</Step>
-                        <Step mark={3}>Switch to Desktop Mode</Step>
+                            ? <Step mark={<BsCheckLg size={11} />} tone="good">{t('feedback.debugOn')}</Step>
+                            : <Step mark={1} tone="warn">{t('feedback.debugOff')}</Step>}
+                        <Step mark={2}>{t('feedback.step2')}</Step>
+                        <Step mark={3}>{t('feedback.step3')}</Step>
                         <Step mark={4}>
-                            Attach this file to your issue on GitHub
+                            {t('feedback.step4')}
                             <div className="dt-path">{info?.log_file.split('/').slice(1).map((name, i) => <span key={i}>/{name}</span>)}</div>
                         </Step>
                     </div>
                     <div className="dt-issue">
                         <QRCodeSVG value={info ? `${ISSUE_URL}?body=${encodeURIComponent(`Decky Translator ${info.version}`)}` : ISSUE_URL} size={100} includeMargin />
-                        Open an issue
+                        {t('feedback.openIssue')}
                     </div>
                 </div>
                 <div className="dt-idea">
-                    <b>Just an idea?</b>
-                    <div>Scan the code and write it, no log or Debug mode needed</div>
+                    <b>{t('feedback.ideaTitle')}</b>
+                    <div>{t('feedback.ideaDesc')}</div>
                 </div>
-                <div className="dt-thanks"><BsHeartFill size={13} />Thank you, I really appreciate your feedback!</div>
+                <div className="dt-thanks"><BsHeartFill size={13} />{t('feedback.thanks')}</div>
             </SettingsLook>
         </ModalRoot>
     );

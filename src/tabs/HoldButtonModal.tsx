@@ -4,8 +4,14 @@ import { Focusable, ModalRoot } from "@decky/ui";
 import { VFC, useState, useEffect, useRef } from "react";
 import { call } from "@decky/api";
 import { ActButton, SettingsLook } from "./Rows";
+import { t } from "../i18n";
 
-const PAD_WORDS: Record<string, string> = { 'Left Pad Touch': 'L pad touch', 'Right Pad Touch': 'R pad touch', LEFT_PAD_CLICK: 'L pad click', RIGHT_PAD_CLICK: 'R pad click' };
+const PAD_WORDS: Record<string, string> = {
+    'Left Pad Touch': t('pad.leftTouch'),
+    'Right Pad Touch': t('pad.rightTouch'),
+    LEFT_PAD_CLICK: t('pad.leftClick'),
+    RIGHT_PAD_CLICK: t('pad.rightClick'),
+};
 const shortLabel = (label: string): string => label.split(' + ').map(part => PAD_WORDS[part] ?? part).join(' + ');
 
 // Why a button was not saved. With take, the actions that have it now can give it up.
@@ -118,7 +124,7 @@ export const HoldButtonModal: VFC<{
         };
     }, []);
 
-    const problem: Refusal | null = refusal ?? (phase === 'TIMEOUT' ? { text: 'Nothing detected' } : phase === 'ERROR' ? { text: 'Could not listen to the buttons' } : null);
+    const problem: Refusal | null = refusal ?? (phase === 'TIMEOUT' ? { text: t('hold.nothingDetected') } : phase === 'ERROR' ? { text: t('hold.couldNotListen') } : null);
     const take = problem?.take;
 
     return (
@@ -135,13 +141,13 @@ export const HoldButtonModal: VFC<{
                                 {problem.hint && <div className="dt-hint">{problem.hint}</div>}
                             </div>
                             <Focusable className="dt-hold-acts" flow-children="horizontal">
-                                {take && <ActButton autoFocus preferred onActivate={() => { take(); finish(); }}>Use it here</ActButton>}
-                                <ActButton kind="quiet" autoFocus={!take} onActivate={begin}>{refusal ? 'Pick another' : 'Try again'}</ActButton>
+                                {take && <ActButton autoFocus preferred onActivate={() => { take(); finish(); }}>{t('hold.useItHere')}</ActButton>}
+                                <ActButton kind="quiet" autoFocus={!take} onActivate={begin}>{refusal ? t('hold.pickAnother') : t('common.tryAgain')}</ActButton>
                             </Focusable>
                         </>
                     ) : (
                         <>
-                            <div className="dt-hold-text">{saved ? 'Saved' : progress >= 1 ? 'Let go to save' : progress > 0 ? 'Keep holding' : 'Hold the button or key you want'}</div>
+                            <div className="dt-hold-text">{saved ? t('hold.saved') : progress >= 1 ? t('hold.letGo') : progress > 0 ? t('hold.keepHolding') : t('hold.prompt')}</div>
                             <div className="dt-hold-bar"><div style={{ width: `${Math.round(progress * 100)}%`, background: progress >= 1 ? '#4caf50' : undefined }} /></div>
                         </>
                     )}

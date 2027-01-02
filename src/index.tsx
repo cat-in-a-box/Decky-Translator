@@ -25,6 +25,7 @@ import { GameTranslatorLogic } from "./Translator";
 import { cleanupAllFontDOM } from "./fonts";
 import { SettingsProvider, useSettings } from "./SettingsContext";
 import { SETTINGS_ROUTE, SettingsPage, TabMain } from "./tabs";
+import { t } from "./i18n";
 
 // Main plugin component
 const GameTranslator: VFC<{ logic: GameTranslatorLogic }> = ({ logic }) => {
@@ -55,7 +56,7 @@ const GameTranslator: VFC<{ logic: GameTranslatorLogic }> = ({ logic }) => {
         return (
             <PanelSection>
                 <PanelSectionRow>
-                    <div>Loading...</div>
+                    <div>{t('common.loading')}</div>
                 </PanelSectionRow>
             </PanelSection>
         );

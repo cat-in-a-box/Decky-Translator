@@ -5,12 +5,13 @@ import { Settings, useSettings } from "../SettingsContext";
 import { CustomBinding, InputMode, inputModeButtons, quickToggleButton } from "../Input";
 import { HoldButtonModal, Refusal } from "./HoldButtonModal";
 import { keyName, useModeClass } from "./Rows";
+import { t } from "../i18n";
 
 // Settings each separately-bound action writes to.
 const SLOTS = {
-    pause: { name: 'Pick words', buttonKey: 'pauseButton', customKey: 'pauseCustomBinding', token: 'CUSTOM_PAUSE' },
-    toggle: { name: 'Show original', buttonKey: 'toggleLabelsButton', customKey: 'toggleCustomBinding', token: 'CUSTOM_TOGGLE' },
-    retry: { name: 'Retry without cache', buttonKey: 'retryButton', customKey: 'retryCustomBinding', token: 'CUSTOM_RETRY' },
+    pause: { name: t('buttons.pickWords'), buttonKey: 'pauseButton', customKey: 'pauseCustomBinding', token: 'CUSTOM_PAUSE' },
+    toggle: { name: t('buttons.showOriginal'), buttonKey: 'toggleLabelsButton', customKey: 'toggleCustomBinding', token: 'CUSTOM_TOGGLE' },
+    retry: { name: t('buttons.retryNoCache'), buttonKey: 'retryButton', customKey: 'retryCustomBinding', token: 'CUSTOM_RETRY' },
 } as const;
 type Slot = keyof typeof SLOTS;
 const ALL_SLOTS = Object.keys(SLOTS) as Slot[];
@@ -40,7 +41,7 @@ const sharesButton = (a: string[], b: string[]) => a.some(t => b.includes(t));
 // Key codes mean nothing to a reader, so a keyboard key is only called that.
 const sharedName = (mine: string[], theirs: string[]): string => {
     const both = mine.filter(t => theirs.includes(t));
-    return both.some(t => t.startsWith('kbd:')) ? 'This key' : both.map(keyName).join(' + ');
+    return both.some(t => t.startsWith('kbd:')) ? t('bindings.thisKey') : both.map(keyName).join(' + ');
 };
 
 export const useBindings = () => {
@@ -73,9 +74,9 @@ export const useBindings = () => {
 
     // Takes the button from the actions that have it now, then saves it here.
     const takeOver = (mine: string[], slots: Slot[], save: () => void): Refusal => ({
-        text: `${sharedName(mine, slots.flatMap(tokensOf))} is used for`,
-        usedFor: slots.map(slot => SLOTS[slot].name).join(' and '),
-        hint: `${slots.length > 1 ? 'They' : SLOTS[slots[0]].name} will have no button`,
+        text: t('bindings.usedFor', { key: sharedName(mine, slots.flatMap(tokensOf)) }),
+        usedFor: slots.map(slot => SLOTS[slot].name).join(t('bindings.and')),
+        hint: t('bindings.willHaveNoBtn', { target: slots.length > 1 ? t('bindings.they') : SLOTS[slots[0]].name }),
         take: async () => {
             for (const slot of slots) await clearSlot(slot);
             save();
@@ -101,15 +102,15 @@ export const useBindings = () => {
         const names = matchedMode !== null ? inputModeButtons(matchedMode) : descriptor?.kind === 'tokens' ? descriptor.names ?? [] : [];
         const button = matchedMode === InputMode.TOUCHPAD_COMBO ? 'BOTH_PADS' : names.length === 1 ? names[0] : null;
         const custom = descriptor?.kind === 'evdev' ? descriptor : null;
-        if (!button && !custom) return { text: 'Only Translate can use several buttons', hint: 'Hold a single one here' };
+        if (!button && !custom) return { text: t('bindings.onlyTranslateMulti'), hint: t('bindings.holdSingle') };
         // Face buttons and the d-pad drive the highlight inside Pick words, so they can't also open it.
         if (slot === 'pause' && button && /^(A|B|X|Y|DPAD_UP|DPAD_DOWN|DPAD_LEFT|DPAD_RIGHT)$/.test(button)) {
-            return { text: 'A, B, X, Y and the d-pad move over the words', hint: 'Use a back paddle or a stick click' };
+            return { text: t('bindings.dpadReserved'), hint: t('bindings.usePaddleOrStick') };
         }
 
         const mine = button ? slotTokens(button, null) : bindingTokens(custom);
         // Translate always needs a button, so nothing can take its one away.
-        if (sharesButton(mine, mainTokens)) return { text: `${sharedName(mine, mainTokens)} is used for`, usedFor: 'Translate', hint: 'Change it there or pick another button' };
+        if (sharesButton(mine, mainTokens)) return { text: t('bindings.usedFor', { key: sharedName(mine, mainTokens) }), usedFor: t('buttons.translate'), hint: t('bindings.changeOrPickOther') };
         const save = () => { store(customKey, button ? null : custom, buttonKey, button ?? token); };
         const clashes = ALL_SLOTS.filter(s => s !== slot && sharesButton(mine, tokensOf(s)));
         if (clashes.length > 0) return takeOver(mine, clashes, save);
@@ -121,7 +122,7 @@ export const useBindings = () => {
         showModal(<HoldButtonModal action={action} mode={mode} pluginOff={!settings.enabled} onResult={onResult} />, window);
 
     return {
-        askMain: () => ask('Translate', saveMain),
+        askMain: () => ask(t('buttons.translate'), saveMain),
         askSlot: (slot: Slot) => ask(SLOTS[slot].name, (matchedMode, descriptor) => saveSlot(slot, matchedMode, descriptor)),
         clearSlot,
         usesPads: (slot: Slot) => tokensOf(slot).some(t => t.endsWith('_PAD_TOUCH')),

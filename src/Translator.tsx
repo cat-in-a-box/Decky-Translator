@@ -19,6 +19,7 @@ import { MIN_LABEL_OPACITY } from "./LabelLook";
 import type { Backdrop, LabelStyle } from "./LabelLook";
 import type { FontStyleOption } from "./fonts";
 import { logger } from "./Logger";
+import { t } from "./i18n";
 
 // Screenshot response interface
 export interface ScreenshotResponse {
@@ -51,7 +52,7 @@ type GameHold = 'overlay' | 'selection';
 // A backend call that never returns would hold isProcessing forever, so cap the wait.
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
     return new Promise<T>((resolve, reject) => {
-        const timer = setTimeout(() => reject(new CaptureTimeoutError('Screen capture timed out')), ms);
+        const timer = setTimeout(() => reject(new CaptureTimeoutError(t('translator.captureTimeout'))), ms);
         promise.then(
             value => { clearTimeout(timer); resolve(value); },
             err => { clearTimeout(timer); reject(err); },
@@ -1296,10 +1297,10 @@ export class GameTranslatorLogic {
 
             logger.debug('Translator', `Screenshot captured, path: ${result.path}, base64 length: ${result.base64.length}`);
 
-            this.imageState.startLoading("Processing");
+            this.imageState.startLoading(t('translator.processing'));
             this.imageState.showImage(result.base64);
             const recognizingStep = this.ocrProvider === 'gemini_vision'
-                ? "Recognizing and Translating"
+                ? t('translator.recognizingAndTranslating')
                 : RECOGNIZING;
             this.imageState.updateProcessingStep(recognizingStep);
 
@@ -1331,7 +1332,7 @@ export class GameTranslatorLogic {
                 this.lastShot = { image: result.base64, regions: textRegions };
                 if (byShortcut && translated.labels.some(isTranslated)) this.onShortcutUsed();
             } else {
-                this.showError("No text found", 2000);
+                this.showError(t('translator.noTextFound'), 2000);
             }
         } catch (error) {
             if (isCancelled()) {
@@ -1342,13 +1343,13 @@ export class GameTranslatorLogic {
             logger.error('Translator', 'Screenshot and translation error', error);
 
             if (error instanceof NetworkError) {
-                this.showError(error.message || "No internet connection", 2500);
+                this.showError(error.message || t('translator.noInternet'), 2500);
             } else if (error instanceof ApiKeyError) {
-                this.showError(error.message || "Invalid API key", 2500);
+                this.showError(error.message || t('translator.invalidApiKey'), 2500);
             } else if (error instanceof ModelNotAvailableError || error instanceof RateLimitError) {
                 this.showError(error.message, 3000);
             } else if (error instanceof CaptureTimeoutError) {
-                this.notify(error.message, 2500, 'Wait a few seconds and try again');
+                this.notify(error.message, 2500, t('translator.waitAndRetry'));
                 this.releaseGame('overlay');
             } else {
                 this.imageState.hideImage();
@@ -1373,7 +1374,7 @@ export class GameTranslatorLogic {
         if (isCancelled()) return null;
         const labels = this.hideNamesBesideIcons(translated).filter(r => !this.isRepeat(r));
         if (labels.some(r => !r.silent)) return { labels };
-        return { labels, problem: translated.some(r => r.failed) ? 'Translation failed' : 'Nothing to translate' };
+        return { labels, problem: translated.some(r => r.failed) ? t('translator.translationFailed') : t('translator.nothingToTranslate') };
     }
 
     private isRepeat = (r: TranslatedRegion): boolean =>
@@ -1401,7 +1402,7 @@ export class GameTranslatorLogic {
         const first = message.split('\n')[0].split('. ')[0].replace(/\.$/, '');
         const text = first.length > ERROR_TEXT_MAX ? `${first.slice(0, ERROR_TEXT_MAX - 1)}…` : first;
         this.imageState.updateProcessingStep(text, true);
-        if (message.length > text.length + 1) this.notify('Translation failed', 5000, message);
+        if (message.length > text.length + 1) this.notify(t('translator.translationFailed'), 5000, message);
         // Closed by hand, the overlay may already belong to a newer translation when the timer ends.
         const runId = this.currentRunId;
         setTimeout(() => {
@@ -1413,7 +1414,7 @@ export class GameTranslatorLogic {
     retryTranslation = async (): Promise<void> => {
         if (!this.enabled) return;
         if (this.translationMode === 'live' || this.liveLoopActive) {
-            this.notify('Retry works in screenshot mode', 2000);
+            this.notify(t('translator.retryScreenshotOnly'), 2000);
             return;
         }
         // Nothing on screen means nothing to redo; stay quiet like the other out-of-context presses.
@@ -1431,7 +1432,7 @@ export class GameTranslatorLogic {
             // Gemini reads and translates in one call, so only a new call can change its answer.
             const viaOcr = this.ocrProvider === 'gemini_vision';
             this.imageState.updateProcessingStep(
-                "Translating again",
+                t('translator.translatingAgain'),
                 false,
                 RETRY_NOTICE_MS
             );
@@ -1446,7 +1447,7 @@ export class GameTranslatorLogic {
             const regions = viaOcr ? await this.textRecognizer.recognizeText(shot.image) : shot.regions;
             if (isCancelled()) return;
             if (!regions.length) {
-                this.notify('Retry found no text', 2000);
+                this.notify(t('translator.retryNoText'), 2000);
                 this.imageState.showTranslatedImage(shot.image, previous, false, null, true);
                 return;
             }

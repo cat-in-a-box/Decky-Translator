@@ -14,6 +14,7 @@ import {
     Engine, EngineStatus, ModelDownload, LIVE_OCR_ENGINE, OCR_ENGINES, TRANSLATION_ENGINES, engineProblem, hasFiles, keySetting,
     liveOn, missingFiles, ocrEngine, sizeToDownload, translatesItself, translationEngine, useModelDownload,
 } from "./engines";
+import { t } from "../i18n";
 
 const Logo: VFC<{ src: string }> = ({ src }) => <img src={src} alt="" style={{ width: '24px', height: '24px', objectFit: 'contain', flex: 'none' }} />;
 
@@ -71,15 +72,15 @@ const EnginePicker: VFC<{ kind: 'ocr' | 'translation'; settings: Settings; statu
                     {e.tag && <span style={{ marginLeft: '6px', fontSize: '10px', fontStyle: 'italic', color: '#9aa0a6' }}>{e.tag}</span>}
                     {size && <span className="dt-size dt-todo"><BsDownload size={10} />{size}</span>}
                     <div className="dt-hint" style={{ marginTop: 0 }}>{e.facts}</div>
-                    {ocr && <div className="dt-pills"><span>Screenshot</span><span className={worksLive ? 'dt-pill-live' : 'dt-pill-no'}>Live</span></div>}
+                    {ocr && <div className="dt-pills"><span>{t('mode.screenshot')}</span><span className={worksLive ? 'dt-pill-live' : 'dt-pill-no'}>{t('mode.live')}</span></div>}
                 </div>
                 <div className="dt-needs">
-                    {hasFiles(e.id) ? <div><BsWifiOff size={12} />Offline</div> : <div><BsWifi size={12} />Online</div>}
+                    {hasFiles(e.id) ? <div><BsWifiOff size={12} />{t('engine.offline')}</div> : <div><BsWifi size={12} />{t('engine.online')}</div>}
                     {key && (settings[key]
-                        ? <div className="dt-done"><BsCheckLg size={12} />API key</div>
-                        : <div className="dt-todo"><BsKeyFill size={12} style={{ transform: 'rotate(90deg)' }} />API key</div>)}
+                        ? <div className="dt-done"><BsCheckLg size={12} />{t('engine.apiKey')}</div>
+                        : <div className="dt-todo"><BsKeyFill size={12} style={{ transform: 'rotate(90deg)' }} />{t('engine.apiKey')}</div>)}
                 </div>
-                <div className="dt-hint dt-rating" style={{ marginTop: 0 }}><Rating name="Quality" value={e.quality} /><Rating name="Speed" value={e.speed} /></div>
+                <div className="dt-hint dt-rating" style={{ marginTop: 0 }}><Rating name={t('engine.quality')} value={e.quality} /><Rating name={t('engine.speed')} value={e.speed} /></div>
                 <div style={{ flex: 'none', width: '20px' }}>{e.id === selected && <BsCheckLg size={15} style={{ marginLeft: 'auto' }} />}</div>
             </Focusable>
         );
@@ -89,8 +90,8 @@ const EnginePicker: VFC<{ kind: 'ocr' | 'translation'; settings: Settings; statu
         <ModalRoot onCancel={closeModal} onEscKeypress={closeModal}>
             <SettingsLook mode={mode} className={ocr ? 'dt-tight' : ''}>
                 <style>{PICKER_CSS}</style>
-                <div className="dt-picker-title">{ocr ? 'Recognition for Screenshot mode' : 'Translation'}</div>
-                {recommended.length > 0 && <Part look="best" tab={<><BsStarFill size={9} />Recommended</>}>{recommended.map(rowOf)}</Part>}
+                <div className="dt-picker-title">{ocr ? t('engine.pickerOcrTitle') : t('engine.pickerTrTitle')}</div>
+                {recommended.length > 0 && <Part look="best" tab={<><BsStarFill size={9} />{t('engine.recommended')}</>}>{recommended.map(rowOf)}</Part>}
                 <div className="dt-card">{engines.filter(e => !e.recommended).map(rowOf)}</div>
             </SettingsLook>
         </ModalRoot>
@@ -116,18 +117,18 @@ const LockedEngineRow: VFC<{ engine: Engine; ready: boolean }> = ({ engine, read
         <div className="dt-group dt-locked">
             <ActionRow
                 icon={<Logo src={engine.logo} />}
-                label={<><div className="dt-hint" style={{ margin: 0 }}>Recognition</div>{engine.name}</>}
-                hint="Locked to this engine in Live mode"
+                label={<><div className="dt-hint" style={{ margin: 0 }}>{t('engine.recognition')}</div>{engine.name}</>}
+                hint={t('engine.lockedLive')}
                 value={<><div className={`dt-dot ${ready ? '' : 'dt-warn'}`} /><div ref={lock} style={{ color: '#ffffff' }}><HiLockClosed size={14} /></div></>}
                 onActivate={shake}
-                actionName="Locked"
+                actionName={t('engine.locked')}
             />
         </div>
     );
 };
 
 const UPDATED_MS = 2500;
-const UPDATED = <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#5fc487' }}><BsCheckLg size={13} />Updated</div>;
+const UPDATED = <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#5fc487' }}><BsCheckLg size={13} />{t('engine.updated')}</div>;
 
 // Files to get or to update. They download inside the tile, where the button was.
 const FilesTile: VFC<{ engine: Engine; files: ModelDownload; blocked?: string; rowRef: RefObject<HTMLDivElement> }> = ({ engine, files, blocked, rowRef }) => {
@@ -137,8 +138,8 @@ const FilesTile: VFC<{ engine: Engine; files: ModelDownload; blocked?: string; r
     const running = update ? update.running : files.downloading;
     const problem = update ? update.problem : files.error ?? blocked;
     const size = update ? update.size : files.size;
-    const button = blocked ? 'Download' : problem ? 'Try again' : update ? 'Update' : 'Download';
-    const state = update ? (running ? 'Updating, press to cancel' : engine.name) : running ? 'Downloading, press to cancel' : 'Not downloaded yet';
+    const button = blocked ? t('engine.download') : problem ? t('common.tryAgain') : update ? t('engine.update') : t('engine.download');
+    const state = update ? (running ? t('engine.updatingCancel') : engine.name) : running ? t('engine.downloadingCancel') : t('engine.notDownloaded');
     return (
         <div className="dt-part dt-tile">
             <div className="dt-card">
@@ -157,7 +158,7 @@ const FilesTile: VFC<{ engine: Engine; files: ModelDownload; blocked?: string; r
                         ? <div style={{ display: 'flex', alignItems: 'center', gap: '9px' }}>{Math.round(files.progress * 100)}%<DownloadRing size={20} progress={files.progress} /></div>
                         : <div className="dt-go" style={{ opacity: blocked ? 0.45 : 1 }}><DownloadRing size={16} />{button}</div>}
                     onActivate={running ? files.cancel : update ? files.startUpdate : blocked ? undefined : files.start}
-                    actionName={running ? 'Cancel' : button}
+                    actionName={running ? t('common.cancel') : button}
                 />
             </div>
         </div>
@@ -223,9 +224,9 @@ const FilesGroup: VFC<{ engine: Engine; blocked?: string; focus: boolean; onFocu
     const error = outdated ? null : files.error;
     const askRemove = () => showModal(
         <ConfirmModal
-            strTitle={`Remove ${engine.name}?`}
-            strDescription={`The downloaded files will be deleted. To use ${engine.name} again, download them once more.`}
-            strOKButtonText="Remove"
+            strTitle={t('engine.removeTitle', { name: engine.name })}
+            strDescription={t('engine.removeDesc', { name: engine.name })}
+            strOKButtonText={t('common.remove')}
             bDestructiveWarning={true}
             onOK={() => {
                 removing.current = true;
@@ -236,10 +237,10 @@ const FilesGroup: VFC<{ engine: Engine; blocked?: string; focus: boolean; onFocu
     return (
         <Group title={engine.name} top={(needsTile || kept.tile) && <FilesTile engine={engine} files={files} blocked={blocked} rowRef={tile} />}>
             {(needsRow || kept.row) && (
-                <ActionRow rowRef={row} label={`${engine.name} files`} hint={error ?? (updated ? files.installed : files.newest ?? files.installed)} tone={error ? 'bad' : undefined} value={updated ? UPDATED : <BsTrash size={15} />} onActivate={askRemove} actionName="Remove" />
+                <ActionRow rowRef={row} label={t('engine.files', { name: engine.name })} hint={error ?? (updated ? files.installed : files.newest ?? files.installed)} tone={error ? 'bad' : undefined} value={updated ? UPDATED : <BsTrash size={15} />} onActivate={askRemove} actionName={t('common.remove')} />
             )}
             {engine.id === 'chromescreenai' && (
-                <div className="dt-note"><i>Downloaded on demand from Google's public server</i><i>This plugin is not affiliated with or endorsed by Google</i></div>
+                <div className="dt-note"><i>{t('engine.chromeNote1')}</i><i>{t('engine.chromeNote2')}</i></div>
             )}
             {children}
         </Group>
@@ -294,7 +295,7 @@ const sortGeminiModels = (ids: string[]): string[] => [...ids].sort((a, b) => {
 const geminiModelChoices = (ids: string[]): Choice[] => {
     const generations = ids.map(id => geminiModelVersion(id)[0]);
     const newest = Math.max(...generations.filter(g => g !== NEWEST));
-    const headingOf = (generation: number) => generation === 0 ? 'Always the latest' : `Gemini ${generation === NEWEST ? newest : generation}`;
+    const headingOf = (generation: number) => generation === 0 ? t('engine.alwaysLatest') : `Gemini ${generation === NEWEST ? newest : generation}`;
     let heading = '';
     return sortGeminiModels(ids).flatMap((id): Choice[] => {
         const item = { label: <>{geminiModelLabel(id)}{isPaidOnly(id) && <BsCurrencyDollar className="dt-menu-mark" size={14} />}</>, data: id };
@@ -319,11 +320,11 @@ const GeminiModelRows: VFC<{ selectedModel: string; hasApiKey: boolean; keySaves
         const mine = ++asked.current;
         setLoading(true);
         const { models: available = [], replaced = {}, message } = await call<[], GeminiModels>('get_gemini_models')
-            .catch((): GeminiModels => ({ message: 'The plugin did not answer' }));
+            .catch((): GeminiModels => ({ message: t('engine.pluginNoAnswer') }));
         // A key saved in the meantime has started a newer request.
         if (mine !== asked.current) return false;
         setLoading(false);
-        setProblem(available.length > 0 ? '' : message || 'This key has no model that reads the screen');
+        setProblem(available.length > 0 ? '' : message || t('engine.geminiNoModel'));
         if (available.length === 0) return false;
         setModels(available);
         if (available.includes(selectedModel)) return true;
@@ -332,10 +333,10 @@ const GeminiModelRows: VFC<{ selectedModel: string; hasApiKey: boolean; keySaves
         const next = [heir, defaultGeminiModel].find(id => available.includes(id)) ?? newestFirst.find(id => !isPaidOnly(id)) ?? newestFirst[0];
         onChange(next);
         toaster.toast({
-            title: "Gemini model changed",
+            title: t('engine.geminiChangedTitle'),
             body: next === heir
-                ? `Google now runs ${geminiModelLabel(next)} in place of ${geminiModelLabel(selectedModel)}`
-                : `${geminiModelLabel(selectedModel)} is not available for this key, using ${geminiModelLabel(next)}`,
+                ? t('engine.geminiReplacedBody', { next: geminiModelLabel(next), prev: geminiModelLabel(selectedModel) })
+                : t('engine.geminiUnavailableBody', { prev: geminiModelLabel(selectedModel), next: geminiModelLabel(next) }),
             duration: 4000,
         });
         return true;
@@ -354,21 +355,21 @@ const GeminiModelRows: VFC<{ selectedModel: string; hasApiKey: boolean; keySaves
         setUpdated(false);
         setUpdated(await refresh());
     };
-    const state = loading ? 'Loading...'
+    const state = loading ? t('common.loading')
         : updated ? UPDATED
         : <BsArrowRepeat size={15} />;
 
     return (
         <>
             <SelectRow
-                label="Gemini model"
-                hint="The newest ones are at the top"
+                label={t('engine.geminiModel')}
+                hint={t('engine.geminiNewestTop')}
                 value={geminiModelLabel(selectedModel)}
                 choices={geminiModelChoices(models)}
                 selected={selectedModel}
                 onChange={onChange}
             />
-            <ActionRow label="Refresh the models" hint={problem || 'Asks Google what your key can use'} tone={problem ? 'bad' : undefined} value={state} onActivate={hasApiKey ? press : undefined} />
+            <ActionRow label={t('engine.refreshModels')} hint={problem || t('engine.asksGoogle')} tone={problem ? 'bad' : undefined} value={state} onActivate={hasApiKey ? press : undefined} />
         </>
     );
 };
@@ -436,20 +437,20 @@ export const EnginesPage: VFC<{ status: EngineStatus; focusFiles: boolean; onFil
     // Two model downloads at once would split the bandwidth, so the second one waits.
     const otherModel = translation?.id === 'sugoi' ? 'nllb' : 'sugoi';
     const blocked = status.provider?.[`${otherModel}_downloading`]
-        ? `${otherModel === 'sugoi' ? 'Sugoi V4' : 'NLLB-200'} is still downloading, wait for it to finish`
+        ? t('engine.waitOtherModel', { name: otherModel === 'sugoi' ? 'Sugoi V4' : 'NLLB-200' })
         : undefined;
     const usage = ocr.id === 'ocrspace' ? status.provider?.ocr_usage : null;
     const problem = { ocr: engineProblem(settings, status, 'ocr'), translation: engineProblem(settings, status, 'translation') };
     const keyValue = (id: string, key: string) => {
-        if (!key) return <>Not added<div className="dt-dot dt-warn" /></>;
+        if (!key) return <>{t('engine.notAdded')}<div className="dt-dot dt-warn" /></>;
         const refused = (ocr.id === id && problem.ocr) || (translation?.id === id && problem.translation);
         return refused ? <div className="dt-dot dt-warn" /> : <BsCheckLg size={15} style={{ color: '#5fc487' }} />;
     };
     const tuning = (steps: ReactNode): ReactNode => (
         <>
             <ToggleRow
-                label="Fine-tuning"
-                hint="Turn it off to get the defaults back"
+                label={t('engine.fineTuning')}
+                hint={t('engine.fineTuningHint')}
                 checked={settings.customRecognitionSettings}
                 onChange={(value) => {
                     updateSetting('customRecognitionSettings', value, 'Custom recognition settings');
@@ -470,36 +471,36 @@ export const EnginesPage: VFC<{ status: EngineStatus; focusFiles: boolean; onFil
             case 'googlecloud': return (
                 <>
                     <ActionRow
-                        label="Google Cloud key"
-                        hint={ocr.id === translation?.id && 'For recognition and translation'}
+                        label={t('engine.googleCloudKey')}
+                        hint={ocr.id === translation?.id && t('engine.forRecAndTr')}
                         value={keyValue('googlecloud', settings.googleApiKey)}
                         onActivate={() => askForKey('google', settings, updateSetting)}
                     />
                     {ocr.id === 'googlecloud' && tuning(
-                        <StepRow label="Confidence" hint="Higher: less noise, may miss text" value={settings.confidenceThreshold} min={0} max={1} step={0.05} show={v => v.toFixed(2)} onChange={(value) => updateSetting('confidenceThreshold', value, 'Text recognition confidence')} />
+                        <StepRow label={t('engine.confidence')} hint={t('engine.confidenceHint')} value={settings.confidenceThreshold} min={0} max={1} step={0.05} show={v => v.toFixed(2)} onChange={(value) => updateSetting('confidenceThreshold', value, 'Text recognition confidence')} />
                     )}
                 </>
             );
             case 'gemini_vision': return (
                 <>
-                    <ActionRow label="Gemini key" value={keyValue('gemini_vision', settings.geminiApiKey)} onActivate={() => askForKey('gemini', settings, saveKey)} />
+                    <ActionRow label={t('engine.geminiKey')} value={keyValue('gemini_vision', settings.geminiApiKey)} onActivate={() => askForKey('gemini', settings, saveKey)} />
                     <GeminiModelRows selectedModel={settings.geminiModel} hasApiKey={!!settings.geminiApiKey} keySaves={keySaves} onChange={(model) => updateSetting('geminiModel', model, 'Gemini model')} />
                 </>
             );
             case 'ocrspace': return usage && (
                 <>
-                    <ActionRow label="Requests left now" value={`${usage.rate_remaining} of ${usage.rate_limit}`} valueTone={usage.rate_remaining <= 2 ? 'warn' : undefined} />
-                    <ActionRow label="Requests left today" value={`${usage.remaining} of ${usage.limit}`} valueTone={usage.remaining < 50 ? 'warn' : undefined} />
+                    <ActionRow label={t('engine.requestsLeftNow')} value={t('engine.ofTotal', { loaded: usage.rate_remaining, total: usage.rate_limit })} valueTone={usage.rate_remaining <= 2 ? 'warn' : undefined} />
+                    <ActionRow label={t('engine.requestsLeftToday')} value={t('engine.ofTotal', { loaded: usage.remaining, total: usage.limit })} valueTone={usage.remaining < 50 ? 'warn' : undefined} />
                 </>
             );
             default: return hasFiles(engine.id) && (
                 <>
-                    {engine.id === 'sugoi' && <div className="dt-note">The languages are set to Japanese and English</div>}
+                    {engine.id === 'sugoi' && <div className="dt-note">{t('engine.sugoiFixedNote')}</div>}
                     {engine.id === 'rapidocr' && tuning(
                         <>
-                            <StepRow label="Confidence" hint="Higher: less noise, may miss text" value={settings.rapidocrConfidence ?? 0.5} min={0} max={1} step={0.05} show={v => v.toFixed(2)} onChange={(value) => updateSetting('rapidocrConfidence', value, 'RapidOCR confidence')} />
-                            <StepRow label="Detection" hint="Lower finds more small text" value={settings.rapidocrBoxThresh ?? 0.5} min={0.1} max={1} step={0.05} show={v => v.toFixed(2)} onChange={(value) => updateSetting('rapidocrBoxThresh', value, 'RapidOCR box threshold')} />
-                            <StepRow label="Box size" hint="Higher helps with cut-off words" value={settings.rapidocrUnclipRatio ?? 1.6} min={1} max={3} step={0.1} show={v => v.toFixed(1)} onChange={(value) => updateSetting('rapidocrUnclipRatio', value, 'RapidOCR unclip ratio')} />
+                            <StepRow label={t('engine.confidence')} hint={t('engine.confidenceHint')} value={settings.rapidocrConfidence ?? 0.5} min={0} max={1} step={0.05} show={v => v.toFixed(2)} onChange={(value) => updateSetting('rapidocrConfidence', value, 'RapidOCR confidence')} />
+                            <StepRow label={t('engine.detection')} hint={t('engine.detectionHint')} value={settings.rapidocrBoxThresh ?? 0.5} min={0.1} max={1} step={0.05} show={v => v.toFixed(2)} onChange={(value) => updateSetting('rapidocrBoxThresh', value, 'RapidOCR box threshold')} />
+                            <StepRow label={t('engine.boxSize')} hint={t('engine.boxSizeHint')} value={settings.rapidocrUnclipRatio ?? 1.6} min={1} max={3} step={0.1} show={v => v.toFixed(1)} onChange={(value) => updateSetting('rapidocrUnclipRatio', value, 'RapidOCR unclip ratio')} />
                         </>
                     )}
                 </>
@@ -514,7 +515,7 @@ export const EnginesPage: VFC<{ status: EngineStatus; focusFiles: boolean; onFil
             <Group>
                 {!locked && (
                     <EngineRow
-                        caption={translation ? 'Recognition' : 'Recognition and translation'}
+                        caption={translation ? t('engine.recognition') : t('engine.recognitionAndTr')}
                         engine={ocr}
                         ready={missing?.id !== ocr.id && !(ocr.id === 'googlecloud' && !settings.googleApiKey) && !(ocr.id === 'gemini_vision' && !settings.geminiApiKey)}
                         problem={problem.ocr}
@@ -523,7 +524,7 @@ export const EnginesPage: VFC<{ status: EngineStatus; focusFiles: boolean; onFil
                 )}
                 {translation && (
                     <EngineRow
-                        caption="Translation"
+                        caption={t('engine.pickerTrTitle')}
                         engine={translation}
                         ready={missing?.id !== translation.id && !(translation.id === 'googlecloud' && !settings.googleApiKey)}
                         problem={problem.translation}
@@ -541,10 +542,10 @@ export const EnginesPage: VFC<{ status: EngineStatus; focusFiles: boolean; onFil
                 return options && <Group key={engine.id} title={engine.name}>{options}</Group>;
             })}
 
-            <Group title="General">
+            <Group title={t('engine.general')}>
                 <ToggleRow
-                    label="Remember translations"
-                    hint={live ? 'Always on in Live' : 'Repeated lines are not translated again'}
+                    label={t('engine.rememberTr')}
+                    hint={live ? t('engine.alwaysOnLive') : t('engine.rememberTrHint')}
                     checked={live || settings.translationCacheEnabled}
                     disabled={live}
                     icon={live ? <HiLockClosed size={14} style={{ color: '#8b929a' }} /> : undefined}
@@ -555,8 +556,8 @@ export const EnginesPage: VFC<{ status: EngineStatus; focusFiles: boolean; onFil
                 />
                 {(live || settings.translationCacheEnabled) && (
                     <ActionRow
-                        label="View saved translations"
-                        hint="Look through them, delete one or all"
+                        label={t('engine.viewSavedTr')}
+                        hint={t('engine.viewSavedTrHint')}
                         value={<>{cacheEntries !== null && cacheEntries.toLocaleString()}<Chevron /></>}
                         onActivate={() => showModal(<CacheEntriesModal mode={mode} dictionaryEnabled={settings.dictionaryEnabled} />, undefined, { fnOnClose: refreshCacheStats })}
                     />

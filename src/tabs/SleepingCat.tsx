@@ -2,8 +2,9 @@
 
 import { VFC } from "react";
 import cat from "../../assets/sleeping-cat.png";
+import { t } from "../i18n";
 
-const WORD = 'Sleeping...';
+const WORD = t('main.sleeping');
 // Steam does not pass the fonts loaded for labels on to this menu, so it asks for the letters of the word itself.
 const FONT_URL = `https://fonts.googleapis.com/css2?family=Shantell+Sans:wght@700&text=${encodeURIComponent(WORD)}&display=swap`;
 

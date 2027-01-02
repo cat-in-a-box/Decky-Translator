@@ -6,6 +6,7 @@ import { useSettings } from "../SettingsContext";
 import { actionButtons, shortcutButtons } from "../Input";
 import { Group, KeyCaps, KeyRow, ModePart, StepRow, ToggleRow, keyName } from "./Rows";
 import { useBindings } from "./bindings";
+import { t } from "../i18n";
 
 // What the backend says about the controllers it listens to.
 export const useControllerStatus = (): any => {
@@ -27,7 +28,7 @@ export const useControllerStatus = (): any => {
     return status;
 };
 
-const seconds = (value: number) => `${value.toFixed(1)} s`;
+const seconds = (value: number) => t('buttons.seconds', { val: value.toFixed(1) });
 
 export const ButtonsPage: VFC = () => {
     const { settings, updateSetting } = useSettings();
@@ -35,24 +36,24 @@ export const ButtonsPage: VFC = () => {
     const status = useControllerStatus();
     // Paddles and pads only come through the Deck's own controller or a Steam Controller. Off stops the monitors, so their state says nothing then.
     const paddlesUnavailable = settings.enabled && status !== null && !status.hidraw?.device_path && !status.triton?.device_paths?.length;
-    const stray = (slot: 'pause' | 'toggle' | 'retry', hint: string) => usesPads(slot) ? `${hint}. A stray touch can set it off` : hint;
+    const stray = (slot: 'pause' | 'toggle' | 'retry', hint: string) => usesPads(slot) ? t('buttons.strayTouch', { hint }) : hint;
 
     return (
         <>
             <Group>
                 <KeyRow
-                    label="Translate"
+                    label={t('buttons.translate')}
                     hint={paddlesUnavailable
-                        ? 'No Steam Deck or Steam Controller found, so paddles and touchpads do not work here. Hold any other button or key'
-                        : 'Hold to translate, hold again to close'}
+                        ? t('buttons.paddlesUnavailable')
+                        : t('buttons.holdToTranslate')}
                     tone={paddlesUnavailable ? 'warn' : undefined}
                     names={shortcutButtons(settings.inputMode, settings.customBinding)}
                     onActivate={askMain}
                 />
                 {quick !== null && (
                     <ToggleRow
-                        label="Show original"
-                        hint={quickClash ? `${keyName(quick)} is already used for "${quickClash}"` : `Hides the translation. ${quick === 'RIGHT_PAD_TOUCH' ? 'Touch' : 'Press'} again to bring it back`}
+                        label={t('buttons.showOriginal')}
+                        hint={quickClash ? t('buttons.alreadyUsed', { key: keyName(quick), action: quickClash }) : (quick === 'RIGHT_PAD_TOUCH' ? t('buttons.quickHintTouch') : t('buttons.quickHintPress'))}
                         icon={<KeyCaps names={[quick]} off={!gated} />}
                         checked={gated}
                         disabled={quickClash !== undefined}
@@ -61,8 +62,8 @@ export const ButtonsPage: VFC = () => {
                 )}
                 {!gated && (
                     <KeyRow
-                        label={quick === null ? 'Show original' : 'Show original with another button'}
-                        hint={stray('toggle', 'Press to hide the translation, press again to bring it back')}
+                        label={quick === null ? t('buttons.showOriginal') : t('buttons.showOriginalOther')}
+                        hint={stray('toggle', t('buttons.toggleHint'))}
                         names={actionButtons(settings.toggleLabelsButton, settings.toggleCustomBinding)}
                         onActivate={() => askSlot('toggle')}
                         onClear={() => clearSlot('toggle')}
@@ -70,17 +71,17 @@ export const ButtonsPage: VFC = () => {
                 )}
                 {settings.dictionaryEnabled && (
                     <KeyRow
-                        label="Pick words"
-                        hint={stray('pause', 'Freezes the game, the d-pad moves over the words')}
+                        label={t('buttons.pickWords')}
+                        hint={stray('pause', t('buttons.pickWordsHint'))}
                         names={actionButtons(settings.pauseButton, settings.pauseCustomBinding)}
                         onActivate={() => askSlot('pause')}
                         onClear={() => clearSlot('pause')}
                     />
                 )}
             </Group>
-            <Group title="Timing">
+            <Group title={t('buttons.timing')}>
                 <StepRow
-                    label="Hold time to translate"
+                    label={t('buttons.holdTranslate')}
                     value={settings.holdTimeTranslate / 1000}
                     min={0}
                     max={3}
@@ -89,7 +90,7 @@ export const ButtonsPage: VFC = () => {
                     onChange={(value) => updateSetting('holdTimeTranslate', Math.round(value * 1000), 'Hold time')}
                 />
                 <StepRow
-                    label="Hold time to close"
+                    label={t('buttons.holdClose')}
                     value={settings.holdTimeDismiss / 1000}
                     min={0}
                     max={3}
@@ -100,8 +101,8 @@ export const ButtonsPage: VFC = () => {
             </Group>
             <ModePart>
                 <KeyRow
-                    label="Retry without cache"
-                    hint={stray('retry', 'Translates the same screenshot again, without saved translations')}
+                    label={t('buttons.retryNoCache')}
+                    hint={stray('retry', t('buttons.retryHint'))}
                     names={actionButtons(settings.retryButton, settings.retryCustomBinding)}
                     onActivate={() => askSlot('retry')}
                     onClear={() => clearSlot('retry')}

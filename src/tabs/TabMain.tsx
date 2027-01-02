@@ -17,6 +17,7 @@ import { engineName, engineReady, hasProblem, missingFiles, missingKey, updateIs
 import { askForKey } from "./KeyModal";
 import { openSettings } from "./SettingsPage";
 import { SleepingCat } from "./SleepingCat";
+import { t } from "../i18n";
 
 const CORNER = 'transparent 8.6px, var(--dt-mode) 9px';
 const CSS = `
@@ -43,7 +44,7 @@ const CSS = `
     .dt-kofi-more span { margin-left: 7px; }
 `;
 
-const MODES = ['Off', 'Screenshot', 'Live'];
+const MODES = [t('mode.off'), t('mode.screenshot'), t('mode.live')];
 const SLIDE_MS = 230;
 
 // The chosen mode hangs from a line like the tab over the game, and slides along it to the next one.
@@ -95,11 +96,11 @@ const KofiButton: VFC = () => (
             Navigation.NavigateToExternalWeb(KOFI_URL);
         }}
         onSecondaryButton={() => showQrModal(KOFI_URL)}
-        onSecondaryActionDescription="Show QR Code"
+        onSecondaryActionDescription={t('main.showQr')}
     >
         <SiKofi size={17} />
         <div className="dt-kofi-more">
-            <div><span>Support on Ko-fi</span><BsQrCode size={14} /></div>
+            <div><span>{t('main.supportKofi')}</span><BsQrCode size={14} /></div>
         </div>
     </Focusable>
 );
@@ -151,24 +152,24 @@ export const TabMain: VFC<{ logic: GameTranslatorLogic; overlayVisible: boolean 
 
     const mainButton = (): ReactNode => {
         if (live && liveActive) {
-            return <ActButton preferred icon={<BsXLg size={15} />} onActivate={() => logic.stopLiveLoop()}>Stop Live</ActButton>;
+            return <ActButton preferred icon={<BsXLg size={15} />} onActivate={() => logic.stopLiveLoop()}>{t('main.stopLive')}</ActButton>;
         }
         if (overlayVisible) {
-            return <ActButton preferred icon={<BsXLg size={15} />} onActivate={() => { logic.dismiss(); Router.CloseSideMenus(); }}>Close</ActButton>;
+            return <ActButton preferred icon={<BsXLg size={15} />} onActivate={() => { logic.dismiss(); Router.CloseSideMenus(); }}>{t('main.close')}</ActButton>;
         }
         if (files?.downloading) {
-            return <ActButton preferred kind="quiet" icon={<DownloadRing size={20} progress={files.progress} />} onActivate={() => openSettings(true)}>{`Downloading ${Math.round(files.progress * 100)}%`}</ActButton>;
+            return <ActButton preferred kind="quiet" icon={<DownloadRing size={20} progress={files.progress} />} onActivate={() => openSettings(true)}>{t('main.downloading', { percent: Math.round(files.progress * 100) })}</ActButton>;
         }
         if (files) {
-            return <ActButton preferred kind="amber" icon={<DownloadRing size={20} />} onActivate={() => openSettings(true)}>Download engine</ActButton>;
+            return <ActButton preferred kind="amber" icon={<DownloadRing size={20} />} onActivate={() => openSettings(true)}>{t('main.downloadEngine')}</ActButton>;
         }
         if (key) {
-            return <ActButton preferred kind="amber" icon={<BsKeyFill size={18} />} onActivate={() => askForKey(key, settings, updateSetting)}>Add API key</ActButton>;
+            return <ActButton preferred kind="amber" icon={<BsKeyFill size={18} />} onActivate={() => askForKey(key, settings, updateSetting)}>{t('main.addApiKey')}</ActButton>;
         }
         if (live) {
-            return <ActButton preferred icon={<BsBroadcast size={17} />} onActivate={() => afterClosing(() => logic.startLiveLoop(), 'startLiveLoop')}>Start Live</ActButton>;
+            return <ActButton preferred icon={<BsBroadcast size={17} />} onActivate={() => afterClosing(() => logic.startLiveLoop(), 'startLiveLoop')}>{t('main.startLive')}</ActButton>;
         }
-        return <ActButton preferred icon={<BsTranslate size={17} />} onActivate={() => afterClosing(() => logic.takeScreenshotAndTranslate(), 'Screenshot')}>Translate</ActButton>;
+        return <ActButton preferred icon={<BsTranslate size={17} />} onActivate={() => afterClosing(() => logic.takeScreenshotAndTranslate(), 'Screenshot')}>{t('main.translate')}</ActButton>;
     };
 
     return (
@@ -185,12 +186,12 @@ export const TabMain: VFC<{ logic: GameTranslatorLogic; overlayVisible: boolean 
                     <Focusable className="dt-acts" flow-children="horizontal" navEntryPreferPosition={NavEntryPositionPreferences.PREFERRED_CHILD}>
                         {mainButton()}
                         {overlayVisible && !live && (
-                            <ActButton kind="square" icon={<BsArrowRepeat size={18} />} onActivate={() => logic.retryTranslation()} actionName="Retry" />
+                            <ActButton kind="square" icon={<BsArrowRepeat size={18} />} onActivate={() => logic.retryTranslation()} actionName={t('main.retry')} />
                         )}
                         {settings.dictionaryEnabled && (
-                            <ActButton kind="square" icon={<BsBook size={17} />} onActivate={() => showModal(<DictionaryModal />, window, { fnOnClose: refreshDictDue })} actionName="Dictionary" badge={dictDue} />
+                            <ActButton kind="square" icon={<BsBook size={17} />} onActivate={() => showModal(<DictionaryModal />, window, { fnOnClose: refreshDictDue })} actionName={t('main.dictionary')} badge={dictDue} />
                         )}
-                        <ActButton kind="square" icon={<BsGearFill size={18} />} onActivate={() => openSettings()} actionName="All settings" warn={hasProblem(settings, status)} news={updateIsOut(settings, status)} />
+                        <ActButton kind="square" icon={<BsGearFill size={18} />} onActivate={() => openSettings()} actionName={t('main.allSettings')} warn={hasProblem(settings, status)} news={updateIsOut(settings, status)} />
                     </Focusable>
                 </>
             ) : (
@@ -198,7 +199,7 @@ export const TabMain: VFC<{ logic: GameTranslatorLogic; overlayVisible: boolean 
             )}
 
             {tellsShortcut ? (
-                <div className="dt-tip">Hold <KeyCaps names={shortcutButtons(settings.inputMode, settings.customBinding)} /> to translate in-game</div>
+                <div className="dt-tip">{t('main.holdPrefix')}<KeyCaps names={shortcutButtons(settings.inputMode, settings.customBinding)} />{t('main.holdSuffix')}</div>
             ) : (
                 !settings.hideKofi && <KofiButton />
             )}

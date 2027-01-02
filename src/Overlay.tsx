@@ -21,6 +21,7 @@ import type { ProgressInfo } from "./Input";
 import { logger } from "./Logger";
 import { autoFont, buildTranslatedFontFamily, ensureFontLoaded, resolveFontStyleCSS } from "./fonts";
 import type { FontStyleOption } from "./fonts";
+import { t } from "./i18n";
 
 export type HorizontalTextAlignment = 'auto' | 'left' | 'right' | 'center' | 'justify';
 
@@ -194,7 +195,7 @@ export class ImageState {
     }
 
     // Show the overlay with loading indicator immediately
-    startLoading(step: string = "Capturing"): void {
+    startLoading(step: string = t('overlay.capturing')): void {
         // Set internal state immediately
         this.visible = true;
         this.loading = true;
@@ -849,7 +850,7 @@ export const TranslatedTextOverlay: VFC<{
         const ok = onAddToDictionary ? await onAddToDictionary(region) : false;
         if (ok !== false) {
             setSavedRegions(prev => { const next = [...prev]; next[index] = true; return next; });
-            confirmInPlace(index, "Added to dictionary");
+            confirmInPlace(index, t('overlay.addedToDict'));
         }
     };
 
@@ -857,7 +858,7 @@ export const TranslatedTextOverlay: VFC<{
         const ok = onRemoveFromDictionary ? await onRemoveFromDictionary(region) : false;
         if (ok) {
             setSavedRegions(prev => { const next = [...prev]; next[index] = false; return next; });
-            confirmInPlace(index, "Removed from dictionary");
+            confirmInPlace(index, t('overlay.removedFromDict'));
         }
     };
 
@@ -889,7 +890,7 @@ export const TranslatedTextOverlay: VFC<{
             const ok = onRemoveFromDictionary ? await onRemoveFromDictionary(region, word) : false;
             if (ok) {
                 mark(false);
-                confirmInPlace(index, `Removed "${word}"`);
+                confirmInPlace(index, t('overlay.removedWord', { word }));
             }
             return;
         }
@@ -897,7 +898,7 @@ export const TranslatedTextOverlay: VFC<{
         const ok = onAddToDictionary ? await onAddToDictionary(region, { word, translation }) : false;
         if (ok !== false) {
             mark(true);
-            confirmInPlace(index, `Saved "${word}"`);
+            confirmInPlace(index, t('overlay.savedWord', { word }));
         }
     };
 
@@ -1872,7 +1873,7 @@ export const TranslatedTextOverlay: VFC<{
                                                 borderLeft: '1px solid rgba(255,255,255,0.18)',
                                                 whiteSpace: 'nowrap',
                                             }}>
-                                                {wordPick.translation === undefined ? '...' : (wordPick.translation ?? 'no translation')}
+                                                {wordPick.translation === undefined ? '...' : (wordPick.translation ?? t('overlay.noTranslation'))}
                                             </span>
                                         </div>
                                     )}
